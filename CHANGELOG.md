@@ -9530,7 +9530,7 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
     C:\DuoPulse обновлён.
 - Карточка CARDS/248: критерии готовности проверены по факту, status: done; зонтичная
   CARDS/243 — журнал пополнен, остаётся in_progress (этапы 2/3: карточки 249, 250).
-- Коммит: <HASH> feat(webapps): duopulse-248 — этап 1/3 duopulse-243: установка сайтов
+- Коммит: 38387a8 feat(webapps): duopulse-248 — этап 1/3 duopulse-243: установка сайтов
   как приложения, десктоп — пейлоад меты content/webapp.ts, стор web_apps в duopulse.db,
   ярлыки .lnk (COM IShellLinkW, --duopulse-app=<id>), панель «Установить как приложение…»,
   страница duopulse://apps; релиз 1.1.3 опубликован (оба канала + APK).
