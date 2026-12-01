@@ -217,6 +217,7 @@ export interface DuoPulseBridgeContract {
   WebappsListResult: WebappsListResult;
   WebappsEntry: WebappsEntry;
   int64: Int64;
+  WebappsOpenParams: WebappsOpenParams;
   WebappsRemoveParams: WebappsRemoveParams;
   AdblockBlockedCount: AdblockBlockedCount;
   AdblockSiteException: AdblockSiteException;
@@ -2070,6 +2071,12 @@ export interface WebappsEntry {
   id: string;
   name: string;
   url: string;
+}
+/**
+ * Параметры webapps.open (этап 2 duopulse-249): открыть окно приложения.
+ */
+export interface WebappsOpenParams {
+  id: string;
 }
 /**
  * Параметры webapps.remove.

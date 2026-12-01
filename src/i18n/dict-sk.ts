@@ -883,6 +883,7 @@ export const dict: Record<string, string> = {
   "Облако": "Cloud",
   "На устройстве": "Na zariadení",
   "Удалить": "Odstrániť",
+  "Открыть": "Otvoriť",
   "Модель скачана": "Model stiahnutý",
   "Модель не скачана": "Model nie je stiahnutý",
   "tiny · 78 МБ": "tiny · 78 MB",

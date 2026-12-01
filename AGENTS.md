@@ -459,5 +459,30 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   try/catch. Результат — e2e/mobile/page-translate-smoke-last-run.json
   (gitignore, рантайм-артефакт). Скриншоты — %TEMP%/duopulse-245-*.png.
 
+- `e2e/webapps/install-smoke.mjs` — стенд УСТАНОВКИ САЙТОВ ПРИЛОЖЕНИЯМИ,
+  этап 2 (карточка 249): debug-exe + CDP (порты 9237/9238/9239: главный
+  экземпляр / cold-старт / деграда) + локальный сервер 8898 (страница с
+  манифестом и PNG-иконкой; /other на хосте localhost — «чужой origin»:
+  localhost ≠ 127.0.0.1); 20 проверок: установка реальным путём
+  («⋮»-меню → панель → install) с ярлыками в env-песочнице
+  DUOPULSE_WEBAPPS_*_DIR («Пуск» — подпапка «DuoPulse Apps», STARTMENU_SUBDIR),
+  .lnk читается WScript.Shell (цель exe + аргумент --duopulse-app=<id>);
+  кнопка «Открыть» на duopulse://apps поднимает окно приложения (контент-бандл
+  жив), заголовок окна синхронен title страницы (маршрут on_title),
+  блокировщик в app-окне (BLOCK_TEST_PATH → 403), свой origin _blank —
+  навигация в окне, чужой — вкладка в main (main закрыт — деграда навигацией
+  в app-окне); закрытие окон Chrome-семантикой
+  (app-окно/main независимо, последнее окно — выход — нативные WM_CLOSE
+  PowerShell-помощником, делегат EnumWindows НЕ стримит Write-Output —
+  собирать в ArrayList, паттерн dp242-menu.ps1); cold-старт --duopulse-app —
+  ТОЛЬКО app-окно (нет UI-цели 5173, нет окна «DuoPulse …», один top-level
+  window — консоль debug-exe не мешает, ищем по заголовкам); повторный запуск
+  ярлыка при живом окне — single-instance форвард (второй процесс exit 0,
+  окно ОДНО) — фаза требует СВОБОДНОГО мьютекса: чужой duopulse.exe Артёма
+  держит его (duopulse-163) → стенд сам уходит в NO_SINGLE_INSTANCE и метит
+  проверку SKIP; несуществующий id — деграда браузером; удаление на
+  duopulse://apps сносит .lnk. Результат —
+  e2e/webapps/install-smoke-last-run.json (gitignore, рантайм-артефакт).
+
 Новые временные файлы в корне не накапливать: одноразовое — `%TEMP%`, постоянное — `e2e/`.
 <!-- /E2E-ИНСТРУМЕНТЫ -->

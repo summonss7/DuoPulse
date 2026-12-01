@@ -105,6 +105,7 @@ import type {
   WebappsInstallParams,
   WebappsInstallResult,
   WebappsListResult,
+  WebappsOpenParams,
   WebappsRemoveParams,
   UpdaterCheckResult,
   UpdaterStatusResult,
@@ -416,6 +417,9 @@ export const bridge = {
     /** webapps.remove: снос приложения — ярлыки, иконка, строка БД. */
     remove: (params: WebappsRemoveParams) =>
       invoke<void>("webapps_remove", { params }),
+    /** webapps.open (этап 2 duopulse-249): открыть окно приложения без хрома
+     *  (окно того же id уже открыто — фокус). */
+    open: (params: WebappsOpenParams) => invoke<void>("webapps_open", { params }),
   },
   updater: {
     /** updater.status (задача 5.2): текущая версия, канал/автопроверка,

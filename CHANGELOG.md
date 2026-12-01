@@ -9534,3 +9534,60 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
   как приложения, десктоп — пейлоад меты content/webapp.ts, стор web_apps в duopulse.db,
   ярлыки .lnk (COM IShellLinkW, --duopulse-app=<id>), панель «Установить как приложение…»,
   страница duopulse://apps; релиз 1.1.3 опубликован (оба канала + APK).
+
+## 01.12.2026, 16:11 — 17:05 — задача (карточка duopulse-249, этап 2/3 цепочки duopulse-243): установка сайтов как приложения — десктоп: окно приложения без хрома, запуск по ярлыку --duopulse-app, e2e-стенд
+- Начало работы: 01.12.2026 16:11 (диспетчер взял карточку), окончание: 01.12.2026 17:05.
+- Что сделано:
+  - Окно приложения src-tauri/src/webapps/window.rs (карточка 249): AppWindows
+    (Vec<(id, label)>, метка app-<id> у окна и webview): bare-окно tauri::WindowBuilder +
+    add_child(build_tab_webview — тот же конструктор, что у вкладок) на всю площадь:
+    контент-вебview с ПОЛНОЙ машинерией DuoPulse (install_content_handlers: блокировщик
+    M0+OOPIF, дуо-субтитры, пароли, загрузки, переводы); relayout на Resized (минимизация
+    0×0 — мимо, duopulse-195); иконка окна — WM_SETICON из .ico профиля (LoadImageW
+    SM_CXICON/SM_CXSMICON, HICON'ы прибирает DestroyIcon по Destroyed; кнопка таскбара
+    остаётся с иконкой exe — ограничение MVP, в комментарии); панелей хрома в окне нет —
+    правило слоёв спайка 086 не применяется.
+  - Заголовок окна: стартовый — имя приложения из стора, дальше — title страницы
+    (TabManager::on_title маршрутизирует метки app-* на AppWindows::set_title).
+  - Запуск --duopulse-app=<id> (webapps::window::app_arg — собственный разбор argv,
+    shell_arg_url не тронут): холодный старт (setup) поднимает ТОЛЬКО app-окно — main-окно
+    и первая вкладка TabManager::init не создаются; id нет в сторе — деграда: обычный старт
+    браузера + eprintln; окно создаёт фоновый поток с паузой 250 мс (создание webview
+    в setup — гонка дедлока, паттерн spawn_restore_materialize). При живом экземпляре
+    single-instance-колбэк парсит argv и открывает app-окно в живом процессе (мусорный
+    ярлык — фокус main); окно того же id уже открыто — set_focus (не дубль).
+  - persist_session: гейт session_ready — app-only старт не затирает session.json
+    пользователя пустым менеджером.
+  - Навигация из приложения: install_new_window_handler параметризован
+    (webapps::window::handle_new_window): свой origin → навигация в app-окне; чужой →
+    вкладка в main (+ фокус main); main закрыт → деграда навигацией в app-окне.
+  - Кнопка «Открыть» на duopulse://apps (src/pages/apps.ts): bridge webapps.open →
+    AppWindows::open; контракт: WebappsOpenParams + webapps_open (generate_handler,
+    contract.json/types.ts перегенерированы gen:bridge, 194 типа), client.ts + cases-тест
+    client.test.ts; CSS .apps-open; i18n «Открыть» ×5 словарей.
+  - Закрытие окон — Chrome-семантика стандартного Tauri: app-окно и main независимы,
+    последнее закрытое окно завершает процесс (зафиксировано стендом).
+  - e2e-стенд e2e/webapps/install-smoke.mjs (20 проверок, CDP-порты 9237–9239 + локальный
+    сервер 8898): установка реальным путём «⋮»-меню → панель → install с ярлыками
+    в env-песочнице DUOPULSE_WEBAPPS_*_DIR («Пуск» — подпапка «DuoPulse Apps»), .lnk
+    читается WScript.Shell (цель exe + аргумент); «Открыть» поднимает окно (бандл жив,
+    заголовок синхронен, блокировщик 403); _blank свой/чужой origin; закрытие окон
+    (нативные WM_CLOSE PowerShell-помощником — делегат EnumWindows не стримит вывод,
+    собирать в ArrayList, паттерн dp242-menu.ps1); single-instance форвард (гейт по чужому
+    duopulse.exe — duopulse-163, без свободного мьютекса SKIP); cold-старт — только
+    app-окно; несуществующий id — деграда; удаление сносит .lnk. Секция стенда —
+    в AGENTS.md; last-run.json — в .gitignore.
+- Как проверено:
+  - cargo test: 490 passed / 0 failed / 6 ignored (+2 теста app_arg/label_of), сборки без
+    warnings; npm run typecheck чист; vitest: 906 passed / 0 failed (74 файла).
+  - Стенд e2e/webapps/install-smoke.mjs — 20/20 (single-instance-фаза выполнена: мьютекс
+    свободен, чужого duopulse.exe нет; артефакт last-run.json).
+  - Релиз 1.1.4 (npm run release, тот же сеанс — duopulse-120): stable+canary фиды GitHub
+    (duopulse-updates 08b9eb2), канал Aila (манифест v2: setup 6.5 МБ + sig + фиды), хаб
+    «Скачать», C:\DuoPulse обновлён. Без APK-ассета: мобильная ветка не менялась (этап 3 —
+    карточка 250), мобильный апдейтер pick_apk→None — телефоны остаются на актуальном для
+    них 1.1.3; APK допубликует мобильный релиз этапа 3.
+- Карточка CARDS/249: критерии готовности проверены по факту, status: done; зонтичная
+  CARDS/243 — журнал пополнен (этап 2 закрыт, остался этап 3 — карточка 250).
+- Коммит: (хеш подшивается следующим docs-коммитом)
+

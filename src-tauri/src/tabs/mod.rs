@@ -145,6 +145,11 @@ struct TabsState {
     /// duopulse-143): строка закладок добавляет высоту. 0.0 — UI ещё не
     /// сообщил, действует CHROME_HEIGHT.
     chrome_height: f64,
+    /// init прошёл — сессию можно сохранять. Холодный старт по ярлыку
+    /// приложения (этап 2 duopulse-249) поднимает ТОЛЬКО app-окно, TabManager
+    /// не инициализируется: пустой менеджер на выходе не должен затирать
+    /// session.json пользователя.
+    session_ready: bool,
 }
 
 impl TabsState {
@@ -285,6 +290,11 @@ impl TabManager {
         // argv (двойной клик по файлу / «Открыть с помощью» — Windows)
         start_override: Option<String>,
     ) -> Result<(), String> {
+        // С этого момента сессия валидна к сохранению (см. session_ready).
+        self.state
+            .lock()
+            .expect("tabs: лок не отравлен")
+            .session_ready = true;
         let restore = if std::env::var("DUOPULSE_START_URL").is_err() {
             session::load(&crate::proxy::profile_dir())
         } else {
@@ -1062,6 +1072,11 @@ impl TabManager {
         }
         let (tabs, active) = {
             let st = self.state.lock().expect("tabs: лок не отравлен");
+            if !st.session_ready {
+                // старт app-окном (этап 2 duopulse-249): менеджер пуст, сессию
+                // пользователя на диске не трогаем
+                return;
+            }
             session_projection(&st.tabs, st.active)
         };
         let session = Session {
@@ -1202,6 +1217,14 @@ impl TabManager {
     /// on_document_title_changed: заголовок вкладки для таб-бара и последнего
     /// визита истории (приходит после Finished — history.note_title).
     pub(crate) fn on_title(&self, app: &AppHandle, id: &str, title: String) {
+        // App-окна (этап 2 duopulse-249): заголовок документа — заголовок
+        // окна приложения, маршрут таб-бара/истории дальше не идёт.
+        if app
+            .state::<crate::webapps::window::AppWindows>()
+            .set_title(app, id, &title)
+        {
+            return;
+        }
         let mut st = self.state.lock().expect("tabs: лок не отравлен");
         let Some(entry) = st.tabs.iter_mut().find(|t| t.id == id) else {
             return;
@@ -1464,8 +1487,10 @@ fn is_app_origin(app: &AppHandle, url: &Url) -> bool {
 /// Сборка webview контентной вкладки: стартовый URL (External сайта; для
 /// страницы ошибки — App-бандл, см. show_error_page), content-скрипты (монитор
 /// M0 + горячие клавиши таб-бара), аргументы окружения старта, трекинг
-/// URL/заголовка.
-fn build_tab_webview(
+/// URL/заголовка. Ещё один потребитель — окно установленного приложения
+/// (webapps::window, этап 2 duopulse-249): тот же конструктор даёт app-окну
+/// полную машинерию DuoPulse.
+pub(crate) fn build_tab_webview(
     app: &AppHandle,
     id: &str,
     start: WebviewUrl,

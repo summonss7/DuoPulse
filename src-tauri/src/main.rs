@@ -1571,6 +1571,12 @@ unsafe fn install_new_window_handler(core: &ICoreWebView2, app: &AppHandle, tab_
             let app = app.clone();
             let tab_id = tab_id.clone();
             tauri::async_runtime::spawn(async move {
+                // Окно приложения (этап 2 duopulse-249): свой origin —
+                // навигация внутри app-окна, чужой — вкладка main (+ фокус),
+                // main закрыт — навигация в app-окне (деграда).
+                if webapps::window::handle_new_window(&app, &tab_id, &uri) {
+                    return;
+                }
                 let manager = app.state::<tabs::TabManager>();
                 // ссылка из инкогнито-вкладки открывается инкогнито (096)
                 let incognito = manager.is_incognito(&tab_id);
@@ -1792,6 +1798,29 @@ fn main() {
             builder
         } else {
             builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+                // Ярлык установленного приложения при живом браузере (этап 2
+                // duopulse-249): окно приложения открывает ЖИВОЙ экземпляр
+                // (второй процесс только форвардит argv и гаснет). Свой разбор
+                // аргументов — shell_arg_url ниже смотрит только файлы
+                // ассоциаций (PDF/видео) и флаги пропускает.
+                if let Some(id) = webapps::window::app_arg(argv.iter().cloned()) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = app
+                            .state::<webapps::window::AppWindows>()
+                            .open(&app, &id)
+                        {
+                            // деграда — как у «просто поднять окно живого
+                            // экземпляра» (ярлык устарел: приложения нет)
+                            eprintln!("[webapps] окно приложения из второго экземпляра: {e}");
+                            if let Some(w) = app.get_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    });
+                    return;
+                }
                 if let Some(url) = shell_arg_url(&argv, &cwd) {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -1836,6 +1865,9 @@ fn main() {
                 .expect("открыть/создать таблицу web_apps в duopulse.db"),
         ))
         .manage(webapps::MetaCache::default())
+        // Открытые окна приложений (этап 2 duopulse-249): (id, label) — фокус
+        // повторного ярлыка, маршрут on_title, вычеркивание по Destroyed.
+        .manage(webapps::window::AppWindows::default())
         .manage(rules_store)
         .setup(move |app| {
             startup_mark("setup");
@@ -1903,6 +1935,48 @@ fn main() {
                             },
                         );
                     }));
+                }
+            }
+
+            // Холодный старт по ярлыку установленного приложения (этап 2,
+            // карточка duopulse-249): --duopulse-app=<id> поднимает ТОЛЬКО
+            // окно приложения — main-окно и первая вкладка TabManager не
+            // создаются (как Chrome: ярлык app-режима не открывает браузер).
+            // id нет в сторе (приложение снесено, ярлык остался) — внятная
+            // деграда: обычный старт браузера, причина — в журнал.
+            let app_arg_id = webapps::window::app_arg(std::env::args());
+            if let Some(id) = &app_arg_id {
+                match app
+                    .state::<std::sync::Arc<webapps::WebAppsStore>>()
+                    .get(id)
+                {
+                    Ok(Some(_)) => {
+                        // Окно приложения создаёт фоновый поток после прогрева
+                        // цикла событий: создание webview в setup — гонка с
+                        // дедлоком (см. tabs::init / spawn_restore_materialize).
+                        let app_for_window = app.handle().clone();
+                        let id = id.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            if let Err(e) = app_for_window
+                                .state::<webapps::window::AppWindows>()
+                                .open(&app_for_window, &id)
+                            {
+                                eprintln!("[webapps] окно приложения не открылось: {e}");
+                            }
+                        });
+                        return Ok(());
+                    }
+                    Ok(None) => {
+                        eprintln!(
+                            "[webapps] --duopulse-app={id}: приложения нет в сторе — стартую браузер"
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[webapps] --duopulse-app={id}: стор недоступен ({e}) — стартую браузер"
+                        );
+                    }
                 }
             }
 

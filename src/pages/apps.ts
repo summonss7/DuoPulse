@@ -3,9 +3,10 @@
 // chrome://apps. Открывается вкладкой duopulse://apps (webview page-apps-N,
 // роутер src/main.ts) из пункта «⋮»-меню «Приложения». Данные — команды
 // контракта webapps.* (стор web_apps в duopulse.db; иконки — профиль/webapps,
-// отдаются data-URL). «Открыть» приложение — этап 2 (карточка 249, окно по
-// --duopulse-app=<id>); здесь — список, адрес, дата и удаление (ярлыки
-// «Рабочий стол»/«Пуск» + иконка + строка БД сносит Core).
+// отдаются data-URL). «Открыть» (этап 2, карточка 249) поднимает окно
+// приложения без хрома (webapps.open → webapps/window.rs); здесь же адрес,
+// дата установки и удаление (ярлыки «Рабочий стол»/«Пуск» + иконка + строка
+// БД сносит Core).
 import { bridge } from "../bridge";
 import type { WebappsEntry } from "../bridge/gen/types";
 import { t } from "../i18n";
@@ -103,6 +104,22 @@ export function initAppsPage(): void {
       const info = document.createElement("div");
       info.className = "apps-info";
       info.append(name, url, meta);
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "apps-open";
+      openBtn.textContent = t("Открыть");
+      openBtn.addEventListener("click", () => {
+        openBtn.disabled = true;
+        void bridge.webapps
+          .open({ id: app.id })
+          .catch((e: unknown) => {
+            errEl.textContent = String(e);
+            errEl.hidden = false;
+          })
+          .finally(() => {
+            openBtn.disabled = false;
+          });
+      });
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "apps-remove";
@@ -120,7 +137,7 @@ export function initAppsPage(): void {
             errEl.hidden = false;
           });
       });
-      row.append(iconWrap, info, removeBtn);
+      row.append(iconWrap, info, openBtn, removeBtn);
       listEl.append(row);
     }
   }

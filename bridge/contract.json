@@ -6725,6 +6725,24 @@
         "type": "integer"
       }
     },
+    "webapps.open": {
+      "handler": "webapps_open",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры webapps.open (этап 2 duopulse-249): открыть окно приложения.",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "WebappsOpenParams",
+        "type": "object"
+      },
+      "result": null
+    },
     "webapps.remove": {
       "handler": "webapps_remove",
       "params": {

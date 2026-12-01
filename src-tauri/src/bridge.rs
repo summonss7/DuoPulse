@@ -779,6 +779,13 @@ pub struct WebappsRemoveParams {
     pub id: String,
 }
 
+/// Параметры webapps.open (этап 2 duopulse-249): открыть окно приложения.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsOpenParams {
+    pub id: String,
+}
+
 /// Частичный патч стиля плашки (docs/03 §6 SubtitleStyle): неназванные поля
 /// не меняются; клампы — в content-оверлее (mergeStyle, задача 3.4). Цвета
 /// строк/плашки и обводка — карточка duopulse-059 (hex #rrggbb / bool),
@@ -1420,6 +1427,9 @@ pub fn contract_json() -> serde_json::Value {
             "webapps.remove": { "handler": "webapps_remove",
                                 "params": schema!(WebappsRemoveParams),
                                 "result": null },
+            "webapps.open": { "handler": "webapps_open",
+                              "params": schema!(WebappsOpenParams),
+                              "result": null },
             "translate.page_begin": { "handler": "translate_page_begin",
                                        "params": schema!(TranslatePageBeginParams),
                                        "result": null },
@@ -3576,7 +3586,7 @@ fn webapps_list(
 /// webapps.remove: снос приложения — ярлыки (оба корня), иконка, строка БД.
 #[tauri::command]
 fn webapps_remove(
-    store: tauri::State<'_, std::sync::Arc<crate::webapps::WebAppsStore>>,
+    store: tauri::State<std::sync::Arc<crate::webapps::WebAppsStore>>,
     params: WebappsRemoveParams,
 ) -> Result<(), String> {
     let row = store.get(&params.id)?.ok_or("приложение не найдено")?;
@@ -3588,6 +3598,19 @@ fn webapps_remove(
         );
     }
     store.remove(&params.id)
+}
+
+/// webapps.open (этап 2 duopulse-249): открыть окно приложения по строке
+/// стора — кнопка «Открыть» на duopulse://apps. Окно того же id уже открыто —
+/// фокус; сам механизм — webapps::window::AppWindows::open (холодный старт
+/// ярлыком и single-instance идут той же функцией).
+#[tauri::command]
+async fn webapps_open(
+    app: AppHandle,
+    windows: tauri::State<'_, crate::webapps::window::AppWindows>,
+    params: WebappsOpenParams,
+) -> Result<(), String> {
+    windows.open(&app, &params.id)
 }
 
 fn proxy_settings(cfg: &proxy::ProxyConfig, dir: &std::path::Path) -> ProxySettings {
@@ -3953,6 +3976,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         webapps_install,
         webapps_list,
         webapps_remove,
+        webapps_open,
         updater_status,
         updater_check,
         updater_install,

@@ -21,6 +21,9 @@
 #[cfg(windows)]
 pub mod shortcut;
 
+/// Окно установленного приложения (этап 2, карточка 249): --duopulse-app.
+pub mod window;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

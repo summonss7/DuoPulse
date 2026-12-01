@@ -236,6 +236,7 @@ const cases: Record<string, { path: string[]; params?: unknown }> = {
   },
   "webapps.list": { path: ["webapps", "list"] },
   "webapps.remove": { path: ["webapps", "remove"], params: { id: "0123456789abcdef" } },
+  "webapps.open": { path: ["webapps", "open"], params: { id: "0123456789abcdef" } },
   "updater.status": { path: ["updater", "status"] },
   "updater.check": { path: ["updater", "check"] },
   "updater.install": { path: ["updater", "install"] },
