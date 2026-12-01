@@ -229,6 +229,13 @@ const cases: Record<string, { path: string[]; params?: unknown }> = {
   "translate.test": { path: ["translate", "test"], params: { text: null, targetLang: "ru" } },
   "translate.clear_cache": { path: ["translate", "clearCache"] },
   "translate.page_begin": { path: ["translate", "pageBegin"], params: { target: null } },
+  "webapps.meta": { path: ["webapps", "meta"] },
+  "webapps.install": {
+    path: ["webapps", "install"],
+    params: { name: "Сайт", desktop: true, startmenu: true },
+  },
+  "webapps.list": { path: ["webapps", "list"] },
+  "webapps.remove": { path: ["webapps", "remove"], params: { id: "0123456789abcdef" } },
   "updater.status": { path: ["updater", "status"] },
   "updater.check": { path: ["updater", "check"] },
   "updater.install": { path: ["updater", "install"] },

@@ -556,6 +556,10 @@ impl TabManager {
         // Закрыта вкладка-владелец HTML-fullscreen (карточка 062) — выходим
         // из fullscreen: вебview уничтожается и события выхода можно не ждать.
         self.exit_fullscreen(app, None);
+        // Мета «установить как приложение» (этап 1 duopulse-243): кэш по
+        // вкладке больше не нужен — id вкладок одноразовые, чистим, чтобы
+        // install не видел устаревшую мету.
+        app.state::<crate::webapps::MetaCache>().remove_tab(id);
         if let Some(wv) = app.get_webview(id) {
             wv.close().map_err(|e| format!("close webview: {e}"))?;
         }
@@ -1440,6 +1444,7 @@ fn internal_page_name(url: &Url) -> Option<&'static str> {
         "diagnostics" => Some("diagnostics"), // «Диагностика», задача 2.5
         "settings" => Some("settings"), // «Настройки», задача 5.1
         "passwords" => Some("passwords"), // «Пароли», этап 1 duopulse-106
+        "apps" => Some("apps"), // «Приложения» (установленные сайты), 243
         "error" => Some("error"),   // страница ошибки загрузки, карточка 048
         "incognito" => Some("incognito"), // стартовая страница инкогнито, 096
         _ => None,
@@ -1634,6 +1639,11 @@ mod tests {
             internal_page_name(&Url::parse("duopulse://incognito").unwrap()),
             Some("incognito"),
             "стартовая страница инкогнито (карточка 096)"
+        );
+        assert_eq!(
+            internal_page_name(&Url::parse("duopulse://apps").unwrap()),
+            Some("apps"),
+            "«Приложения» (установленные сайты, duopulse-243)"
         );
     }
 

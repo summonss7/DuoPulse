@@ -27,11 +27,13 @@ export type PanelKind =
   | "suggest"
   | "pwsave"
   | "auth"
-  | "bmfolder";
+  | "bmfolder"
+  | "webapp";
 
 /** Хост-элемент панели в разметке index.html (панельный режим показывает его). */
 export const PANEL_HOST: Record<PanelKind, string> = {
   main: "mainMenu",
+  webapp: "webappInstallForm",
   proxy: "proxyMenu",
   vpn: "vpnPanel",
   duo: "duoPanel",
@@ -44,6 +46,7 @@ export const PANEL_HOST: Record<PanelKind, string> = {
 
 const PANEL_KINDS: readonly PanelKind[] = [
   "main",
+  "webapp",
   "proxy",
   "vpn",
   "duo",

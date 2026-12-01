@@ -349,8 +349,10 @@
         <button type="button" data-act="openvideo"><span data-i18n="Открыть видео…">Открыть видео…</span></button>
         <button type="button" data-act="reopen"><span data-i18n="Переоткрыть закрытую">Переоткрыть закрытую</span> <span class="kbd">Ctrl+Shift+T</span></button>
         <button type="button" data-act="translatePage"><span data-i18n="Перевести страницу…">Перевести страницу…</span></button>
+        <button type="button" data-act="installApp"><span data-i18n="Установить как приложение…">Установить как приложение…</span></button>
         <button type="button" data-act="history"><span data-i18n="История и закладки">История и закладки</span></button>
         <button type="button" data-act="passwords"><span data-i18n="Пароли">Пароли</span></button>
+        <button type="button" data-act="apps"><span data-i18n="Приложения">Приложения</span></button>
         <button type="button" data-act="diagnostics"><span data-i18n="Диагностика">Диагностика</span></button>
         <button type="button" data-act="settings"><span data-i18n="Настройки">Настройки</span></button>
         <button type="button" data-act="updates"><span data-i18n="Проверить обновления…">Проверить обновления…</span></button>
@@ -368,6 +370,31 @@
         <div class="menu-sep" role="separator"></div>
         <button type="button" data-act="proxy"><span data-i18n="Прокси…">Прокси&hellip;</span></button>
       </div>
+      <!-- Панель «Установить как приложение» (этап 1 duopulse-243): хост
+           child-webview-панели (kind=webapp); мета — probe активной вкладки
+           (bridge webapps.meta), установка — webapps.install. Наполнение —
+           src/chrome/webapp-install.ts -->
+      <form id="webappInstallForm" class="webapp-install" hidden>
+        <div class="webapp-install-title" data-i18n="Установить приложение">Установить приложение</div>
+        <div class="webapp-install-site" id="webappInstallSite"></div>
+        <label class="webapp-install-field">
+          <span data-i18n="Имя">Имя</span>
+          <input type="text" id="webappInstallName" maxlength="80" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="webapp-install-check">
+          <input type="checkbox" id="webappInstallDesktop" checked />
+          <span data-i18n="Ярлык на рабочем столе">Ярлык на рабочем столе</span>
+        </label>
+        <label class="webapp-install-check">
+          <input type="checkbox" id="webappInstallStart" checked />
+          <span data-i18n="Ярлык в меню «Пуск»">Ярлык в меню «Пуск»</span>
+        </label>
+        <div class="webapp-install-status" id="webappInstallStatus" hidden></div>
+        <div class="webapp-install-actions">
+          <button type="button" id="webappInstallOk" class="primary" data-i18n="Установить">Установить</button>
+          <button type="button" id="webappInstallCancel" data-i18n="Отмена">Отмена</button>
+        </div>
+      </form>
       <!-- Бар «Сохранить пароль?» (этап 2 duopulse-108): панель pwsave под
            полосой хрома; текст и кнопки наполняет src/chrome/pw-save.ts -->
       <div id="pwSaveBar" class="pw-save-bar" hidden role="dialog" aria-label="Сохранение пароля" data-i18n-aria-label="Сохранение пароля">

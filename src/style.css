@@ -310,6 +310,192 @@ body {
   font-size: 12px;
 }
 
+/* --- Панель «Установить как приложение» (этап 1 duopulse-243) --- */
+.webapp-install {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 264px;
+  padding: 12px;
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-soft);
+  color: var(--text-primary);
+}
+.webapp-install[hidden] {
+  /* display:flex перебивает UA-стиль [hidden] — возвращаем (грабля 227) */
+  display: none;
+}
+.webapp-install-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.webapp-install-site {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.webapp-install-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-sm);
+}
+.webapp-install-field input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+.webapp-install-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.webapp-install-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.webapp-install-status[data-state="error"] {
+  color: var(--danger, #e57373);
+}
+.webapp-install-status[data-state="ok"] {
+  color: var(--accent-neon);
+}
+.webapp-install-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.webapp-install-actions button {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.webapp-install-actions button:hover {
+  background: var(--hover-neutral);
+}
+.webapp-install-actions button.primary {
+  border: none;
+  background: var(--accent-neon);
+  color: #0b0f07;
+  font-weight: 600;
+}
+.webapp-install-actions button.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* --- Страница «Приложения» (duopulse://apps, этап 1 duopulse-243) --- */
+.apps-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  align-self: center;
+}
+.apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.apps-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+}
+.apps-iconwrap {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.apps-icon {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+.apps-badge {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--accent-neon);
+  color: #0b0f07;
+  font-size: 14px;
+  font-weight: 700;
+}
+.apps-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.apps-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apps-url {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apps-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.apps-remove {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.apps-remove:hover {
+  background: var(--hover-neutral);
+}
+.apps-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.apps-empty {
+  padding: 32px 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 /* --- Навбар (тулбар) --- */
 #navbar {
   position: relative; /* якорь абсолютного дропдауна подсказок #suggest */

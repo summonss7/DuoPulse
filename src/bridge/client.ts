@@ -102,6 +102,10 @@ import type {
   TranslateTestResult,
   TranslateClearCacheResult,
   TranslatePageBeginParams,
+  WebappsInstallParams,
+  WebappsInstallResult,
+  WebappsListResult,
+  WebappsRemoveParams,
   UpdaterCheckResult,
   UpdaterStatusResult,
   VpnAddRuleParams,
@@ -398,6 +402,21 @@ export const bridge = {
     pageBegin: (params: TranslatePageBeginParams) =>
       invoke<void>("translate_page_begin", { params }),
   },
+  webapps: {
+    /** webapps.meta (этап 1 duopulse-243): probe меты активной вкладки
+     *  (document-событие duopulse-webapp-probe в content/webapp.ts);
+     *  ответ — асинхронным событием webapps:meta с тем же reqId. */
+    meta: () => invoke<number>("webapps_meta"),
+    /** webapps.install: установить активный сайт приложением (ярлыки .lnk
+     *  «Рабочий стол»/«Пуск», запуск — --duopulse-app=<id>, этап 2 249). */
+    install: (params: WebappsInstallParams) =>
+      invoke<WebappsInstallResult>("webapps_install", { params }),
+    /** webapps.list: приложения для страницы duopulse://apps. */
+    list: () => invoke<WebappsListResult>("webapps_list"),
+    /** webapps.remove: снос приложения — ярлыки, иконка, строка БД. */
+    remove: (params: WebappsRemoveParams) =>
+      invoke<void>("webapps_remove", { params }),
+  },
   updater: {
     /** updater.status (задача 5.2): текущая версия, канал/автопроверка,
      *  последняя проверка и ожидающее обновление. */
@@ -453,6 +472,10 @@ export const bridge = {
     vpnRouteChanged: "vpn:route_changed",
     /** adblock.blocked_count: прирост блокировок (батчинг ~400 мс, задача 2.1). */
     adblockBlockedCount: "adblock:blocked_count",
+    /** webapps:meta (этап 1 duopulse-243): мета активной вкладки — ответ
+     *  content/webapp.ts на probe (bridge webapps.meta, связка reqId);
+     *  слушает панель установки. */
+    webappsMeta: "webapps:meta",
     /** adblock.site_exception_changed: исключение сайта включено/снято (2.1). */
     adblockSiteExceptionChanged: "adblock:site_exception_changed",
     /** perf.startup_ms: итог старта main → Ready (задача 2.5). */

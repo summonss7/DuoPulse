@@ -101,6 +101,7 @@ import {
 } from "./adapters/embed";
 import { installSelectionTranslate } from "./translate-select";
 import { installPageTranslate } from "./page-translate";
+import { installWebappMeta } from "./webapp";
 import { installAudioBalance } from "./audio-balance";
 import { installPopupShim } from "./popup-shim";
 import { installPasswordFill } from "./passwords-fill";
@@ -158,6 +159,11 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
   // (WebMessage «gtx-translate», конвейер фолбэк-дорожек), бар с целью/
   // оригиналом и дочиткой динамики — content/page-translate.ts.
   const pageTranslate = installPageTranslate({ post: postToCore });
+  // Мета «установить сайт как приложение» (этап 1 duopulse-243): probe по
+  // document-событию duopulse-webapp-probe (bridge webapps.meta), ответ —
+  // WebMessage «webapp-meta»; снапшот state().webapp — для смоуков и
+  // мобильного пиннинга (этап 3). Пассивен до probe, DOM не трогает.
+  const webappMeta = installWebappMeta(document, { post: postToCore });
   // Пароли (этап 2 duopulse-108): формы логина → кандидат «Сохранить пароль?»
   // по сабмиту и автозаполнение по клику; инкогнито — модуль пассивен.
   const passwordFill = installPasswordFill({ post: postToCore });
@@ -1248,6 +1254,7 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
       asr: ReturnType<typeof asrStatus>;
       translateSelection: ReturnType<typeof selectionTranslate.state>;
       pageTranslate: ReturnType<typeof pageTranslate.state>;
+      webapp: ReturnType<typeof webappMeta.state>;
       passwords: ReturnType<typeof passwordFill.state>;
     } {
       return {
@@ -1273,6 +1280,7 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
         asr: asrStatus(),
         translateSelection: selectionTranslate.state(),
         pageTranslate: pageTranslate.state(),
+        webapp: webappMeta.state(),
         passwords: passwordFill.state(),
       };
     },

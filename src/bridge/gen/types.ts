@@ -45,6 +45,7 @@ export type DeeplPlan = "free" | "pro";
  */
 export type ProviderId = "deepl" | "google" | "libretranslate";
 export type ProxyState = "off" | "on" | "error";
+export type Int64 = number;
 
 /**
  * Реестр типов IPC-контракта bridge (все поля — ссылки на типы).
@@ -211,6 +212,12 @@ export interface DuoPulseBridgeContract {
   ProxyState: ProxyState;
   VpnWgState: VpnWgState;
   VpnUseProfileParams: VpnUseProfileParams;
+  WebappsInstallParams: WebappsInstallParams;
+  WebappsInstallResult: WebappsInstallResult;
+  WebappsListResult: WebappsListResult;
+  WebappsEntry: WebappsEntry;
+  int64: Int64;
+  WebappsRemoveParams: WebappsRemoveParams;
   AdblockBlockedCount: AdblockBlockedCount;
   AdblockSiteException: AdblockSiteException;
   DownloadFinished: DownloadFinished;
@@ -232,6 +239,11 @@ export interface DuoPulseBridgeContract {
   VpnRouteChanged: VpnRouteChanged;
   VpnStateChanged: VpnStateChanged;
   VpnStats: VpnStats;
+  WebappsMeta: WebappsMeta;
+  WebAppIconLinkView: WebAppIconLinkView;
+  WebAppIconView: WebAppIconView;
+  WebAppManifestView: WebAppManifestView;
+  WebAppMetaSnapshot: WebAppMetaSnapshot;
 }
 /**
  * adblock.set_enabled: site=None — глобальный тумблер; Some — исключение сайта (white-list, docs/04 §1.2). on=true снимает исключение.
@@ -2017,6 +2029,55 @@ export interface VpnUseProfileParams {
   id?: string | null;
 }
 /**
+ * Параметры webapps.install (этап 1 duopulse-243): установка активного сайта приложением — имя и корни ярлыков.
+ */
+export interface WebappsInstallParams {
+  /**
+   * Ярлык на рабочем столе.
+   */
+  desktop: boolean;
+  /**
+   * Имя приложения (панель предлагает имя из манифеста/<title>).
+   */
+  name: string;
+  /**
+   * Ярлык в «Пуске» (Programs/DuoPulse Apps).
+   */
+  startmenu: boolean;
+}
+/**
+ * webapps.install: id приложения (hex(sha256(url))[:16]) и фактические пути созданных ярлыков.
+ */
+export interface WebappsInstallResult {
+  /**
+   * Созданные .lnk (строки путей; пусто — корни не выбраны).
+   */
+  created: string[];
+  id: string;
+}
+export interface WebappsListResult {
+  apps: WebappsEntry[];
+}
+/**
+ * Приложение списка webapps.list (страница duopulse://apps): иконка — data-URL из профиля (null — иконки нет, показываем бейдж-букву).
+ */
+export interface WebappsEntry {
+  createdAt: number;
+  /**
+   * data:image/x-icon;base64,… или null.
+   */
+  icon?: string | null;
+  id: string;
+  name: string;
+  url: string;
+}
+/**
+ * Параметры webapps.remove.
+ */
+export interface WebappsRemoveParams {
+  id: string;
+}
+/**
  * adblock:blocked_count: прирост блокировок (батчинг ~400 мс в Core, задача 2.1) — счётчик в главном меню.
  */
 export interface AdblockBlockedCount {
@@ -2284,4 +2345,51 @@ export interface VpnStats {
    */
   state: string;
   txBytes: number;
+}
+/**
+ * webapps:meta — мета активной вкладки для панели установки (этап 1 duopulse-243): ответ content/webapp.ts на probe (bridge webapps.meta).
+ */
+export interface WebappsMeta {
+  meta: WebAppMetaSnapshot;
+  /**
+   * Связка с запросом webapps.meta (UI сопоставляет ответ).
+   */
+  reqId: number;
+}
+/**
+ * Мета активной вкладки для панели установки (WebMessage «webapp-meta»): Core кэширует по вкладке (вкладка закрыта/уехала — кэш чист), событие webapps:meta несёт копию в UI.
+ */
+export interface WebAppMetaSnapshot {
+  iconLinks: WebAppIconLinkView[];
+  manifest: WebAppManifestView;
+  title: string;
+  url: string;
+}
+/**
+ * Иконка из <link rel~=icon> документа (фолбэк без манифеста).
+ */
+export interface WebAppIconLinkView {
+  apple: boolean;
+  sizes: string;
+  url: string;
+}
+/**
+ * Разобранный манифест (content/webapp.ts уже нормализовал; Core хранит как пришло — достоверность полей проверяет контент).
+ */
+export interface WebAppManifestView {
+  display?: string | null;
+  fetched: boolean;
+  icons: WebAppIconView[];
+  manifestUrl?: string | null;
+  name?: string | null;
+  shortName?: string | null;
+  startUrl?: string | null;
+  themeColor?: string | null;
+}
+/**
+ * Иконка web app manifest (вид из Core: адрес уже абсолютный — собран content/webapp.ts против адреса манифеста).
+ */
+export interface WebAppIconView {
+  sizes: string;
+  url: string;
 }

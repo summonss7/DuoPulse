@@ -730,6 +730,55 @@ pub struct TranslatePageBeginParams {
     pub target: Option<String>,
 }
 
+/// Параметры webapps.install (этап 1 duopulse-243): установка активного
+/// сайта приложением — имя и корни ярлыков.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsInstallParams {
+    /// Имя приложения (панель предлагает имя из манифеста/<title>).
+    pub name: String,
+    /// Ярлык на рабочем столе.
+    pub desktop: bool,
+    /// Ярлык в «Пуске» (Programs/DuoPulse Apps).
+    pub startmenu: bool,
+}
+
+/// webapps.install: id приложения (hex(sha256(url))[:16]) и фактические
+/// пути созданных ярлыков.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsInstallResult {
+    pub id: String,
+    /// Созданные .lnk (строки путей; пусто — корни не выбраны).
+    pub created: Vec<String>,
+}
+
+/// Приложение списка webapps.list (страница duopulse://apps): иконка —
+/// data-URL из профиля (null — иконки нет, показываем бейдж-букву).
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsEntry {
+    pub id: String,
+    pub url: String,
+    pub name: String,
+    /// data:image/x-icon;base64,… или null.
+    pub icon: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsListResult {
+    pub apps: Vec<WebappsEntry>,
+}
+
+/// Параметры webapps.remove.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsRemoveParams {
+    pub id: String,
+}
+
 /// Частичный патч стиля плашки (docs/03 §6 SubtitleStyle): неназванные поля
 /// не меняются; клампы — в content-оверлее (mergeStyle, задача 3.4). Цвета
 /// строк/плашки и обводка — карточка duopulse-059 (hex #rrggbb / bool),
@@ -1044,6 +1093,25 @@ impl BridgeEvent for AdblockBlockedCountEvent {
     type Payload = AdblockBlockedCount;
 }
 
+/// webapps:meta — мета активной вкладки для панели установки (этап 1
+/// duopulse-243): ответ content/webapp.ts на probe (bridge webapps.meta).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsMeta {
+    /// Связка с запросом webapps.meta (UI сопоставляет ответ).
+    pub req_id: i64,
+    pub meta: crate::webapps::WebAppMetaSnapshot,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct WebappsMetaEvent;
+
+impl BridgeEvent for WebappsMetaEvent {
+    const NAME: &'static str = "webapps:meta";
+    type Payload = WebappsMeta;
+}
+
 /// adblock:site_exception_changed: включено/снято исключение сайта
 /// (payload события; on=false — сайт добавлен в white-list).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -1342,6 +1410,16 @@ pub fn contract_json() -> serde_json::Value {
                                  "result": schema!(TranslateTestResult) },
             "translate.clear_cache": { "handler": "translate_clear_cache", "params": null,
                                         "result": schema!(TranslateClearCacheResult) },
+            "webapps.meta": { "handler": "webapps_meta", "params": null,
+                            "result": schema!(i64) },
+            "webapps.install": { "handler": "webapps_install",
+                                 "params": schema!(WebappsInstallParams),
+                                 "result": schema!(WebappsInstallResult) },
+            "webapps.list": { "handler": "webapps_list", "params": null,
+                              "result": schema!(WebappsListResult) },
+            "webapps.remove": { "handler": "webapps_remove",
+                                "params": schema!(WebappsRemoveParams),
+                                "result": null },
             "translate.page_begin": { "handler": "translate_page_begin",
                                        "params": schema!(TranslatePageBeginParams),
                                        "result": null },
@@ -1374,6 +1452,7 @@ pub fn contract_json() -> serde_json::Value {
             "vpn:stats": { "payload": schema!(VpnStats) },
             "vpn:route_changed": { "payload": schema!(VpnRouteChanged) },
             "adblock:blocked_count": { "payload": schema!(AdblockBlockedCount) },
+            "webapps:meta": { "payload": schema!(WebappsMeta) },
             "adblock:site_exception_changed": { "payload": schema!(AdblockSiteException) },
             "perf:startup_ms": { "payload": schema!(crate::perf::PerfStartupMs) },
             "perf:tab_switch_ms": { "payload": schema!(crate::perf::PerfTabSwitchMs) },
@@ -1452,6 +1531,10 @@ fn event_names_match_registry() {
             (
                 <AdblockBlockedCountEvent as BridgeEvent>::NAME,
                 schema!(AdblockBlockedCount),
+            ),
+            (
+                <WebappsMetaEvent as BridgeEvent>::NAME,
+                schema!(WebappsMeta),
             ),
             (
                 <AdblockSiteExceptionChangedEvent as BridgeEvent>::NAME,
@@ -3350,6 +3433,163 @@ fn translate_page_begin(
     )
 }
 
+// --- установка сайтов как приложения (этап 1 duopulse-243) ------------------
+
+/// Счётчик probe-запросов webapps.meta: reqId связывает документ-событие
+/// duopulse-webapp-probe с ответом webapps:meta.
+static WEBAPPS_REQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+
+/// webapps.meta: probe меты активной вкладки (document-событие
+/// duopulse-webapp-probe в контент-бандл content/webapp.ts). Ответ —
+/// асинхронным событием webapps:meta с тем же reqId; внутренние страницы
+/// (duopulse://) бандла не имеют — панель дождётся таймаута и скажет это.
+#[tauri::command]
+fn webapps_meta(
+    app: AppHandle,
+    manager: tauri::State<crate::tabs::TabManager>,
+) -> Result<i64, String> {
+    let req_id = WEBAPPS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    eval_active_event(
+        &app,
+        &manager,
+        "duopulse-webapp-probe",
+        &serde_json::json!({ "reqId": req_id }),
+    )?;
+    Ok(req_id)
+}
+
+/// webapps.install: установить активный сайт приложением. Мета — из кэша
+/// (probe прошёл: панель сперва зовёт webapps.meta), иконка — первый
+/// ответивший кандидат (манифест → link rel~=icon → корневые фолбэки) тем
+/// же сетевым путём, что фавиконы (SOCKS5-роутер), PNG — в ICO-контейнере.
+/// Идемпотентно: тот же адрес — обновление записи и ярлыков.
+#[tauri::command]
+async fn webapps_install(
+    app: AppHandle,
+    manager: tauri::State<'_, crate::tabs::TabManager>,
+    store: tauri::State<'_, std::sync::Arc<crate::webapps::WebAppsStore>>,
+    params: WebappsInstallParams,
+) -> Result<WebappsInstallResult, String> {
+    let tab_id = manager.active_id().ok_or("активной вкладки нет")?;
+    let meta = app
+        .state::<crate::webapps::MetaCache>()
+        .get(&tab_id)
+        .ok_or("мета сайта не собрана — откройте «Установить как приложение…» заново")?;
+    let name = {
+        let trimmed = params.name.trim();
+        if trimmed.is_empty() {
+            meta.suggested_name()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let id = crate::webapps::app_id(&meta.url);
+    let socks_port = app
+        .try_state::<Option<crate::vpn::router::Router>>()
+        .and_then(|r| r.inner().as_ref().map(crate::vpn::router::Router::port));
+    // иконка — сеть: в фоне (поток команды не держим)
+    let candidates = meta.icon_candidates();
+    let icon_bytes = tauri::async_runtime::spawn_blocking(move || {
+        candidates
+            .iter()
+            .find_map(|u| crate::webapps::fetch_icon_bytes(u, socks_port))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let profile = crate::proxy::profile_dir();
+    // файл иконки: профиль/webapps/<id>.ico (перезапись при переустановке)
+    let icon_file = if let Some(bytes) = icon_bytes {
+        let dir = crate::webapps::icons_dir(&profile);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("каталог иконок: {e}"))?;
+        let path = dir.join(format!("{id}.ico"));
+        std::fs::write(&path, bytes).map_err(|e| format!("запись иконки: {e}"))?;
+        format!("{id}.ico")
+    } else {
+        String::new()
+    };
+    let manifest_json = serde_json::to_string(&meta.manifest).unwrap_or_default();
+    store.install(&id, &meta.url, &name, &icon_file, &manifest_json, crate::webapps::now_ms())?;
+    // ярлыки .lnk: цель — текущий exe с аргументом запуска приложения
+    // (этап 2 duopulse-249 поднимет по нему окно без хрома)
+    let created = {
+        #[cfg(windows)]
+        {
+            let exe = std::env::current_exe().map_err(|e| format!("путь exe: {e}"))?;
+            let icon_path = (!icon_file.is_empty())
+                .then(|| crate::webapps::icons_dir(&profile).join(&icon_file));
+            crate::webapps::shortcut::create_install_shortcuts(
+                &name,
+                &exe,
+                &format!("--duopulse-app={id}"),
+                icon_path.as_deref(),
+                &meta.url,
+                params.desktop,
+                params.startmenu,
+            )?
+            .into_iter()
+            .map(|p| p.display().to_string())
+            .collect()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    };
+    Ok(WebappsInstallResult { id, created })
+}
+
+/// webapps.list: приложения для страницы duopulse://apps.
+#[tauri::command]
+fn webapps_list(
+    store: tauri::State<'_, std::sync::Arc<crate::webapps::WebAppsStore>>,
+) -> Result<WebappsListResult, String> {
+    let profile = crate::proxy::profile_dir();
+    let apps = store
+        .list()?
+        .into_iter()
+        .map(|row| {
+            let icon = if row.icon.is_empty() {
+                None
+            } else {
+                std::fs::read(crate::webapps::icons_dir(&profile).join(&row.icon))
+                    .ok()
+                    .map(|bytes| {
+                        use base64::Engine as _;
+                        format!(
+                            "data:image/x-icon;base64,{}",
+                            base64::engine::general_purpose::STANDARD.encode(bytes)
+                        )
+                    })
+            };
+            WebappsEntry {
+                id: row.id,
+                url: row.url,
+                name: row.name,
+                icon,
+                created_at: row.created_at,
+            }
+        })
+        .collect();
+    Ok(WebappsListResult { apps })
+}
+
+/// webapps.remove: снос приложения — ярлыки (оба корня), иконка, строка БД.
+#[tauri::command]
+fn webapps_remove(
+    store: tauri::State<'_, std::sync::Arc<crate::webapps::WebAppsStore>>,
+    params: WebappsRemoveParams,
+) -> Result<(), String> {
+    let row = store.get(&params.id)?.ok_or("приложение не найдено")?;
+    #[cfg(windows)]
+    crate::webapps::shortcut::remove_install_shortcuts(&row.name);
+    if !row.icon.is_empty() {
+        let _ = std::fs::remove_file(
+            crate::webapps::icons_dir(&crate::proxy::profile_dir()).join(&row.icon),
+        );
+    }
+    store.remove(&params.id)
+}
+
 fn proxy_settings(cfg: &proxy::ProxyConfig, dir: &std::path::Path) -> ProxySettings {
     ProxySettings {
         enabled: cfg.enabled,
@@ -3709,6 +3949,10 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         translate_test,
         translate_clear_cache,
         translate_page_begin,
+        webapps_meta,
+        webapps_install,
+        webapps_list,
+        webapps_remove,
         updater_status,
         updater_check,
         updater_install,

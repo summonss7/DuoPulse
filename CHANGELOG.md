@@ -9473,3 +9473,64 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
 - Коммит: 1e9a8d4 plan(webapps): duopulse-243 — установка сайтов как приложения (PWA-уровень
   Chrome) спроектирована, цепочка этапов: карточки 248/249/250; ROADMAP «Изменения плана»;
   зонтичная 243 — дизайн в журнале. Push — вместе с этим docs-коммитом.
+
+## 01.12.2026, 06:10 — 07:20 — задача (карточка duopulse-248, этап 1/3 цепочки duopulse-243): установка сайтов как приложения — десктоп: меню «Установить как приложение…», стор web_apps, ярлыки .lnk, страница duopulse://apps
+
+- Начало работы: 01.12.2026 06:10 (продолжение сеанса зонтичной duopulse-243), окончание: 01.12.2026 07:20.
+- Что сделано (этап 1 из 3, зонтичная CARDS/243; дизайн — журнал 243 от 01.12):
+  - Пейлоад меты content/webapp.ts (+12 vitest-тестов, content/webapp.test.ts): по
+    document-событию duopulse-webapp-probe (образец page-translate, 244) собирает мету
+    документа — link rel=manifest (фетч JSON из контекста страницы, 4 с таймаутом, отказ —
+    fetched:false), name/short_name/start_url (против адреса манифеста)/display/theme_color/
+    icons (абсолютные адреса, сортировка по заявленному размеру, «any»=512), <title> и
+    link rel~=icon (apple-метка); ответ — WebMessage «webapp-meta» {reqId, мета}; снапшот
+    __duopulseContent.state().webapp — для смоуков и мобильного пиннинга (этап 3, 250).
+    Бандл подключён (content/duopulse-content.ts), ставится во все контентные документы.
+  - Rust src-tauri/src/webapps/ (mod.rs + shortcut.rs): стор web_apps в duopulse.db (id =
+    hex(sha256(url))[:16], повторная установка = обновление; created_at первой установки не
+    трогаем), MetaCache меты по вкладке (чистка при закрытии — tabs/mod.rs close), иконка —
+    кандидаты манифест → link-иконки → корневые фолбэки, фетч через SOCKS5-роутер (паттерн
+    favicon.rs), PNG/GIF/JPEG заворачиваются в ICO-контейнер (ICONDIR+PNG-запись без
+    перекодирования), файл профиль/webapps/<id>.ico; ярлыки .lnk — COM IShellLinkW +
+    IPersistFile (windows crate 0.62, +фича Win32_Storage_FileSystem для чтения WIN32_FIND_
+    DATAW в тестах): цель = текущий exe, аргументы `--duopulse-app=<id>` (оживит этап 2,
+    карточка 249), IconLocation = .ico приложения, юникод-имена живые; корни — рабочий стол
+    (SHGetKnownFolderPath FOLDERID_Desktop) и «Пуск» %APPDATA%\...\Programs\DuoPulse Apps
+    (подпапка, как Chrome/Edge); e2e-песочницы — env DUOPULSE_WEBAPPS_DESKTOP_DIR /
+    DUOPULSE_WEBAPPS_STARTMENU_DIR (паттерн DUOPULSE_E2E_NO_SINGLE_INSTANCE) — стенды не
+    пишут в реальные рабочий стол/«Пуск».
+  - Мост: команды webapps.meta (probe, reqId-счётчик) / webapps.install (мета из кэша,
+    иконка в фоне spawn_blocking, стор + ярлыки) / webapps.list (иконки data-URL) /
+    webapps.remove (ярлыки + иконка + строка БД) — bridge.rs, контракт v15 дополнен,
+    событие webapps:meta (WebMessage-ветка «webapp-meta» в main.rs кэширует и эмитит),
+    bridge.events + client.ts-неймспейс webapps + тест-кейсы client.test.ts; npm run
+    gen:bridge перегенерировал bridge/contract.json и src/bridge/gen/types.ts (193 типа).
+  - UI: пункт «Установить как приложение…» в ⋮-меню (index.html + mainmenu.ts) открывает
+    НОВУЮ панель kind=webapp — все 5 мест реестра (panel-window PanelKind/PANEL_HOST/
+    PANEL_KINDS, panel-boot, chrome_panel.rs) + хост #webappInstallForm в index.html;
+    панель src/chrome/webapp-install.ts: probe меты, имя из манифеста/<title> (редактируемое),
+    чекбоксы «Рабочий стол»/«Меню Пуск», «уже установлено» по списку, статусы установки;
+    CSS .webapp-install (+ правило [hidden]{display:none} — грабля 227). Пункт «Приложения»
+    открывает duopulse://apps: страница src/pages/apps.ts (иконка/бейдж-буква, имя, адрес,
+    дата, «Удалить»), реестр internal_page_name + роутер main.ts + тест реестра; i18n —
+    18 новых ключей × 5 словарей (en/uk/ro/sk/ar) + «Имя» (его не хватало).
+- Как проверено:
+  - vitest: 906 passed / 0 failed (74 файла; +12 webapp-теста); tsc --noEmit чист.
+  - cargo test --bin duopulse: 488 passed / 0 failed / 6 ignored, cargo build — 0 warnings
+    (хелперы чтения ярлыка за cfg(test)).
+  - Живой смоук (одноразовый, %TEMP%, вычищен): debug-exe + vite:5173 + CDP 9222 + локальный
+    PWA-стенд (порт 8898: app.html + app.webmanifest «Стендовая Айла» + touch.png 180 +
+    favicon.ico): пункт меню → панель → probe вернул имя из манифеста «Стендовая Айла» и
+    адрес вкладки; установка создала .lnk в ОБЕИХ песочницах env и 815ddca1d93ce2a5.ico
+    (валидный ICO-контейнер) в профиле; duopulse://apps показал приложение с иконкой;
+    «Удалить» снёс .lnk в обоих корнях, страница — «Пока ничего не установлено».
+  - Релиз 1.1.3 (npm run release, тот же сеанс — duopulse-120): builds/duopulse_1.1.3_
+    release (setup 6.2 МБ + sig), публикация — оба канала (stable+canary фиды GitHub,
+    duopulse-updates), канал Aila (3 ассета: setup+sig+APK 38.1 МБ), хаб «Скачать»,
+    C:\DuoPulse обновлён.
+- Карточка CARDS/248: критерии готовности проверены по факту, status: done; зонтичная
+  CARDS/243 — журнал пополнен, остаётся in_progress (этапы 2/3: карточки 249, 250).
+- Коммит: <HASH> feat(webapps): duopulse-248 — этап 1/3 duopulse-243: установка сайтов
+  как приложения, десктоп — пейлоад меты content/webapp.ts, стор web_apps в duopulse.db,
+  ярлыки .lnk (COM IShellLinkW, --duopulse-app=<id>), панель «Установить как приложение…»,
+  страница duopulse://apps; релиз 1.1.3 опубликован (оба канала + APK).

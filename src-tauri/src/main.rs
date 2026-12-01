@@ -70,6 +70,10 @@ mod yt_fallback;
 mod translate;
 mod translate_menu;
 mod updater;
+// Установка сайтов как приложения (этап 1 duopulse-243): стор web_apps,
+// кэш меты по вкладке, иконки, ярлыки .lnk (COM) — Windows-механика,
+// мобильная ветка — этап 3 (CARDS/250).
+mod webapps;
 mod vpn;
 
 use std::sync::OnceLock;
@@ -1053,6 +1057,22 @@ unsafe fn install_content_messaging(core: &ICoreWebView2, app: &AppHandle, tab_i
                 if let Some(target) = parsed["target"].as_str() {
                     translate_menu::note_page_target(target);
                 }
+            } else if parsed["duopulse"] == "webapp-meta" {
+                // Мета «установить сайт как приложение» (этап 1 duopulse-243):
+                // ответ content/webapp.ts на probe (bridge webapps.meta).
+                // Кэш по вкладке для webapps.install, копия — событием
+                // webapps:meta в UI-панель установки (reqId связывает запрос).
+                if let Some(meta) = webapps::WebAppMetaSnapshot::from_message(&parsed) {
+                    let req_id = parsed["reqId"].as_i64().unwrap_or(-1);
+                    app.state::<webapps::MetaCache>().put(&tab_id, meta.clone());
+                    let _ = bridge::emit::<bridge::WebappsMetaEvent>(
+                        &app,
+                        &bridge::WebappsMeta {
+                            req_id,
+                            meta,
+                        },
+                    );
+                }
             } else if parsed["duopulse"] == "asr-begin" {
                 // Распознавание речи (карточка duopulse-060): URL аудио — у
                 // content-слоя, конвейер (самофетч → декод → чанки → движок →
@@ -1809,6 +1829,13 @@ fn main() {
         .manage(download::DownloadService::default())
         .manage(download::filedl::FileDownloadService::default())
         .manage(router)
+        // Установка сайтов как приложения (этап 1 duopulse-243): стор web_apps
+        // (duopulse.db) и кэш меты по вкладке (probe → WebMessage «webapp-meta»).
+        .manage(std::sync::Arc::new(
+            webapps::WebAppsStore::open(&profile_dir)
+                .expect("открыть/создать таблицу web_apps в duopulse.db"),
+        ))
+        .manage(webapps::MetaCache::default())
         .manage(rules_store)
         .setup(move |app| {
             startup_mark("setup");

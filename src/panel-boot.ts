@@ -61,6 +61,10 @@ export function bootPanel(kind: PanelKind): void {
     void importPanel("главное меню", () => import("./chrome/mainmenu"), "/src/chrome/mainmenu.ts").then(
       (m) => m?.openMainMenuPanel(),
     );
+  if (kind === "webapp")
+    void importPanel("установка приложения", () => import("./chrome/webapp-install"), "/src/chrome/webapp-install.ts").then(
+      (m) => m?.openWebappInstallPanel(),
+    );
   if (kind === "proxy")
     void importPanel("прокси", () => import("./proxy-menu"), "/src/proxy-menu.ts").then((m) =>
       m?.openProxyPanel(),

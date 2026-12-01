@@ -66,6 +66,19 @@ menu.addEventListener("click", (e) => {
       // покажет контент-слой активной вкладки (context/page-translate.ts).
       void bridge.translate.pageBegin({ target: null }).catch(err);
       break;
+    case "installApp":
+      // «Установить как приложение…» (этап 1 duopulse-243): панель webapp у
+      // той же кнопки (main-панель Core закрыл сам — одно окно на экран);
+      // мета/установка — src/chrome/webapp-install.ts.
+      {
+        const g = anchorPanel("webapp", btn, "right");
+        openPanel("webapp", g.x, g.y, g.w, g.h);
+      }
+      break;
+    case "apps":
+      // «Приложения» (этап 1 duopulse-243): менеджер установленных сайтов.
+      void bridge.tabs.open({ url: "duopulse://apps" }).catch(err);
+      break;
     case "openvideo":
       // «Открыть видео…» (duopulse-176): нативный диалог → file://-вкладка,
       // играет встроенный плеер WebView2 (субтитры .srt — дропом/Alt+D).

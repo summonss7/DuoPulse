@@ -6610,6 +6610,138 @@
         "title": "VpnStatusResult",
         "type": "object"
       }
+    },
+    "webapps.install": {
+      "handler": "webapps_install",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры webapps.install (этап 1 duopulse-243): установка активного сайта приложением — имя и корни ярлыков.",
+        "properties": {
+          "desktop": {
+            "description": "Ярлык на рабочем столе.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Имя приложения (панель предлагает имя из манифеста/<title>).",
+            "type": "string"
+          },
+          "startmenu": {
+            "description": "Ярлык в «Пуске» (Programs/DuoPulse Apps).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "desktop",
+          "name",
+          "startmenu"
+        ],
+        "title": "WebappsInstallParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "webapps.install: id приложения (hex(sha256(url))[:16]) и фактические пути созданных ярлыков.",
+        "properties": {
+          "created": {
+            "description": "Созданные .lnk (строки путей; пусто — корни не выбраны).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created",
+          "id"
+        ],
+        "title": "WebappsInstallResult",
+        "type": "object"
+      }
+    },
+    "webapps.list": {
+      "handler": "webapps_list",
+      "params": null,
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "WebappsEntry": {
+            "description": "Приложение списка webapps.list (страница duopulse://apps): иконка — data-URL из профиля (null — иконки нет, показываем бейдж-букву).",
+            "properties": {
+              "createdAt": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "icon": {
+                "description": "data:image/x-icon;base64,… или null.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "createdAt",
+              "id",
+              "name",
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "apps": {
+            "items": {
+              "$ref": "#/definitions/WebappsEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "apps"
+        ],
+        "title": "WebappsListResult",
+        "type": "object"
+      }
+    },
+    "webapps.meta": {
+      "handler": "webapps_meta",
+      "params": null,
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "format": "int64",
+        "title": "int64",
+        "type": "integer"
+      }
+    },
+    "webapps.remove": {
+      "handler": "webapps_remove",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры webapps.remove.",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "WebappsRemoveParams",
+        "type": "object"
+      },
+      "result": null
     }
   },
   "events": {
@@ -7721,6 +7853,148 @@
           "txBytes"
         ],
         "title": "VpnStats",
+        "type": "object"
+      }
+    },
+    "webapps:meta": {
+      "payload": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "WebAppIconLinkView": {
+            "description": "Иконка из <link rel~=icon> документа (фолбэк без манифеста).",
+            "properties": {
+              "apple": {
+                "type": "boolean"
+              },
+              "sizes": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "apple",
+              "sizes",
+              "url"
+            ],
+            "type": "object"
+          },
+          "WebAppIconView": {
+            "description": "Иконка web app manifest (вид из Core: адрес уже абсолютный — собран content/webapp.ts против адреса манифеста).",
+            "properties": {
+              "sizes": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sizes",
+              "url"
+            ],
+            "type": "object"
+          },
+          "WebAppManifestView": {
+            "description": "Разобранный манифест (content/webapp.ts уже нормализовал; Core хранит как пришло — достоверность полей проверяет контент).",
+            "properties": {
+              "display": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "fetched": {
+                "type": "boolean"
+              },
+              "icons": {
+                "items": {
+                  "$ref": "#/definitions/WebAppIconView"
+                },
+                "type": "array"
+              },
+              "manifestUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "shortName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "startUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "themeColor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "fetched",
+              "icons"
+            ],
+            "type": "object"
+          },
+          "WebAppMetaSnapshot": {
+            "description": "Мета активной вкладки для панели установки (WebMessage «webapp-meta»): Core кэширует по вкладке (вкладка закрыта/уехала — кэш чист), событие webapps:meta несёт копию в UI.",
+            "properties": {
+              "iconLinks": {
+                "items": {
+                  "$ref": "#/definitions/WebAppIconLinkView"
+                },
+                "type": "array"
+              },
+              "manifest": {
+                "$ref": "#/definitions/WebAppManifestView"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "iconLinks",
+              "manifest",
+              "title",
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "webapps:meta — мета активной вкладки для панели установки (этап 1 duopulse-243): ответ content/webapp.ts на probe (bridge webapps.meta).",
+        "properties": {
+          "meta": {
+            "$ref": "#/definitions/WebAppMetaSnapshot"
+          },
+          "reqId": {
+            "description": "Связка с запросом webapps.meta (UI сопоставляет ответ).",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "meta",
+          "reqId"
+        ],
+        "title": "WebappsMeta",
         "type": "object"
       }
     }
