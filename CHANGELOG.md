@@ -9716,4 +9716,4 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
 - Карточка CARDS/250: критерии готовности проверены по факту, status: done;
   зонтичная CARDS/243 — критерии цепочки проверены, status: done. Финальный отчёт
   Артёму по всей цепочке — в хаб Aila (wish w_Pjzkaw7qLln7278i).
-- Коммит: <добавляется docs-коммитом следом> feat(mobile-webapps): duopulse-250 — этап 3/3 duopulse-243: «📦 Установить приложение» в ⋮ оверлея, requestPinShortcut + standalone appMode по extra, пейлоад webapp-meta.js, смоук 19/19; релиз 1.1.5 android — канал полным набором 5 ассетов; цепочка 243 закрыта.
+- Коммит: 0de91d5 feat(mobile-webapps): duopulse-250 — этап 3/3 duopulse-243: «📦 Установить приложение» в ⋮ оверлея, requestPinShortcut + standalone appMode по extra, пейлоад webapp-meta.js, смоук 19/19; релиз 1.1.5 android — канал полным набором 5 ассетов; цепочка 243 закрыта.
