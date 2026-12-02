@@ -28,7 +28,9 @@
 //!
 //! Перевод ВСЕЙ страницы (карточка duopulse-244, «как в Chrome»): пункт
 //! «Перевести страницу (на <цель>)» добавляется всегда — над пунктом
-//! выделения. Клик шлёт WebMessage «translate-page» {reqId, target}
+//! выделения. Порядок блока перевода (duopulse-251): первой строкой меню
+//! поднимается штатный пункт «Открыть ссылку в новом окне» (Name
+//! «openLinkInNewWindow»), «Перевести страницу» — сразу под ним. Клик шлёт WebMessage «translate-page» {reqId, target}
 //! (start_page_translate): контент-слой (content/page-translate.ts) сам
 //! собирает текстовые узлы и водит пачки бесплатным gtx общим конвейером
 //! «gtx-translate» (yt_fallback), Core сетью тут не занимается. Цель —
@@ -228,7 +230,9 @@ unsafe fn add_menu_item(
     // Пункт «Перевести страницу» (duopulse-244) — над выделением, как
     // «Перевести на…» в Chrome; в меню всегда (выделение не обязательно).
     // Вставка в 0/1 поверх выделения даёт порядок
-    // [страница, сеп, выделение, сеп, штатные…].
+    // [страница, сеп, выделение, сеп, штатные…]; затем duopulse-251 поднимает
+    // штатный «Открыть ссылку в новом окне» нулевой строкой — итог
+    // [новое окно, страница, сеп, выделение, сеп, штатные…].
     let page_target = last_page_target();
     let page_label = format!("Перевести страницу (на {page_target})");
     let Ok(page) = env9.CreateContextMenuItem(
@@ -252,6 +256,10 @@ unsafe fn add_menu_item(
         return;
     }
     let _ = insert_top(&env9, &args, &empty_icon, &page);
+    // duopulse-251: «Открыть ссылку в новом окне» — первой строкой меню,
+    // «Перевести страницу» — под ним; клик не по ссылке (пункта нет) —
+    // порядок не меняется.
+    let _ = move_open_link_new_window_first(&args);
     // Handled НЕ ставим: WebView2 показывает штатное меню с нашими пунктами.
 }
 
@@ -276,6 +284,44 @@ unsafe fn insert_top(
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
     ) {
         let _ = items.InsertValueAtIndex(1, &sep);
+    }
+    Ok(())
+}
+
+/// Поднять штатный пункт «Открыть ссылку в новом окне» на первую строку
+/// меню (duopulse-251): «Перевести страницу» остаётся под ним. Идентификатор
+/// Name «openLinkInNewWindow» нелокализован (документация WebView2), ярлык
+/// от локали не зависит; пункта в меню нет (правый клик не по ссылке) —
+/// коллекцию не трогаем.
+unsafe fn move_open_link_new_window_first(
+    args: &ICoreWebView2ContextMenuRequestedEventArgs,
+) -> Result<(), ()> {
+    use windows_core::PWSTR;
+    let Ok(items) = args.MenuItems() else {
+        return Err(());
+    };
+    let mut count = 0u32;
+    if items.Count(&mut count).is_err() {
+        return Err(());
+    }
+    for i in 0..count {
+        let Ok(item) = items.GetValueAtIndex(i) else {
+            continue;
+        };
+        let mut name_pw = PWSTR::null();
+        let name = item
+            .Name(&mut name_pw)
+            .ok()
+            .map(|_| webview2_com::CoTaskMemPWSTR::from(name_pw).to_string())
+            .unwrap_or_default();
+        if name == "openLinkInNewWindow" {
+            // Ссылка от GetValueAtIndex — своя (AddRef), удаление пункта
+            // из коллекции её не отзывает: вставка тем же объектом валидна.
+            if items.RemoveValueAtIndex(i).is_err() {
+                return Err(());
+            }
+            return items.InsertValueAtIndex(0, &item).map_err(|_| ());
+        }
     }
     Ok(())
 }
