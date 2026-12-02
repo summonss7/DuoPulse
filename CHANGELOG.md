@@ -9629,3 +9629,91 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
     мобильный релиз.
 - Карточка CARDS/251: критерии готовности проверены по факту, status: done.
 - Коммит: fe5f5e1 «feat(ui): duopulse-251 — правой кнопкой «Открыть ссылку в новом окне» первой строкой…» — запушено в summonss7/DuoPulse (main).
+
+## 02.12.2026, 16:55 — 21:24 — задача (карточка duopulse-250, этап 3/3 цепочки duopulse-243): установка сайтов как приложения — мобильная ветка: пункт ⋮ «Установить приложение», ярлык главного экрана, standalone-режим оверлея, смоук; закрытие цепочки
+- Начало работы: 02.12.2026 16:55 (диспетчер взял карточку), окончание: 02.12.2026 21:24.
+- Что сделано:
+  - Пейлоад меты assets/duopulse/webapp-meta.js — зеркало content/webapp.ts этапа 1
+    для отдельного WebView оверлея (паттерн google-video.js duopulse-236): слушает
+    document-событие duopulse-webapp-probe, собирает мету (манифест по спеке W3C:
+    name/short_name/start_url/display/icons — адреса против адреса манифеста, иконки
+    по убыванию размера, apple-touch приоритетнее; фолбэки <title> и link rel~=icon;
+    фетч с таймаутом 4 с, отказ манифеста — установка всё равно валидна) и кладёт
+    снапшот window.__duopulseWebappMeta. Регистрация document-start'ом
+    (installWebappMeta/injectWebappMetaLate в MobileWebHelper), идемпотентен (маркер
+    __dpWebappMeta), во фреймах пассивен. Юнит-тесты src/mobile/webapp-meta.test.ts —
+    6/6 (happy-dom, честное исполнение текста пейлоада на скелете страницы).
+  - Пункт «📦 Установить приложение «<имя>»» в ⋮-меню web-оверлея (имя — probe после
+    загрузки: подпись знает имя сайта до открытия меню, MobileWebappsHelper.
+    probeAfterLoad с дедупом по URL и сбросом на смену страницы).
+  - MobileWebappsHelper.kt — установка: probe + поллинг меты (до ~4,5 с), имя
+    (манифест name→short_name→<title>→хост, как suggested_name десктопа), ярлык
+    requestPinShortcut: explicit intent (setClass MainActivity) + extra
+    duopulse_webapp_url, id = hex(sha256(url))[:16] — паритет с фактическим стором
+    десктопа (app_id этапа 1; спека карточки говорила sha1 — выбран паритет с
+    реализацией), IconCompat.createWithAdaptiveBitmap (скачанная иконка на подложке
+    --bg-surface 432 px либо буква-бейдж как у закладок duopulse-235), подпись
+    ярлыка режется до 47+«…» (длинные имена не роняют пиннинг IllegalArgumentException);
+    webapps.json (filesDir, upsert по id) — повторная установка обновляет ту же
+    запись и тот же ярлык (Android заменяет по id), дубли не плодятся; удаление
+    ярлыка — системным лонг-тапом (в приложении не требуется). Deep-link handle()
+    из onCreate/onNewIntent MainActivity (паттерн Pdf/Video 119/179) → MobileWebHelper.
+    open(mode "app").
+  - Standalone-режим appMode в MobileWebHelper: шапка (headerBox) GONE — контент на
+    весь экран, без вкладок/омнибокса/щита; системный «назад» закрывает оверлей
+    (механика сохранена — возврат в приложение, не выход); режим сбрасывается на
+    hide/teardown и не протекает в обычные сессии (show восстанавливает шапку по
+    текущему флагу). Контент-машинерия оверлея не тронута: блокировщик
+    (shouldInterceptRequest + косметика), дуо-пейлоады, пароли, загрузки работают
+    как в обычном режиме.
+  - Иконка ярлыка — Rust src-tauri/src/mobile_webapps.rs: JNI
+    MobileWebappsNative.icon(url, candidatesJson) — кандидаты меты (иконки
+    манифеста → link rel~=icon → /favicon.ico → /apple-touch-icon.png) по порядку,
+    фолбэк — конвейер favicon.rs (link rel~=icon страницы по убыванию размера;
+    сеть процесса Core — SOCKS5-роутер VPN, если поднят: Kotlin-фетч пошёл бы мимо
+    тоннеля); ответ data-URL (favicon::base64 стал pub(crate)); формат по магии
+    байтов (PNG/GIF/JPEG/WebP/BMP; ICO/SVG — BitmapFactory не читает, честно
+    отфильтрованы). Модуль без tauri::command (грабля muda у либы — mobile_web.rs),
+    только Android-JNI; обёртки гасят сбои — «нет иконки» = буква-бейдж.
+  - R8-keep MobileWebappsNative (грабля UnsatisfiedLinkError в release, как
+    083/102/193).
+  - Смоук e2e/mobile/webapps-install-smoke.mjs (19 проверок, debug-APK + CDP 9223 +
+    локальный стенд 8896 с манифестом и программно-собранной PNG-иконкой):
+    пейлоад в документе → probe → имя/иконка из манифеста → пункт меню с именем →
+    системный диалог пиннинга → ярлык в dumpsys shortcut → webapps.json (run-as) →
+    повторная установка без дублей (счёт вхождений id «до/после») → deep-link
+    интентом с extra → appMode (шапки нет в uiautomator-дампе; desc «Меню»/
+    «Адресная строка» — Kotlin-вьюхи шапки, у стартового экрана «⋮» = aria
+    «Настройки» — маркеры не пересекаются) → контент жив (CDP) → «назад» закрывает
+    оверлей, приложение живо (pidof) → повторный запуск — снова appMode → обычный
+    mobile_web_open — прежний режим со шапкой. Гонки/ловушки: кнопка диалога
+    Pixel Launcher API 36 — «Add to home screen» (префиксный матч /^Додати|Добавить|
+    Add/, строгий «Add» не ловил); webapps.json читается JSON-парсом (org.json
+    экранирует слэши — сырой includes падал зря); мёртвые CDP-цели того же URL
+    отсекаются пробой коннекта; фиксированный ?r=dp250 держит id стабильным между
+    прогонами — проверка де-дуба честная. Секция стенда и ловушки — в AGENTS.md;
+    last-run.json — в .gitignore.
+  - Доки: README — строка «Установка сайтов как приложения» (обе платформы);
+    ROADMAP — план 243 закрыт (сводка цепочки); AGENTS.md — секция стенда.
+  - Зонтичная CARDS/243 закрыта: критерии проверены по факту всей цепочки
+    (этапы 248/249/250 done), журнал — сводка; статус done. Релизы по правилам:
+    этап менял только Kotlin/Rust-мобильный/ассеты (content/ не тронут) →
+    scripts/android-build.sh release (aarch64, подписан duopulse-release.keystore,
+    канал Aila v1.1.5 полным набором 5 ассетов — APK добавился к десктоп-набору
+    1.1.5 из duopulse-251, телефоны видят обновление) + node scripts/release.mjs
+    --publish-only (страховочная: GitHub-фид duopulse-updates f3521bc, хаб
+    «Скачать» обновлён, манифест
+    https://aila.skillcoin.pp.ua/updates/duopulse/manifest.json).
+- Как проверено:
+  - cargo build + cargo test — без warnings, 490 passed / 0 failed / 6 ignored.
+  - npm run typecheck чист; vitest: 912 passed / 0 failed (75 файлов; +6 тестов
+    пейлоада webapp-meta).
+  - Смоук e2e/mobile/webapps-install-smoke.mjs на эмуляторе (AVD duopulse36,
+    android-36 playstore, x86_64): 19/19 (артефакт last-run.json; скриншоты
+    пиннинга/appMode — %TEMP%/duopulse-250-*.png).
+  - Релиз 1.1.5 android: подписан, канал Aila — полный набор (APK 38.1 МБ +
+    десктоп-набор), GitHub-фиды stable/canary обновлены (f3521bc).
+- Карточка CARDS/250: критерии готовности проверены по факту, status: done;
+  зонтичная CARDS/243 — критерии цепочки проверены, status: done. Финальный отчёт
+  Артёму по всей цепочке — в хаб Aila (wish w_Pjzkaw7qLln7278i).
+- Коммит: <добавляется docs-коммитом следом> feat(mobile-webapps): duopulse-250 — этап 3/3 duopulse-243: «📦 Установить приложение» в ⋮ оверлея, requestPinShortcut + standalone appMode по extra, пейлоад webapp-meta.js, смоук 19/19; релиз 1.1.5 android — канал полным набором 5 ассетов; цепочка 243 закрыта.

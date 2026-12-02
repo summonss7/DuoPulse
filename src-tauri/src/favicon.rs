@@ -360,8 +360,9 @@ fn leak_mime(ctype: &str) -> Option<&'static str> {
 }
 
 /// Стандартный base64 с паддингом (без внешнего крейта; проверено тестами
-/// на векторе RFC 4648).
-fn base64(data: &[u8]) -> String {
+/// на векторе RFC 4648). pub(crate): кроме data-URL фавиконов — иконка
+/// ярлыка «сайт как приложение» (mobile_webapps, duopulse-250).
+pub(crate) fn base64(data: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {

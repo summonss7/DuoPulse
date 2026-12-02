@@ -107,5 +107,8 @@ e2e/page/page-translate-last-run.json
 # Рантайм-артефакт стенда мобильного перевода страницы (e2e/mobile/page-translate-smoke.mjs, duopulse-245)
 e2e/mobile/page-translate-smoke-last-run.json
 
+# Рантайм-артефакт стенда мобильной установки сайта приложением (e2e/mobile/webapps-install-smoke.mjs, duopulse-250)
+e2e/mobile/webapps-install-smoke-last-run.json
+
 # Рантайм-артефакт стенда установки сайтов приложениями (e2e/webapps/install-smoke.mjs, duopulse-249)
 e2e/webapps/install-smoke-last-run.json

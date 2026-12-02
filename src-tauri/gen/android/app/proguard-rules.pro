@@ -74,3 +74,9 @@
 # Java_dev_duopulse_mobile_MobileBookmarksNative_* экспортирует
 # libduopulse_lib; зовётся меню «⋮» оверлея). Та же грабля, что 083/102/144.
 -keep class dev.duopulse.mobile.MobileBookmarksNative { *; }
+# duopulse-250: JNI-мост иконки ярлыка «сайт как приложение»
+# (MobileWebappsNative.external icon — символ
+# Java_dev_duopulse_mobile_MobileWebappsNative_icon экспортирует
+# libduopulse_lib; зовётся установкой из меню «⋮» оверлея). Та же грабля,
+# что 083/102/144/193.
+-keep class dev.duopulse.mobile.MobileWebappsNative { *; }

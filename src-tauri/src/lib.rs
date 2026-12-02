@@ -48,6 +48,12 @@ pub mod mobile_settings;
 // не в системном браузере; Kotlin-хелпер MobileWebHelper + команды
 // mobile_web_open/mobile_web_close.
 pub mod mobile_web;
+// Установка сайтов как приложения — мобильная ветка (duopulse-250, этап 3/3
+// duopulse-243): JNI-иконка ярлыка главного экрана (кандидаты меты пейлоада
+// → конвейер фавиконов) для ShortcutInfo; пиннинг/deep-link/список — Kotlin
+// MobileWebappsHelper. Только JNI-экспорт, без tauri::command (грабля muda
+// у либы — см. mobile_web.rs).
+pub mod mobile_webapps;
 // Полный адблок в мобильной ветке (duopulse-144): движок crate::adblock
 // (EasyList + uBO + quick-fixes, сетевая фильтрация/косметика/скриптлеты)
 // для shouldInterceptRequest оверлея — JNI-экспорты + команды статуса и

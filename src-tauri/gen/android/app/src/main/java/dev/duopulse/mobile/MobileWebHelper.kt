@@ -294,6 +294,16 @@ object MobileWebHelper {
    *  duopulse-139): WebView жив, системный «назад» возвращает к выдаче. */
   private var hidden = false
 
+  /** Standalone-режим «сайт как приложение» (duopulse-250): оверлей открыт
+   *  ярлыком главного экрана (extra duopulse_webapp_url) — шапки нет,
+   *  контент на весь экран. Сбрасывается на hide/teardown: режим не
+   *  протекает в обычные сессии («назад» из плеера — прежний вид). */
+  private var appMode = false
+
+  /** Шапка оверлея (duopulse-250): appMode гасит её (GONE) — ряды
+   *  кнопок/омнибокс/прогресс исчезают целиком, контент растягивается. */
+  private var headerBox: LinearLayout? = null
+
   /** Последний URL консоль-хука DPURL — на повторы не реагируем. */
   private var lastReportedUrl: String? = null
 
@@ -643,9 +653,14 @@ object MobileWebHelper {
       // оверлей другого режима пересобираем; на практике вход/выход из
       // инкогнито закрывает оверлей раньше (setIncognito → mobile_web_close)
       val wantPrivate = mode == "1"
+      // duopulse-250: standalone-режим ярлыка «сайт как приложение» — шапка
+      // гасится, контент на весь экран; сбрасывается на hide/teardown
+      // (не протекает в обычные сессии)
+      appMode = mode == MobileWebappsHelper.MODE_APP
       if (overlay != null && privateMode != wantPrivate) close()
       var ov = overlay
       if (ov == null) ov = build(act, root, wantPrivate)
+      headerBox?.visibility = if (appMode) View.GONE else View.VISIBLE
       hidden = false
       syncChrome(url)
       queryPrivateState()
@@ -675,6 +690,9 @@ object MobileWebHelper {
     webView?.onResume()
     ov.visibility = View.VISIBLE
     backCallback.isEnabled = true
+    // duopulse-250: шапка — по текущему режиму (после hide appMode уже
+    // сброшен — обычный вид; прямое открытие без hide — standalone)
+    headerBox?.visibility = if (appMode) View.GONE else View.VISIBLE
     // состояние шапки старта могло измениться, пока оверлей был спрятан
     // за плеером (открыто/закрыто видео, вкладки) — duopulse-210
     syncHeaderState()
@@ -691,6 +709,10 @@ object MobileWebHelper {
   private fun hide() {
     val ov = overlay ?: return
     hidden = true
+    // duopulse-250: standalone-режим не протекает — прятание за плеером
+    // возвращает оверлей к обычному виду со шапкой
+    appMode = false
+    headerBox?.visibility = View.VISIBLE
     webView?.onPause()
     ov.visibility = View.INVISIBLE
     backCallback.isEnabled = true
@@ -809,6 +831,14 @@ object MobileWebHelper {
     // page-translate.js уже в документе (onPageFinished), begin — старт
     // перевода с последней выбранной целью (пейлоад покажет бар с селектом)
     items += "🌐  Перевести страницу…" to { beginPageTranslate(wv) }
+    // Установить сайт как приложение (duopulse-250, этап 3/3 duopulse-243,
+    // паритет десктопа 249): ярлык на главном экране (requestPinShortcut +
+    // системный диалог) → standalone-режим. Подпись — имя из меты пейлоада
+    // (probe на onPageFinished), нет меты — нейтральная; имя/иконку соберёт
+    // сам install (probe по клику, фолбэки title/url)
+    val webappName = MobileWebappsHelper.menuLabelSuffix()
+    items += "📦  " + (webappName?.let { "Установить приложение «$it»" }
+      ?: "Установить приложение") to { MobileWebappsHelper.install(act, wv) }
     items += "⧉  Копировать ссылку" to { copyUrl(act, url) }
     items += "↗  Поделиться…" to { share(act, url) }
     items += "⌘  Открыть в браузере" to { openInBrowser(act, url) }
@@ -1046,6 +1076,9 @@ object MobileWebHelper {
     // оверлей закрылся — ожидающий кандидат пароля больше не актуален
     // (мобильный аналог on_tabs_changed десктопа, duopulse-165)
     MobilePassNative.resetPending()
+    // duopulse-250: standalone-режим умирает вместе с оверлеем — следующее
+    // открытие (обычное или ярлыком) начинает с чистого состояния
+    appMode = false
     menu?.dismiss()
     menu = null
     accountSheet?.dismiss()
@@ -1062,6 +1095,7 @@ object MobileWebHelper {
     musicBtn = null
     starBtn = null
     tabsBadge = null
+    headerBox = null
     shieldBtn = null
     progress = null
     defaultUa = null
@@ -1481,6 +1515,9 @@ object MobileWebHelper {
     header.layoutParams = LinearLayout.LayoutParams(
       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
     col.addView(header)
+    // duopulse-250: шапка под рукой для standalone-режима (open погасит её
+    // GONE, если оверлей открыт ярлыком «сайт как приложение»)
+    headerBox = header
 
     val wv = WebView(act)
     // Инкогнито (duopulse-211): изолированный профиль — строго ДО любого
@@ -1598,6 +1635,9 @@ object MobileWebHelper {
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         // прогресс: страница грузится — полоса видна (100% погасит onProgress)
         progress?.let { it.progress = 5; it.visibility = View.VISIBLE }
+        // duopulse-250: новая страница — подпись пункта «Установить
+        // приложение» соберётся заново (probe в onPageFinished)
+        MobileWebappsHelper.onPageChanged()
         // duopulse-191/192: серверный редирект (google.com/goto → 302) не
         // проходит shouldOverrideUrlLoading — YouTube под режимом ловим и
         // здесь: адрес под режимом + UA (duopulse-210 — перезапуск и смену
@@ -1648,6 +1688,11 @@ object MobileWebHelper {
         installUrlWatch(view)
         // duopulse-236: фолбэк рантайма без DOCUMENT_START_SCRIPT
         injectGoogleVideoLate(view, url)
+        // duopulse-250: мета «установить как приложение» — фолбэк без
+        // DOCUMENT_START_SCRIPT + probe для подписи пункта меню (один на
+        // документ: имя сайта пункт «⋮» знает до своего открытия)
+        injectWebappMetaLate(view)
+        MobileWebappsHelper.probeAfterLoad(view, url)
         // duopulse-245: перевод всей страницы — пейлоад готовит документ к
         // пункту «⋮»-меню (идемпотентен, маркер __dpPageTranslate)
         injectPageTranslate(view)
@@ -1746,6 +1791,9 @@ object MobileWebHelper {
     webView = wv
     // duopulse-236: видео-результаты выдачи Google — во встроенный плеер
     installGoogleVideo(wv)
+    // duopulse-250: мета «установить как приложение» — слушатель probe с
+    // document-start (пейлоад идемпотентен; поздний фолбэк — onPageFinished)
+    installWebappMeta(wv)
 
     ov.addView(col)
     root.addView(ov, FrameLayout.LayoutParams(
@@ -2142,6 +2190,30 @@ object MobileWebHelper {
     } catch (e: Exception) {
       Log.d(TAG, "google-video: document-start не зарегистрирован (${e.message})")
     }
+  }
+
+  /** Регистрация пейлоада меты «установить как приложение» (duopulse-250)
+   *  document-start'ом: слушатель probe стоит с создания документа — пункту
+   *  «📦» ⋮-меню мета достанется свежей даже на медленных страницах. */
+  private fun installWebappMeta(wv: WebView) {
+    try {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+      val js = MobileWebappsHelper.payloadJs(wv.context)
+      if (js.isEmpty()) return
+      WebViewCompat.addDocumentStartJavaScript(wv, js, setOf("*"))
+    } catch (e: Exception) {
+      Log.d(TAG, "webapp-meta: document-start не зарегистрирован (${e.message})")
+    }
+  }
+
+  /** Фолбэк рантайма без DOCUMENT_START_SCRIPT: пейлоад меты после загрузки
+   *  (идемпотентен — маркер __dpWebappMeta; probe из install самодостаточен,
+   *  подпись пункта меню — единственный потребитель «раннего» старта). */
+  private fun injectWebappMetaLate(wv: WebView) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    val js = MobileWebappsHelper.payloadJs(wv.context)
+    if (js.isEmpty()) return
+    wv.evaluateJavascript(js, null)
   }
 
   /** Фолбэк рантайма без DOCUMENT_START_SCRIPT: тот же пейлоад после загрузки

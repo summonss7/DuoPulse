@@ -28,6 +28,9 @@ class MainActivity : TauriActivity() {
     MobilePdfHelper.handle(this, intent)
     // duopulse-179: видео из «Открыть с помощью» (ACTION_VIEW video/*)
     MobileVideoHelper.handle(this, intent)
+    // duopulse-250: ярлык «сайт как приложение» с главного экрана (explicit
+    // intent + extra duopulse_webapp_url) — сразу web-оверлей в standalone
+    MobileWebappsHelper.handle(this, intent)
   }
 
   override fun onDestroy() {
@@ -133,6 +136,9 @@ class MainActivity : TauriActivity() {
     MobilePdfHelper.handle(this, intent)
     // duopulse-179: видео при живом приложении — так же
     MobileVideoHelper.handle(this, intent)
+    // duopulse-250: ярлык «сайт как приложение» при живом приложении —
+    // standalone-оверлей поверх текущего состояния
+    MobileWebappsHelper.handle(this, intent)
   }
 
   // duopulse-171: SAF-пикер .conf профиля WireGuard (MobileVpnHelper) —
