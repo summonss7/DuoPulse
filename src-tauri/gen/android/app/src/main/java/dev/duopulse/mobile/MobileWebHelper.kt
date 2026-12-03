@@ -307,6 +307,36 @@ object MobileWebHelper {
   /** Последний URL консоль-хука DPURL — на повторы не реагируем. */
   private var lastReportedUrl: String? = null
 
+  /** duopulse-253: вернуть оверлей на страницу выдачи при перехвате видео.
+   *  Прежний wv.goBack() в onConsole отменялся паузой hide() сразу за ним
+   *  (траверсал истории не доезжал), а отложенный откат в show() не доезжал
+   *  из невидимого WebView — в обоих случаях «назад» из плеера возвращал на
+   *  СТРАНИЦУ ВИДЕО с рекламным прероллом, а не к выдаче (жалоба «не могу
+   *  открыть видео в новой отдельной вкладке» — видео играло в оверлее).
+   *  Надёжный путь — прямая перезагрузка последней не-видео страницы
+   *  списка истории: реальный document-load идёт и в спрятанном оверлее
+   *  (прецедент reloadForProxy, duopulse-170), рутер YouTube ничего не
+   *  может «оттолкнуть» — новый документ. Перезагрузив, подрезаем историю
+   *  (onPageFinished): «назад» из выдачи не должен попадать на мёртвую
+   *  watch-запись с рекламой. null — не-видео страницы нет. */
+  private var rollbackLoaded: String? = null
+
+  private fun rollbackToFeed(): String? {
+    val wv = webView ?: return null
+    val list = wv.copyBackForwardList()
+    val cur = list.currentIndex
+    for (i in cur - 1 downTo 0) {
+      val u = list.getItemAtIndex(i).url
+      if (youTubeVideoId(u) == null) {
+        Log.d(TAG, "rollback: перезагрузка выдачи $i←$cur ${u.take(80)}")
+        rollbackLoaded = u
+        wv.loadUrl(u)
+        return u
+      }
+    }
+    return null
+  }
+
   /** Последний применённый косметический скрипт (дедуп между
    *  onPageStarted/onPageFinished и повторами на том же документе). */
   private var lastCosmetic: String? = null
@@ -683,7 +713,9 @@ object MobileWebHelper {
   @JvmStatic fun isOverlayShown(): Boolean = overlay != null && !hidden
 
   /** Показать спрятанный оверлей (системный «назад» из встроенного плеера):
-   *  активная вкладка-плеер под ним уходит на паузу (__duopulseOverlayShown). */
+   *  активная вкладка-плеер под ним уходит на паузу (__duopulseOverlayShown).
+   *  duopulse-253: выдача к этому моменту уже перезагружена скрытой
+   *  (rollbackToFeed при перехвате видео) — пользователь видит её сразу. */
   private fun show() {
     val ov = overlay ?: return
     hidden = false
@@ -964,8 +996,9 @@ object MobileWebHelper {
     syncChrome(url)
     if (hidden) return
     youTubeVideoId(url)?.let { id ->
-      val wv = webView ?: return
-      if (wv.canGoBack()) wv.goBack() // вернуть выдачу: история SPA-перехода
+      // duopulse-253: вернуть выдачу ДО паузы (rollbackToFeed — прямая
+      // перезагрузка, историю-траверсал гасили hide()/невидимость)
+      rollbackToFeed()
       openVideoInPlayer(id)
     }
   }
@@ -1101,6 +1134,7 @@ object MobileWebHelper {
     defaultUa = null
     hidden = false
     lastReportedUrl = null
+    rollbackLoaded = null // duopulse-253: откат не течёт в следующую сессию
     lastCosmetic = null
     pageUrl = ""
     // WebView.detach перед destroy (иначе окна/текстуры текут): сначала
@@ -1685,6 +1719,14 @@ object MobileWebHelper {
       override fun onPageFinished(view: WebView, url: String) {
         Log.d(TAG, "overlay-loaded: $url")
         syncChrome(url)
+        // duopulse-253: выдача перезагружена после перехвата видео —
+        // подрезаем историю: «назад» из выдачи не попадает на мёртвую
+        // watch-запись с рекламой (закрытие оверлея вместо ad-страницы)
+        val rb = rollbackLoaded
+        if (rb != null && url == rb) {
+          rollbackLoaded = null
+          view.clearHistory()
+        }
         installUrlWatch(view)
         // duopulse-236: фолбэк рантайма без DOCUMENT_START_SCRIPT
         injectGoogleVideoLate(view, url)

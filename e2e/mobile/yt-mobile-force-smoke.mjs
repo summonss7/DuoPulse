@@ -295,9 +295,21 @@ try {
     }
     check("A2 видео из десктопной выдачи (SPA) → встроенный плеер", omni.includes("watch?v="), omni.slice(0, 80));
     adb("shell", "input", "keyevent", "4"); // из плеера — к выдаче
+    // A2b (duopulse-253): отложенный откат к выдаче — оверлей обязан
+    // показать ВЫДАЧУ, не watch-страницу с рекламой (прежде goBack() в
+    // onConsole отменялся паузой hide: видео «не открывалось в новой
+    // вкладке», играло в оверлее)
+    let backUrl = "";
+    for (let i = 0; i < 10 && !/results\?/.test(backUrl); i++) {
+      await sleep(1500);
+      backUrl = (await overlayEval("location.href")) ?? "";
+    }
+    check("A2b «назад» из плеера вернул ВЫДАЧУ (не watch-страницу)",
+      /results\?/.test(backUrl), backUrl.slice(0, 90));
     await sleep(1500);
   } else {
     check("A2 видео из десктопной выдачи (SPA) → встроенный плеер", false, "в выдаче www.youtube не нашлось видео-ссылки");
+    check("A2b «назад» из плеера вернул ВЫДАЧУ (не watch-страницу)", false, "без видео-ссылки");
   }
 
   // 3) адресная строка кликабельна: тап по чипу → поле ввода с текущим
