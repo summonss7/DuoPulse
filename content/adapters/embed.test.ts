@@ -1,12 +1,15 @@
 // Юнит-тесты дорожек плеер-фреймов (карточка duopulse-199): парсер
 // инлайн-конфига embf-плеера (makePlayer → source.cc, живая фикстура с
 // uakinogo/«Человек-паук: Новый день»), язык по имени дорожки, часы
-// FrameVideoProxy (интерполяция между сообщениями агента) и протокол
+// FrameVideoProxy (интерполяция между сообщениями агента), гашение нативных
+// сабов фрейма (duopulse-254: venom восстанавливает выбранную дорожку из
+// localStorage «player.cc» — рендер рядом с нашей плашкой) и протокол
 // EmbedHost (video/cues/file/bye) на happy-dom окне.
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import {
   EmbedHost,
+  FrameNativeCaptions,
   FrameVideoProxy,
   autoTranslateEmbedDecision,
   langOfTrackName,
@@ -15,6 +18,7 @@ import {
   parseCinemarSubtitles,
   parseMakePlayerCc,
   resolveEmbedIds,
+  type FrameTextTracksLike,
 } from "./embed";
 import type { Cue, Track } from "../types";
 
@@ -202,6 +206,112 @@ describe("EmbedHost (протокол relay)", () => {
     msg({ type: "video", videoKey: "spoofed" });
     window.dispatchEvent(new MessageEvent("message", { data: "string-not-object" }));
     expect(events.video).toEqual([]);
+  });
+
+  /** Хост с подсматривающим contentWindow: postMessage агента пишется в лог. */
+  const makeSpyHost = (): { host: EmbedHost; posted: Record<string, unknown>[] } => {
+    const posted: Record<string, unknown>[] = [];
+    const host = new EmbedHost({ onVideo: () => {}, onGone: () => {}, onFile: () => {} });
+    (host as unknown as { iframeBySource: () => HTMLIFrameElement | null }).iframeBySource = () =>
+      ({ contentWindow: { postMessage: (m: Record<string, unknown>) => posted.push(m) } } as unknown as HTMLIFrameElement);
+    host.start();
+    return { host, posted };
+  };
+
+  it("duopulse-254: setNativeBlank шлёт «native» агенту, пере-анонс доигрывает желание", () => {
+    const { host, posted } = makeSpyHost();
+    // Наш показ активен БЕЗ фрейма: желание запоминается молча (анонс доиграет).
+    host.setNativeBlank(true);
+    expect(posted).toEqual([]);
+    // Первый анонс: гашение ушло агенту нового документа фрейма.
+    msg({ duopulseFrame: true, type: "video", videoKey: "k5", url: "u", tracks: [] });
+    expect(posted[posted.length - 1]).toMatchObject({ duopulseFrame: true, type: "native", blank: true });
+    expect(host.state().nativeBlank).toBe(true);
+    // Перезагрузка плеера: тот же ключ (applyTracks не зовётся), новый документ
+    // фрейма — анонс переотправляет гашение сам.
+    posted.length = 0;
+    msg({ duopulseFrame: true, type: "video", videoKey: "k5", url: "u", tracks: [] });
+    expect(posted[posted.length - 1]).toMatchObject({ type: "native", blank: true });
+    // Наш показ выключен — нативный возвращается.
+    host.setNativeBlank(false);
+    expect(posted[posted.length - 1]).toMatchObject({ type: "native", blank: false });
+    expect(host.state().nativeBlank).toBe(false);
+    posted.length = 0;
+    msg({ duopulseFrame: true, type: "video", videoKey: "k5", url: "u", tracks: [] });
+    expect(posted).toEqual([]);
+  });
+});
+
+describe("FrameNativeCaptions (duopulse-254: гашение нативных сабов фрейма)", () => {
+  /** textTracks-заглушка: массив режимов + слушатели «change». */
+  function fakeTracks(modes: string[]): { tracks: FrameTextTracksLike; list: { mode: string }[]; fire(): void } {
+    const list = modes.map((mode) => ({ mode }));
+    const listeners = new Set<() => void>();
+    const tracks = {
+      get length() {
+        return list.length;
+      },
+      addEventListener: (_t: string, l: () => void) => void listeners.add(l),
+      removeEventListener: (_t: string, l: () => void) => void listeners.delete(l),
+    } as unknown as Record<number, { mode: string }> & FrameTextTracksLike;
+    for (let i = 0; i < list.length; i++) tracks[i] = list[i];
+    return { tracks, list, fire: () => { for (const l of [...listeners]) l(); } };
+  }
+
+  it("гасит showing → hidden, restore возвращает показанные, чужие режимы не трогает", () => {
+    const { tracks, list } = fakeTracks(["showing", "disabled", "hidden", "showing"]);
+    const blank = new FrameNativeCaptions();
+    expect(blank.blanked).toBe(false);
+    blank.blank(tracks);
+    expect(blank.blanked).toBe(true);
+    expect(list.map((t) => t.mode)).toEqual(["hidden", "disabled", "hidden", "hidden"]);
+    blank.restore();
+    expect(list.map((t) => t.mode)).toEqual(["showing", "disabled", "hidden", "showing"]);
+    expect(blank.blanked).toBe(false);
+  });
+
+  it("плеер вернул showing (восстановление из localStorage «player.cc») — сторож прячет снова", () => {
+    const { tracks, list, fire } = fakeTracks(["showing"]);
+    const blank = new FrameNativeCaptions();
+    blank.blank(tracks);
+    expect(list[0].mode).toBe("hidden");
+    // VenomPlayer на старте ставит сохранённую дорожку в showing — «change»
+    // срабатывает, гашение переприменяется (сбой duopulse-254 не возвращается).
+    list[0].mode = "showing";
+    fire();
+    expect(list[0].mode).toBe("hidden");
+    // Пользователь позже кликнул выбор дорожки в меню плеера — на время
+    // нашего показа нативный рендер держится скрытым (как CSS-класс YouTube).
+    list[0].mode = "showing";
+    fire();
+    expect(list[0].mode).toBe("hidden");
+    blank.restore();
+    expect(list[0].mode).toBe("showing"); // выкл — нативный показ вернулся
+  });
+
+  it("плеер пересоздал video (смена качества): повторный blank перепривязывается, restore — по новому", () => {
+    const a = fakeTracks(["showing"]);
+    const b = fakeTracks(["showing", "disabled"]);
+    const blank = new FrameNativeCaptions();
+    blank.blank(a.tracks);
+    expect(a.list[0].mode).toBe("hidden");
+    blank.blank(b.tracks); // новый элемент — новый документ textTracks
+    expect(b.list.map((t) => t.mode)).toEqual(["hidden", "disabled"]);
+    // Слушатель прежнего снят: change по старому видео ни на что не влияет.
+    a.list[0].mode = "showing";
+    a.fire();
+    expect(blank.blanked).toBe(true);
+    blank.restore();
+    expect(b.list[0].mode).toBe("showing");
+  });
+
+  it("restore без гашения и blank без дорожек — тихие no-op", () => {
+    const blank = new FrameNativeCaptions();
+    blank.restore(); // ничего не запоминали — не падает
+    blank.blank(null); // видео ещё не детектировано — желание включено
+    expect(blank.blanked).toBe(true);
+    blank.restore();
+    expect(blank.blanked).toBe(false);
   });
 });
 

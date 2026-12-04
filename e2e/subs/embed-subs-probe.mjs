@@ -18,7 +18,10 @@
 //     enabled=true, путь эмбеда попал в Core (панель получает tracks);
 //  5. видео играет и реплики идут: плашка поверх iframe, текст меняется
 //     (часы фрейма → прокси → движок);
-//  6. [soft] облачный перевод дорожки (gtx с хоста; 429 — мягкий фейл).
+//  6. [soft] облачный перевод дорожки (gtx с хоста; 429 — мягкий фейл);
+//  7. duopulse-254 (venom-семья, PROVIDER≠0): нативные сабы самого плеера
+//     поднимаются из localStorage «player.cc» при выкл. дуо, гасятся агентом
+//     при вкл. дуо и возвращаются при выкл. (скриншоты native-on/blanked).
 //
 // Запуск:  node e2e/subs/embed-subs-probe.mjs [url]
 //   DUOPULSE_E2E_PROVIDER — номер таба плеера (data-provider; «1» = embf по
@@ -418,6 +421,117 @@ async function probeRun() {
     } catch (e) { translate.tried = true; translate.error = e.message; }
     console.log(`  [soft] перевод дорожки: ${translate.tracks > 0 ? `cloud-строк ${translate.tracks}` : translate.error ?? "не дождались (квота?)"}`);
 
+    // (7) duopulse-254: нативные сабы САМОГО плеера. VenomPlayer держит
+    // дорожки <track>-элементами и восстанавливает выбранную из localStorage
+    // «player.cc» на каждом старте — рендер шли РЯДОМ с нашим дуо (жалоба:
+    // «в английском дубляже шли русские и английские отдельно + две наши»).
+    // Фаза: при ВЫКЛЮЧЕННОМ дуо перезагружаем фрейм с записанным player.cc →
+    // плеер сам поднимает дорожку (showing, скриншот — репро жалобы);
+    // включаем дуо selectTracks → агент фрейма гасит (hidden, скриншот);
+    // чистим дуо → нативный показ возвращается. PROVIDER=0 (cinemar) — фаза
+    // мимо: у того плеера другой механизм памяти дорожки (current_subtitle).
+    let native254 = { tried: false, raised: [], afterDuo: [], restored: [], shots: [] };
+    if (PROVIDER !== "0" && enTrack) {
+      native254.tried = true;
+      // VenomPlayer матчит «player.cc» по ТОЧНОЙ метке <track> (сырое имя
+      // «Eng. full gen. - 2»), наш список хранит без суффикса «- N» — берём
+      // сырую метку из DOM фрейма.
+      const rawLabels = JSON.parse((await playerEval(
+        `JSON.stringify([...document.querySelectorAll('video track')].map((t) => t.label || t.getAttribute('label') || ''))`,
+      )) || "[]");
+      const ccName = rawLabels.find((l) => l && l.startsWith(enTrack.name)) || rawLabels.find((l) => /^eng/i.test(l || "")) || enTrack.name;
+      native254.ccName = ccName;
+      const secondId = (embedTracks.find((t) => t.lang !== WANT_LANG && t.lang !== "und") ?? embedTracks.find((t) => t.lang !== "und"))?.id;
+      const frameTracksDump = async () => JSON.parse((await playerEval(`(() => {
+        const v = document.querySelector('video');
+        if (!v) return null;
+        return JSON.stringify({
+          agent: typeof window.__duopulseFrameAgent === 'object' ? window.__duopulseFrameAgent.state() : null,
+          tracks: [...v.textTracks].map((t) => ({ label: t.label, mode: t.mode })),
+        });
+      })()`)) || "null");
+      const shot = async (tag) => {
+        try {
+          const s = await page.send("Page.captureScreenshot", { format: "png" });
+          const p = path.join(os.tmpdir(), `duopulse-254-${tag}-${Date.now()}.png`);
+          fs.writeFileSync(p, Buffer.from(s.data, "base64"));
+          native254.shots.push(p);
+        } catch {}
+      };
+      // Дуо выключаем ДО поднятия натива: clear-хук тестов (applyTracks([]) →
+      // restore агента) — чистый фон для проверки «плеер поднял сам».
+      await evalIn(page, `(() => {
+        window.__DUOPULSE_TEST_TRACK__ = { clear: true };
+        document.dispatchEvent(new CustomEvent('duopulse-test-track'));
+        return 'cleared';
+      })()`);
+      await sleep(2000);
+      await playerEval(`localStorage.setItem('player.cc', ${JSON.stringify(ccName)}); '1'`);
+      try { await playerEval("location.reload(); 'reloading'"); } catch { /* контекст умирает — норм */ }
+      // Пере-аттач к OOPIF (после reload сессия может умереть) + агент жив.
+      for (let i = 0; i < 40; i++) {
+        let ok = false;
+        try {
+          const r = await browser.send("Runtime.evaluate", { expression: "typeof window.__duopulseFrameAgent", returnByValue: true }, 15000, playerSid);
+          ok = r?.result?.value === "object";
+        } catch { playerSid = null; }
+        if (!ok) {
+          await syncTargets();
+          const tid = browserTargets.find((x) => x.type === "iframe" && new RegExp(FRAME_HOST).test(x.url))?.targetId;
+          if (tid) {
+            try {
+              const r = await browser.send("Target.attachToTarget", { targetId: tid, flatten: true });
+              playerSid = r.sessionId;
+              await browser.send("Runtime.enable", {}, undefined, playerSid).catch(() => {});
+            } catch { /* перегрузился — повторим */ }
+          }
+          await sleep(1000);
+        }
+        if (ok) {
+          const dump = await frameTracksDump();
+          if (dump && dump.tracks.some((t) => t.mode === "showing")) { native254.raised = dump.tracks; break; }
+          await sleep(1000);
+        }
+      }
+      check(
+        `duopulse-254: плеер поднял сабу из player.cc «${ccName}» (дуо выключен)`,
+        native254.raised.some((t) => t.mode === "showing"),
+        native254.raised.map((t) => `${t.label}:${t.mode}`).join(", ") || "не дождались video/textTracks",
+      );
+      await shot("native-on");
+      // Дуо включаем явным составом (en + второй язык плеера — как авто-дуо):
+      // агент фрейма обязан скрыть показанную дорожку (blank → hidden).
+      await evalIn(page, `window.__duopulseContent.selectTracks([${JSON.stringify(enId)}${secondId ? `, ${JSON.stringify(secondId)}` : ""}])`);
+      for (let i = 0; i < 25; i++) {
+        const dump = await frameTracksDump();
+        if (dump && !dump.tracks.some((t) => t.mode === "showing") && dump.agent?.nativeBlank) { native254.afterDuo = dump.tracks; break; }
+        await sleep(1000);
+      }
+      const stAfter = JSON.parse((await evalIn(page, SUBS_STATE)) || "null");
+      check(
+        "duopulse-254: дуо включён — агент скрыл нативные сабы (showing нет, blank=true)",
+        !native254.afterDuo.some((t) => t.mode === "showing") && stAfter?.embed?.nativeBlank === true && (stAfter?.engine?.tracks ?? []).length > 0,
+        `${native254.afterDuo.map((t) => `${t.label}:${t.mode}`).join(", ") || "фрейм не отвечает"}; engine=${(stAfter?.engine?.tracks ?? []).map((t) => `${t.id}:${t.cues}`).join("/")}`,
+      );
+      await shot("blanked");
+      // Чистим дуо — нативный показ платформы возвращается (docs/03 §2).
+      await evalIn(page, `(() => {
+        window.__DUOPULSE_TEST_TRACK__ = { clear: true };
+        document.dispatchEvent(new CustomEvent('duopulse-test-track'));
+        return 'cleared';
+      })()`);
+      for (let i = 0; i < 15; i++) {
+        const dump = await frameTracksDump();
+        if (dump && dump.tracks.some((t) => t.mode === "showing") && !dump.agent?.nativeBlank) { native254.restored = dump.tracks; break; }
+        await sleep(1000);
+      }
+      check(
+        "duopulse-254: дуо выключен — нативные сабы плеера вернулись (showing)",
+        native254.restored.some((t) => t.mode === "showing"),
+        native254.restored.map((t) => `${t.label}:${t.mode}`).join(", ") || "не вернулись",
+      );
+    }
+
     // скриншот для записи
     let shot = null;
     try {
@@ -426,7 +540,7 @@ async function probeRun() {
       fs.writeFileSync(shot, Buffer.from(s.data, "base64"));
     } catch {}
 
-    return { checks, embedTracks, overlayTexts: overlayTexts.slice(0, 10), distinctTexts, translate, shot };
+    return { checks, embedTracks, overlayTexts: overlayTexts.slice(0, 10), distinctTexts, translate, native254, shot };
   } finally {
     ui?.close(); page?.close(); browser?.close();
     try { await run("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}

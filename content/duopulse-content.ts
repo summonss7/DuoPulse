@@ -309,13 +309,26 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
   const hasSetTracks = (): boolean =>
     platformTracks.length > 0 || asrTracks.length > 0 || translateTracks.length > 0 || fileTracks.length > 0;
 
-  /** Единая точка смены набора: движок + гашение нативного показа. Видео
-   * из фрейма (duopulse-199) гасить нечем — его textTracks за origin-границей,
-   * native-показ плеера управляется только самим плеером. */
+  /** Единая точка смены набора: движок + гашение нативного показа. Видео из
+   * фрейма (duopulse-199) гасим АГЕНТОМ фрейма (duopulse-254: «на фильме
+   * uakinogo в английском дубляже сабы плеера шли отдельными строками + наши
+   * две» — textTracks плеера за origin-границей, из топа их не достать);
+   * generic-часть blanker'а на пустом видео отрабатывает restore прежнего
+   * (смена DOM-видео → фрейм). */
   const applyTracks = (tracks: Track[]): void => {
     engine.setTracks(tracks);
-    if (tracks.length > 0) blanker.blank(currentVideo?.frameProxy ? null : (currentVideo?.el ?? null));
-    else blanker.restore();
+    if (tracks.length > 0) {
+      if (currentVideo?.frameProxy) {
+        blanker.blank(null);
+        embedHost.setNativeBlank(true);
+      } else {
+        blanker.blank(currentVideo?.el ?? null);
+        embedHost.setNativeBlank(false);
+      }
+    } else {
+      blanker.restore();
+      embedHost.setNativeBlank(false);
+    }
   };
 
   /** Состав набора как он ляжет на плашку (до 3 строк: платформа, облачные

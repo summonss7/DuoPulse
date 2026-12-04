@@ -34,6 +34,73 @@ import type { Cue, Track } from "../types";
  * Чужие postMessage страницы его не содержат — игнорируются. */
 const FRAME_MSG_FIELD = "duopulseFrame";
 
+// --- гашение нативных субтитров фрейма (duopulse-254) --------------------------
+
+/** textTracks видео фрейма (структурная типизация — тесты без DOM). */
+export interface FrameTextTracksLike {
+  length: number;
+  [index: number]: { mode: string };
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+/** Гашение нативных субтитров плеер-фрейма, пока активен наш показ
+ * (duopulse-254: «на фильме uakinogo в английском дубляже сабы плеера шли
+ * русским и английским ОТДЕЛЬНЫМИ строками + две наши»). Кино-плееры семьи
+ * venom/embf/datavex держат дорожки <track>-элементами на video и
+ * восстанавливают выбранную из localStorage («player.cc») на каждом старте —
+ * нативный рендер Chromium рисует её рядом с нашей плашкой; из top-документа
+ * textTracks за origin-границей недоступны, поэтому гасит АГЕНТ во фрейме.
+ * Механика — та же, что у NativeCaptionsBlanker на обычных страницах
+ * (docs/03 §2: рендерим сами — нативные гасим; showing → hidden, cue-события
+ * для страницы живы). Сторож на «change» — плеер возвращает showing
+ * пере-инициализацией/восстановлением из localStorage: на время гашения
+ * снова прячем; restore возвращает показанные режимы. */
+export class FrameNativeCaptions {
+  private want = false;
+  private tracks: FrameTextTracksLike | null = null;
+  private saved: { track: { mode: string } }[] = [];
+  private readonly onTrackChange = (): void => this.enforce();
+
+  get blanked(): boolean {
+    return this.want;
+  }
+
+  /** Скрыть нативные дорожки: привязка к textTracks видео фрейма, hidden +
+   * сторож на повторное включение. Повторный вызов с другим видео (смена
+   * элемента плеером) перепривязывается, спасённые прежнего — сбрасываются. */
+  blank(tracks: FrameTextTracksLike | null): void {
+    this.want = true;
+    if (this.tracks && this.tracks !== tracks) {
+      this.tracks.removeEventListener("change", this.onTrackChange);
+      this.saved = []; // прежнее видео ушло — возвращать нечего
+    }
+    this.tracks = tracks;
+    if (tracks) tracks.addEventListener("change", this.onTrackChange);
+    this.enforce();
+  }
+
+  /** Вернуть нативный показ (наш показ выключен — docs/03 §2). */
+  restore(): void {
+    this.want = false;
+    if (this.tracks) this.tracks.removeEventListener("change", this.onTrackChange);
+    this.tracks = null;
+    for (const { track } of this.saved) track.mode = "showing";
+    this.saved = [];
+  }
+
+  /** Все showing → hidden (пока гасим); запоминаем для возврата. */
+  private enforce(): void {
+    if (!this.want || !this.tracks) return;
+    for (let i = 0; i < this.tracks.length; i++) {
+      const track = this.tracks[i];
+      if (track.mode !== "showing") continue;
+      if (!this.saved.some((s) => s.track === track)) this.saved.push({ track });
+      track.mode = "hidden";
+    }
+  }
+}
+
 // --- разбор инлайн-конфигов плееров ------------------------------------------
 
 /** Дорожка субтитров из конфига плеера (подписанный URL живёт недолго —
@@ -478,6 +545,10 @@ export function startFrameAgent(): void {
   let reportedTracks = 0;
   let videoEl: HTMLVideoElement | null = null;
   let lastClockSent = 0;
+  // Нативные субтитры САМОГО плеера (duopulse-254): гасим, пока в top-документе
+  // активен наш дуо-показ (команда «native» от EmbedHost), возвращаем при
+  // выключении — textTracks этого документа видимы только агенту.
+  const nativeBlank = new FrameNativeCaptions();
 
   // Дорожки из API плеера (cinemar, duopulse-225): приходят ответом
   // playlist/load независимо от инлайн-конфига; анонс объединяет списки.
@@ -562,6 +633,9 @@ export function startFrameAgent(): void {
     el.addEventListener("play", onClockEvent);
     el.addEventListener("seeked", onClockEvent);
     el.addEventListener("ratechange", onClockEvent);
+    // Плеер пересоздал элемент (смена качества/дубляжа) — новый документ
+    // текстовых дорожек: гашение, если наш показ активен (duopulse-254).
+    if (nativeBlank.blanked) nativeBlank.blank(el.textTracks);
   };
   const onClockEvent = (): void => sendClock();
 
@@ -598,6 +672,14 @@ export function startFrameAgent(): void {
   window.addEventListener("message", (e: MessageEvent) => {
     const data = e.data as Record<string, unknown> | null;
     if (!data || !(FRAME_MSG_FIELD in data)) return;
+    // Гашение/возврат нативных субтитров плеера (duopulse-254): команда от
+    // top-бандла — наш показ включился/выключился; видео может прийти позже
+    // команды — гашение переприменится в attachClock.
+    if (data["type"] === "native") {
+      if (data["blank"] === true) nativeBlank.blank(videoEl?.textTracks ?? null);
+      else if (data["blank"] === false) nativeBlank.restore();
+      return;
+    }
     if (data["type"] !== "load" || typeof data["reqId"] !== "number" || typeof data["url"] !== "string") return;
     const reqId = data["reqId"];
     const url = data["url"] as string;
@@ -648,8 +730,13 @@ export function startFrameAgent(): void {
   });
 
   w.__duopulseFrameAgent = {
-    state(): { videoKey: string | null; tracks: number; url: string } {
-      return { videoKey: currentKey, tracks: reportedTracks, url: currentUrl ?? location.href };
+    state(): { videoKey: string | null; tracks: number; url: string; nativeBlank: boolean } {
+      return {
+        videoKey: currentKey,
+        tracks: reportedTracks,
+        url: currentUrl ?? location.href,
+        nativeBlank: nativeBlank.blanked,
+      };
     },
   };
 }
@@ -742,6 +829,8 @@ export interface EmbedHostState {
   tracks: { id: string; lang: string; name: string }[];
   /** Ответ playlist/load без дорожек (duopulse-230). */
   noSubs: boolean;
+  /** Требуется гашение нативных сабов фрейма — наш показ активен (duopulse-254). */
+  nativeBlank: boolean;
 }
 
 /** Приём сообщений агентов фреймов в top-документе: событие «message»,
@@ -752,6 +841,11 @@ export class EmbedHost {
   private pending = new Map<number, (r: { ok: boolean; payload?: string; error?: string }) => void>();
   private reqSeq = 0;
   private watchdog: number | null = null;
+  /** Гасить нативные сабы фрейма (duopulse-254): наш показ активен. Живёт
+   * между анонсами видео — новый документ фрейма (перезагрузка плеера
+   * пользователем/самим плеером) получает гашение заново при первом же
+   * анонсе, пока top-набор показа не снят. */
+  private wantNativeBlank = false;
 
   constructor(handlers: EmbedHostHandlers) {
     this.handlers = handlers;
@@ -815,6 +909,10 @@ export class EmbedHost {
     const proxy = this.frame && this.frame.key === key ? this.frame.proxy : new FrameVideoProxy();
     const noSubs = data["noSubs"] === true;
     this.frame = { el, key, proxy, tracks, noSubs };
+    // duopulse-254: новый документ фрейма/пере-анонс — гашение нативных сабов
+    // заново, пока наш показ активен (applyTracks в onVideo продублирует —
+    // команда агента идемпотентна).
+    if (this.wantNativeBlank) this.postToFrame({ type: "native", blank: true });
     this.handlers.onVideo({ videoKey: key, url, el: el as unknown as HTMLVideoElement, proxy, tracks, noSubs });
   }
 
@@ -833,6 +931,25 @@ export class EmbedHost {
     this.frame.proxy.dispose();
     this.frame = null;
     this.handlers.onGone(key);
+  }
+
+  /** Сообщение агенту активного фрейма (фрейма нет — молча: новый анонс
+   * переотправит по wantNativeBlank). */
+  private postToFrame(msg: Record<string, unknown>): void {
+    try {
+      this.frame?.el.contentWindow?.postMessage({ [FRAME_MSG_FIELD]: true, ...msg }, "*");
+    } catch {
+      /* фрейм выгружается — тихо */
+    }
+  }
+
+  /** Гашение нативных субтитров плеер-фрейма (duopulse-254): наш показ
+   * активен — агент фрейма прячет textTracks самого плеера (venom: <track> +
+   * восстановление из localStorage «player.cc»), наш выключен — возвращает.
+   * Фрейма может ещё не быть — желание запоминается, анонс доиграет. */
+  setNativeBlank(on: boolean): void {
+    this.wantNativeBlank = on;
+    this.postToFrame({ type: "native", blank: on });
   }
 
   private checkAlive(): void {
@@ -866,6 +983,7 @@ export class EmbedHost {
       videoKey: this.frame?.key ?? null,
       tracks: (this.frame?.tracks ?? []).map((t) => ({ id: t.id, lang: t.lang, name: t.name })),
       noSubs: this.frame?.noSubs ?? false,
+      nativeBlank: this.wantNativeBlank,
     };
   }
 }
