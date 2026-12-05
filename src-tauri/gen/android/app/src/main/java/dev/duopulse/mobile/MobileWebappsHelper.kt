@@ -49,6 +49,15 @@ import java.security.MessageDigest
  *    MobilePdfHelper/MobileVideoHelper): extra → MobileWebHelper.open в
  *    режиме MODE_APP (шапка GONE, «назад» закрывает оверлей — возврат в
  *    приложение, не выход; сброс режима на hide/close — не протекает).
+ *
+ * duopulse-256 (жалоба Артёма на установленный ярлык Aila): холодный старт
+ * ярлыка открывал «просто DuoPulse» — wry ставит webview Tauri через
+ * setContentView ПОСЛЕ onCreate и выбрасывал оверлей; теперь handle ждёт
+ * onWebViewCreate (поллинг главного лупера). Иконка ярлыка — сайт в полный
+ * размер безопасной зоны + малый бейдж-пульс DuoPulse в углу (прежде сайт
+ * сидел крошкой в центре на подложке). Сайт с манифестом после загрузки
+ * однократно предлагает установку баннером (как мини-инфобар Chrome,
+ * память webapps-suggest.json по хосту; установленное не предлагаем).
  */
 object MobileWebappsHelper {
   private const val TAG = "DuoPulseWeb"
@@ -78,10 +87,13 @@ object MobileWebappsHelper {
   /** Подпись пункта меню: имя меты, если probe уже собирал его. */
   fun menuLabelSuffix(): String? = lastName
 
-  /** Новая страница — прежнее имя не показывать (подпись не врёт адресом). */
+  /** Новая страница — прежнее имя не показывать (подпись не врёт адресом);
+   *  баннер подсказки установки (duopulse-256) — тоже: страница ушла,
+   *  подсказка её сайта больше не нужна. */
   fun onPageChanged() {
     lastName = null
     probedUrl = null
+    MobileWebHelper.hideInstallSuggest()
   }
 
   /** Пейлоад меты assets/duopulse/webapp-meta.js (кэш на процесс). */
@@ -107,7 +119,14 @@ object MobileWebappsHelper {
 
   /** Deep-link ярлыка (onCreate/onNewIntent MainActivity): extra есть и это
    *  http/https — web-оверлей в standalone-режиме. Прочие схемы — мимо
-   *  (валидация как у мобильного mobile_web_open). */
+   *  (валидация как у мобильного mobile_web_open).
+   *  duopulse-256 (жалоба «ярлык открывает просто DuoPulse, помогает лишь
+   *  предварительный запуск»): на холодном старте handle() из onCreate звал
+   *  open ДО webview Tauri — wry ставит его через setContentView ПОСЛЕ
+   *  onCreate (main_pipe.rs: setWebView → setContentView), и setContentView
+   *  ЗАМЕНЯЕТ детей android.R.id.content — оверлей выбрасывался, пользователь
+   *  видел стартовый экран. Ждём onWebViewCreate (+setContentView в том же
+   *  сообщении главного лупера — наш колбэк встанет в очередь ПОСЛЕ него). */
   @JvmStatic
   fun handle(context: Context, intent: Intent?) {
     val url = intent?.getStringExtra(EXTRA_WEBAPP_URL)?.trim().takeIf { !it.isNullOrEmpty() }
@@ -117,8 +136,32 @@ object MobileWebappsHelper {
       Log.d(TAG, "webapp-intent: схема не разрешена — $url")
       return
     }
+    if (MainActivity.tauriWebView == null) {
+      Log.d(TAG, "webapp-intent: холодный старт — ждём webview Tauri → $url")
+      waitForTauri(act, url, 0)
+      return
+    }
     Log.d(TAG, "webapp-intent: standalone ярлык → $url")
     MobileWebHelper.open(act, url, MODE_APP)
+  }
+
+  /** Ожидание webview Tauri при холодном старте (100 мс × 100 — до 10 с:
+   *  ядро поднимается дольше минуты только на совсем слабых телефонах).
+   *  Поллинг — сообщениями главного лупера: увидели tauriWebView — значит,
+   *  сообщение wry (setWebView+setContentView одной пачкой) уже отработало. */
+  private fun waitForTauri(act: MainActivity, url: String, attempt: Int) {
+    if (act.isFinishing) return
+    if (attempt >= 100) {
+      Log.w(TAG, "webapp-intent: webview Tauri не дождались — ярлык не открыт")
+      return
+    }
+    if (MainActivity.tauriWebView != null) {
+      Log.d(TAG, "webapp-intent: webview готов (попытка ${attempt + 1}) → $url")
+      MobileWebHelper.open(act, url, MODE_APP)
+      return
+    }
+    android.os.Handler(android.os.Looper.getMainLooper())
+      .postDelayed({ waitForTauri(act, url, attempt + 1) }, 100)
   }
 
   /** Пункт «📦 Установить приложение» (⋮-меню оверлея): собрать мету
@@ -172,7 +215,90 @@ object MobileWebappsHelper {
           ?: return@evaluateJavascript
         // не перетирать имя свежего probe именем опоздавшего поллинга
         if (probedUrl == meta.optString("url", "") || lastName == null) lastName = name
+        // подсказка установки (duopulse-256, жалоба «не писала мне уведомление
+        // установить как приложение хотя на хроме пишет»): сайт с манифестом
+        // и иконками — однократный баннер, как мини-инфобар Chrome
+        if (m != null && hasIcons(meta, m)) suggest(wv, name)
       } catch (e: Exception) { /* битая мета — подпись нейтральная */ }
+    }
+  }
+
+  /** Кандидаты иконки в мете (манифест icons → link rel~=icon): есть ли
+   *  что ставить на ярлык — «устанавливаемый» сайт по-хромовски. */
+  private fun hasIcons(meta: JSONObject, manifest: JSONObject): Boolean {
+    if ((manifest.optJSONArray("icons")?.length() ?: 0) > 0) return true
+    return (meta.optJSONArray("iconLinks")?.length() ?: 0) > 0
+  }
+
+  /** Показан ли уже баннер в этом процессе (duopulse-256) — хосты. */
+  private val suggested = mutableSetOf<String>()
+
+  /** Память подсказок webapps-suggest.json (filesDir): хосты, которым баннер
+   *  УЖЕ показывали — подсказка одноразовая, как мини-инфобар Chrome,
+   *  повторные заходы не дёргаются. */
+  private fun suggestFile(act: Context): File = File(act.filesDir, "webapps-suggest.json")
+
+  private fun suggestedHosts(act: Context): Set<String> = try {
+    val arr = JSONArray(suggestFile(act).takeIf { it.isFile }?.readText() ?: "[]")
+    buildSet {
+      for (i in 0 until arr.length()) add(arr.optJSONObject(i)?.optString("host") ?: continue)
+    }
+  } catch (e: Exception) {
+    emptySet()
+  }
+
+  private fun rememberSuggested(act: Context, host: String) {
+    try {
+      val file = suggestFile(act)
+      val arr = try {
+        JSONArray(file.takeIf { it.isFile }?.readText() ?: "[]")
+      } catch (e: Exception) {
+        JSONArray() // битый файл — начинаем список заново
+      }
+      if ((0 until arr.length()).none {
+            arr.optJSONObject(it)?.optString("host") == host
+          }) {
+        val row = JSONObject()
+        row.put("host", host)
+        row.put("at", System.currentTimeMillis())
+        arr.put(row)
+        file.writeText(arr.toString())
+      }
+    } catch (e: Exception) {
+      Log.d(TAG, "webapps-suggest.json: запись не взяла (${e.message})")
+    }
+  }
+
+  /** Хосты установленных (webapps.json) — их не предлагаем. */
+  private fun installedHosts(act: Context): Set<String> = try {
+    val arr = JSONArray(File(act.filesDir, "webapps.json").takeIf { it.isFile }?.readText() ?: "[]")
+    buildSet {
+      for (i in 0 until arr.length()) {
+        val u = arr.optJSONObject(i)?.optString("url") ?: continue
+        try { add(java.net.URI(u).host ?: continue) } catch (e: Exception) { }
+      }
+    }
+  } catch (e: Exception) {
+    emptySet()
+  }
+
+  /** Подсказка «установить как приложение» (duopulse-256): сайт с манифестом
+   *  после загрузки однократно предлагает установку — баннер внизу оверлея
+   *  с кнопками «Установить» (системный диалог пиннинга) и «✕». Одноразовость:
+   *  показ запоминается сразу (webapps-suggest.json), установленный (в
+   *  webapps.json) сайт не предлагаем вовсе. */
+  private fun suggest(wv: WebView, name: String) {
+    val act = wv.context as? MainActivity ?: return
+    val host = try { java.net.URI(wv.url ?: "").host } catch (e: Exception) { null } ?: return
+    if (host in suggested) return
+    if (host in suggestedHosts(act)) return
+    if (host in installedHosts(act)) return
+    suggested.add(host)
+    rememberSuggested(act, host)
+    Log.d(TAG, "webapp-suggest: «$name» ($host) — баннер установки")
+    MobileWebHelper.showInstallSuggest(name) {
+      val w = MobileWebHelper.overlayWebView()
+      if (w != null) install(act, w)
     }
   }
 
@@ -251,7 +377,7 @@ object MobileWebappsHelper {
     val candF = JSONArray(candidates).toString()
     Thread {
       val dataUrl = MobileWebappsNative.favicon(urlF, candF)
-      val icon = shortcutIcon(dataUrl, name)
+      val icon = shortcutIcon(act, dataUrl, name)
       act.runOnUiThread { pin(act, urlF, name, icon) }
     }.start()
   }
@@ -270,24 +396,89 @@ object MobileWebappsHelper {
     }
   }
 
-  /** Композиция под адаптивную иконку: подложка --bg-surface (launchers
-   *  маскируют края), иконка в безопасной зоне (40% канвы, центр).
-   *  Canvas 432 px — как 108dp × 4x (xxxhdpi), система масштабирует сама. */
   private fun adaptiveCanvas(): Bitmap =
     Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
 
-  private fun composeIcon(src: Bitmap): Bitmap {
+  /** Композиция под адаптивную иконку (duopulse-256, жалоба «внутри маленькая,
+   *  движок DuoPulse как бы вмонтирована»): иконка сайта — В ПОЛНЫЙ РАЗМЕР
+   *  безопасной зоны (2/3 канвы 432 = 288 px — лаунчер маскирует край,
+   *  «полный размер» как у установленных Chrome), характерный значок
+   *  DuoPulse — малый бейдж-круг с пульсом в нижне-правом углу ПОВЕРХ
+   *  логотипа сайта. Подложка --bg-surface — под прозрачными иконками
+   *  (launchers маскируют края, прозрачность отдала бы чёрный лаунчера).
+   *  Canvas 432 px — как 108dp × 4x (xxxhdpi), система масштабирует сама. */
+  private fun composeIcon(act: Context, src: Bitmap): Bitmap {
     val bmp = adaptiveCanvas()
     val c = Canvas(bmp)
     c.drawColor(Color.parseColor("#111d2b")) // --bg-surface
-    val side = 432f * 0.4f
+    val side = 432f * 2f / 3f // 288 — безопасная зона адаптивной иконки
     val scale = minOf(side / src.width, side / src.height)
     val w = src.width * scale
     val h = src.height * scale
     c.drawBitmap(
       src, null,
       RectF((432f - w) / 2f, (432f - h) / 2f, (432f + w) / 2f, (432f + h) / 2f), null)
+    pulseBadge(act, c)
     return bmp
+  }
+
+  /** Характерный значок DuoPulse — пульс логотипа (ic_launcher_foreground)
+   *  в тёмном круге с неоновым ободком, нижне-правый угол зоны: центр на
+   *  диагонали безопасного круга (радиус 144), бейдж r=46 целиком внутри
+   *  зоны — лаунчер его не срежет, а поверх иконки сайта он читается. */
+  private fun pulseBadge(act: Context, c: Canvas) {
+    val r = 46f
+    val cx = 216f + (144f - r) * 0.7071f
+    val cy = cx
+    val plate = Paint(Paint.ANTI_ALIAS_FLAG)
+    plate.color = Color.parseColor("#0a0e17") // --bg-base
+    c.drawCircle(cx, cy, r, plate)
+    plate.color = Color.parseColor("#BDFE4F") // --accent-neon
+    plate.style = Paint.Style.STROKE
+    plate.strokeWidth = r * 0.09f
+    c.drawCircle(cx, cy, r - plate.strokeWidth / 2f, plate)
+    // пульс — спрайт лаунчер-иконки DuoPulse: альфа-бокс до краёв (пустые
+    // поля спрайта не сжимают знак), впритык в круг с полями, клип по кругу
+    val fg = try {
+      android.graphics.BitmapFactory.decodeResource(act.resources, R.mipmap.ic_launcher_foreground)
+    } catch (e: Exception) {
+      Log.d(TAG, "webapp-icon: пульс-спрайт не прочитан (${e.message}) — бейдж без знака")
+      null
+    }
+    if (fg == null) return
+    val box = opaqueBounds(fg) ?: return
+    val inner = r * 2f * 0.82f // поле ~9% с каждой стороны под ободок
+    val fit = minOf(inner / box.width(), inner / box.height())
+    val bw = box.width() * fit
+    val bh = box.height() * fit
+    c.save()
+    c.clipPath(android.graphics.Path().apply { addCircle(cx, cy, r, android.graphics.Path.Direction.CW) })
+    c.drawBitmap(
+      fg, android.graphics.Rect(box.left, box.top, box.right, box.bottom),
+      RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f), null)
+    c.restore()
+  }
+
+  /** Альфа-бокс спрайта (Rect непрозрачных пикселей) — знак пульса без
+   *  пустых полей адаптивного foreground; пустой спрайт — null (бейдж-круг). */
+  private fun opaqueBounds(b: Bitmap): android.graphics.Rect? {
+    val w = b.width
+    val h = b.height
+    val px = IntArray(w * h)
+    b.getPixels(px, 0, w, 0, 0, w, h)
+    var l = w; var t = h; var r = -1; var bo = -1
+    for (y in 0 until h) {
+      val row = y * w
+      for (x in 0 until w) {
+        if (px[row + x] ushr 24 != 0) {
+          if (x < l) l = x
+          if (x > r) r = x
+          if (y < t) t = y
+          if (y > bo) bo = y
+        }
+      }
+    }
+    return if (r < 0) null else android.graphics.Rect(l, t, r + 1, bo + 1)
   }
 
   /** Буква-бейдж (фолбэк без иконки): как у закладок (duopulse-235) —
@@ -314,8 +505,8 @@ object MobileWebappsHelper {
   }
 
   /** Итоговая иконка ярлыка: скачанная (композиция adaptive) или бейдж. */
-  private fun shortcutIcon(dataUrl: String?, name: String): Bitmap =
-    dataUrl?.let { decodeIcon(it) }?.let { composeIcon(it) } ?: badgeBitmap(name)
+  private fun shortcutIcon(act: Context, dataUrl: String?, name: String): Bitmap =
+    dataUrl?.let { decodeIcon(it) }?.let { composeIcon(act, it) } ?: badgeBitmap(name)
 
   /** Запрос пиннинга + регистрация в webapps.json. UI-нить. */
   private fun pin(act: MainActivity, url: String, name: String, icon: Bitmap) {

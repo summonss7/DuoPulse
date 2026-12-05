@@ -300,6 +300,9 @@ object MobileWebHelper {
    *  протекает в обычные сессии («назад» из плеера — прежний вид). */
   private var appMode = false
 
+  /** Баннер «установить как приложение» (duopulse-256): низ оверлея. */
+  private var suggestBar: View? = null
+
   /** Шапка оверлея (duopulse-250): appMode гасит её (GONE) — ряды
    *  кнопок/омнибокс/прогресс исчезают целиком, контент растягивается. */
   private var headerBox: LinearLayout? = null
@@ -711,6 +714,77 @@ object MobileWebHelper {
    *  встроенным плеером (hidden) не считается — решает видимость UI-webview
    *  для полного экрана поворота (MobileFullscreen.syncRotation). */
   @JvmStatic fun isOverlayShown(): Boolean = overlay != null && !hidden
+
+  /** WebView оверлея для MobileWebappsHelper (duopulse-256: баннер установки
+   *  живёт дольше его меты — клик «Установить» берёт ЖИВОЙ webview, а не
+   *  успевший умереть за время показа баннера). */
+  fun overlayWebView(): WebView? = webView
+
+  /** Баннер «установить как приложение» (duopulse-256, жалоба «не писала мне
+   *  уведомление установить как приложение хотя на хроме пишет»): сайт с
+   *  манифестом после загрузки однократно предлагает установку — низ
+   *  оверлея, как мини-инфобар Chrome. Решение и память (одноразовость,
+   *  установленные хосты) — MobileWebappsHelper.suggest; «Установить» —
+   *  его install (probe по клику + системный диалог пиннинга). */
+  fun showInstallSuggest(name: String, onInstall: () -> Unit) {
+    val act = MainActivity.current ?: return
+    val ov = overlay ?: return
+    hideInstallSuggest()
+    val dp = { v: Int -> (v * act.resources.displayMetrics.density).toInt() }
+    val bar = LinearLayout(act)
+    bar.orientation = LinearLayout.HORIZONTAL
+    bar.setPadding(dp(14), dp(8), dp(4), dp(8))
+    bar.background = GradientDrawable().apply {
+      cornerRadius = dp(18).toFloat()
+      setColor(Color.parseColor("#1d282b")) // --bg-elevated
+      setStroke(dp(1), Color.argb(64, 189, 254, 79)) // рамка .m-menu
+    }
+    bar.elevation = dp(8).toFloat()
+    val label = TextView(act)
+    label.text = "📦  «$name» можно установить как приложение"
+    label.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
+    label.textSize = 13f
+    label.gravity = Gravity.CENTER_VERTICAL
+    bar.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+      .apply { marginEnd = dp(8); gravity = Gravity.CENTER_VERTICAL })
+    fun pill(text: String, accent: Boolean): TextView {
+      val t = TextView(act)
+      t.text = text
+      t.textSize = 13f
+      t.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      t.gravity = Gravity.CENTER
+      t.setPadding(dp(12), dp(6), dp(12), dp(6))
+      t.setTextColor(if (accent) Color.parseColor("#0a0e17") else Color.parseColor("#F2F7EE"))
+      t.background = GradientDrawable().apply {
+        cornerRadius = dp(14).toFloat()
+        setColor(if (accent) Color.parseColor("#BDFE4F") else Color.TRANSPARENT) // --accent-neon
+        setStroke(dp(1), Color.argb(64, 189, 254, 79))
+      }
+      bar.addView(t, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        .apply { marginEnd = dp(4); gravity = Gravity.CENTER_VERTICAL })
+      return t
+    }
+    pill("Установить", true).setOnClickListener {
+      hideInstallSuggest()
+      onInstall()
+    }
+    pill("✕", false).setOnClickListener { hideInstallSuggest() }
+    ov.addView(bar, FrameLayout.LayoutParams(
+      FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+      Gravity.BOTTOM).apply {
+      leftMargin = dp(10); rightMargin = dp(10); bottomMargin = dp(10)
+    })
+    suggestBar = bar
+  }
+
+  /** Убрать баннер подсказки установки (кнопки, новая страница, закрытие
+   *  оверлея — teardown дочистит ссылку сам). */
+  fun hideInstallSuggest() {
+    val bar = suggestBar ?: return
+    (bar.parent as? android.view.ViewGroup)?.removeView(bar)
+    suggestBar = null
+  }
 
   /** Показать спрятанный оверлей (системный «назад» из встроенного плеера):
    *  активная вкладка-плеер под ним уходит на паузу (__duopulseOverlayShown).
@@ -1129,6 +1203,7 @@ object MobileWebHelper {
     starBtn = null
     tabsBadge = null
     headerBox = null
+    suggestBar = null // duopulse-256: баннер умирает вместе с оверлеем (removeAllViews)
     shieldBtn = null
     progress = null
     defaultUa = null
@@ -1202,11 +1277,21 @@ object MobileWebHelper {
     // edge-to-edge (duopulse-133): enableEdgeToEdge в MainActivity гасит
     // fitsSystemWindows у decor — оверлей рисуется под статус-баром и тот
     // перекрывал тулбар с адресом. Применяем инсеты сами: паддинг системными
-    // панелями + вырезом дисплея
+    // панелями + вырезом дисплея.
+    // duopulse-256 (жалоба «клавиатура перекрывает окно, нереально работать»):
+    // edge-to-edge гасит и автосжатие окна под клавиатуру — IME-инсеты
+    // добавляем в тот же паддинг (adjustResize руками): WebView сжимается
+    // НАД клавиатурой, фокус дотягивается в видимую часть (scrollIntoView —
+    // страховка: Chromium сам панирует при resize не всегда)
     ViewCompat.setOnApplyWindowInsetsListener(ov) { v, insets ->
       val bars = insets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-      v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+      if (ime.bottom > 0) webView?.evaluateJavascript(
+        "(function(){var e=document.activeElement;" +
+          "if(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA'||e.isContentEditable))" +
+          "e.scrollIntoView({block:'center'})})()", null)
       WindowInsetsCompat.CONSUMED
     }
 

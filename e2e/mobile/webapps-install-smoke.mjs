@@ -24,6 +24,17 @@
 //   - повторный запуск интентом — снова сайт в appMode; обычный
 //     mobile_web_open — прежний режим со шапкой (проверка «appMode не
 //     протекает в обычные сессии»).
+// Фазы duopulse-256 (жалоба на установленный ярлык Aila):
+//   - баннер «установить как приложение» после probe (как мини-инфобар
+//     Chrome): появился с именем из манифеста, «✕» закрыл, повторный заход
+//     на хост — НЕ показывается снова (webapps-suggest.json по хосту);
+//   - ХОЛОДНЫЙ СТАРТ ярлыка: am force-stop → am start с extra → оверлей в
+//     appMode ЖИВ (прежде setContentView wry выбрасывал оверлей из onCreate —
+//     «ярлык открывает просто DuoPulse», помогал лишь тёплый запуск);
+//   - клавиатура (show_ime_with_hard_keyboard=1 на эмуляторе): тап в поле
+//     внизу страницы → innerHeight сжался (IME-инсеты в паддинге оверлея —
+//     edge-to-edge гасил автосжатие, «клавиатура перекрывает окно»), поле
+//     в видимой части, «назад» вернул высоту.
 // Запуск (APK собран scripts/android-build.sh debug или задан DP250_APK,
 // эмулятор поднят):  node e2e/mobile/webapps-install-smoke.mjs
 // Результат — e2e/mobile/webapps-install-smoke-last-run.json (gitignore,
@@ -64,11 +75,16 @@ if (!SERIAL) throw new Error("эмулятор не найден (adb devices)")
 const adb = (...args) =>
   execFileSync("adb", ["-s", SERIAL, ...args], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer: 16 * 1024 * 1024, // duopulse-256: dumpsys shortcut и PNG главного
+    // экрана в shot() переваливают дефолтный 1 МБ → spawnSync ENOBUFS
   });
 const shot = (name) => {
   const p = join(tmpdir(), `duopulse-250-${name}.png`);
-  // Buffer без encoding: utf8 портила бинарные PNG (память mobile-smoke-traps)
-  writeFileSync(p, execFileSync("adb", ["-s", SERIAL, "exec-out", "screencap", "-p"]));
+  // Buffer без encoding: utf8 портила бинарные PNG (память mobile-smoke-traps);
+  // maxBuffer: PNG живого лаунчера ~1.4 МБ (duopulse-256)
+  writeFileSync(p, execFileSync("adb", ["-s", SERIAL, "exec-out", "screencap", "-p"], {
+    maxBuffer: 16 * 1024 * 1024,
+  }));
   console.log(`скриншот: ${p}`);
 };
 
@@ -125,9 +141,12 @@ const MANIFEST = {
   icons: [{ src: "/icon.png", sizes: "192x192" }],
 };
 const PAGE = `<!doctype html><meta charset="utf-8"><title>dp250</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" type="image/png" href="/icon.png" sizes="192x192">
-<body><h1 id="h">DP250 webapp install stand</h1></body>`;
+<body><h1 id="h">DP250 webapp install stand</h1>
+<input id="msg" placeholder="dp250-msg" style="position:fixed;left:8px;bottom:8px;width:60%;height:44px">
+</body>`;
 const server = createServer((req, res) => {
   if (req.url?.startsWith("/manifest.json")) {
     res.writeHead(200, { "content-type": "application/manifest+json" }).end(JSON.stringify(MANIFEST));
@@ -213,8 +232,30 @@ async function overlayPage(ms = 20000) {
 // --- uiautomator --------------------------------------------------------------
 async function uiDump() {
   const dumpPath = `/sdcard/window_dump_${process.pid}.xml`;
-  adb("shell", "uiautomator", "dump", dumpPath);
-  return adb("exec-out", "cat", dumpPath);
+  // duopulse-256: при неудаче (ERROR: could not get idle state — анимация
+  // попапа) uiautomator НЕ перезаписывает файл, а cat возвращал ПРОШЛЫЙ дамп
+  // (экран до меню) — сносим файл перед дампом и требуем успеха, иначе ретрай
+  for (let t = 0; t < 6; t++) {
+    try { adb("shell", "rm", "-f", dumpPath); } catch { }
+    let out = "";
+    try {
+      out = adb("shell", "uiautomator", "dump", dumpPath);
+    } catch { /* вылет uiautomator — ретрай */ }
+    if (!out.includes("dumped")) { await sleep(500); continue; }
+    try {
+      return adb("exec-out", "cat", dumpPath);
+    } catch { await sleep(500); }
+  }
+  return "";
+}
+/** Границы WebView ОВЕРЛЕЯ в ФИЗИЧЕСКИХ пикселях — последний WebView в
+ *  дампе (оверлей добавляется ПОСЛЕ UI-webview Tauri); тап по элементу
+ *  страницы = webview-топ + CSS×dpr (паттерн mobile-fullscreen). */
+async function webViewBounds() {
+  const xml = await uiDump();
+  const hits = [...xml.matchAll(/class="android\.webkit\.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)];
+  const m = hits[hits.length - 1];
+  return m ? { x: +m[1], y: +m[2], w: +m[3] - +m[1], h: +m[4] - +m[2] } : null;
 }
 const dumpNodes = (xml) => [...xml.matchAll(/<node[^>]*?text="([^"]*)"[^>]*?content-desc="([^"]*)"[^>]*?clickable="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
   .map((m) => ({ text: m[1], desc: m[2], clickable: m[3] === "true", x1: +m[4], y1: +m[5], x2: +m[6], y2: +m[7] }));
@@ -276,13 +317,71 @@ try {
   check("мета: иконка манифеста — кандидат /icon.png",
     !!meta && meta.manifest?.icons?.some((i) => i.url.endsWith("/icon.png")) === true);
 
+  // 3a) duopulse-256: баннер «установить как приложение» после probe —
+  //     как мини-инфобар Chrome (жалоба «не писала мне уведомление, хотя
+  //     на хроме пишет»): имя из манифеста, «✕» закрывает
+  let bannerSeen = false;
+  for (let a = 0; a < 12 && !bannerSeen; a++) {
+    bannerSeen = (await uiDump()).includes("можно установить как приложение");
+    if (!bannerSeen) await sleep(700);
+  }
+  const bannerXml = bannerSeen ? await uiDump() : "";
+  check("баннер установки появился после probe («можно установить как приложение»)", bannerSeen);
+  check("баннер: имя сайта из манифеста", bannerSeen && bannerXml.includes(APP_NAME));
+  shot("suggest-banner");
+  const closedBanner = await uiTapText((n) => n.text === "✕", "✕ баннера");
+  let bannerGone = false;
+  for (let a = 0; a < 8 && !bannerGone; a++) {
+    bannerGone = !(await uiDump()).includes("можно установить как приложение");
+    if (!bannerGone) await sleep(500);
+  }
+  check("«✕» закрыл баннер установки", closedBanner && bannerGone);
+
+  // 3b) подсказка одноразовая: новая страница ТОГО ЖЕ хоста не поднимает
+  //     баннер снова (память webapps-suggest.json по хосту)
+  await ov.evalJs("location.href='/'");
+  let probe2 = 0;
+  for (let a = 0; a < 14; a++) { // дать probe нового документа отработать
+    await sleep(500);
+    probe2 += 1;
+    if ((await uiDump()).includes("можно установить как приложение")) break;
+  }
+  check("повторный заход на хост: баннер НЕ показывается снова (одноразовая подсказка)",
+    probe2 >= 14, `тиков ${probe2}`);
+  await ov.evalJs(`location.href='${STAND}'`);
+  let standBack = false;
+  for (let a = 0; a < 20 && !standBack; a++) {
+    standBack = await ov.evalJs("location.href").then((u) => String(u).includes(`r=${STAND_R}`)).catch(() => false);
+    if (!standBack) await sleep(500);
+  }
+  if (!standBack) throw new Error("не вернулись на страницу стенда после 3b");
+  // duopulse-256: навигация 3b сбрасывала подпись пункта меню (probe
+  // собирает заново после onPageFinished), а standBack выходит по URL ещё
+  // ВО ВРЕМЯ загрузки — меню открывалось раньше подписи и пункт выходил без
+  // имени сайта. Ждём мету с именем + тик pollName (300 мс) перед «⋮»
+  let nameBack = null;
+  for (let a = 0; a < 20 && !nameBack; a++) {
+    nameBack = await ov.evalJs(
+      "(window.__duopulseWebappMeta&&window.__duopulseWebappMeta.manifest&&window.__duopulseWebappMeta.manifest.name)||null")
+      .catch(() => null);
+    if (!nameBack) await sleep(500);
+  }
+  check("3b: мета с именем собрана заново после возврата", nameBack === APP_NAME, String(nameBack));
+  await sleep(600);
+
   // 4) ⋮-меню: пункт установки с именем из меты
   const menuOk = await uiTapText((n) => n.desc === "Меню" && n.clickable, "⋮ (Меню)");
   check("нативное «⋮»-меню открыто (content-desc «Меню»)", menuOk);
+  // дамп сразу после тапа ловил экран ДО отрисовки попапа (свежий дамп без
+  // меню) — поллинг до появления пункта, а не один выстрел
   let menuXml = "";
-  if (menuOk) menuXml = await uiDump();
+  for (let a = 0; a < 10 && !(menuXml.includes("Установить приложение") && menuXml.includes(APP_NAME)); a++) {
+    menuXml = await uiDump();
+    if (!menuXml.includes("Установить приложение")) await sleep(600);
+  }
   check("⋮-меню содержит пункт «Установить приложение «" + APP_NAME + "»»",
-    menuXml.includes("Установить приложение") && menuXml.includes(APP_NAME));
+    menuXml.includes("Установить приложение") && menuXml.includes(APP_NAME),
+    `Установить=${menuXml.includes("Установить приложение")}, имя=${menuXml.includes(APP_NAME)}, дамп ${menuXml.length} байт`);
   const tapped = await uiTapText((n) => n.text.includes("Установить приложение"), "📦 Установить приложение");
   check("тап пункта «Установить приложение» — установка запущена", tapped);
   if (!tapped) throw new Error("пункт меню не нажат");
@@ -333,6 +432,16 @@ try {
   check("webapps.json: запись id/url/name",
     !!regRow && regRow.url === STAND && regRow.name === APP_NAME,
     regRow ? "" : "записи нет");
+
+  // 7a) duopulse-256: иконка ярлыка на главном экране — артефакт-скриншот
+  //     (глазами: сайт КРАСНЫЙ квадрат В ПОЛНЫЙ размер значка + тёмный
+  //     бейдж-круг с зелёным пульсом DuoPulse в нижне-правом углу; прежде
+  //     сайт сидел крошкой ~40% в центре на подложке)
+  adb("shell", "input", "keyevent", "3"); // HOME — лаунчер с ярлыком
+  await sleep(1500);
+  shot("home-icon");
+  adb("shell", "am", "start", "-n", `${PKG}/dev.duopulse.mobile.MainActivity`);
+  await sleep(1800); // singleTask возвращает задачу с живым оверлеем
 
   // 8) ПОВТОРНАЯ установка — тот же ярлык (обновление, не дубль)
   const menu2 = await uiTapText((n) => n.desc === "Меню" && n.clickable, "⋮ (Меню, повтор)");
@@ -389,6 +498,81 @@ try {
   const headerGone2 = !appDump2.some((n) => n.desc === "Меню" || n.desc === "Адресная строка");
   check("повторный тап ярлыка: снова сайт в standalone (шапки нет)", !!ov2 && headerGone2);
 
+  // 11a) ХОЛОДНЫЙ СТАРТ ярлыка (duopulse-256, жалоба «ярлык открывает просто
+  //      DuoPulse, помогает лишь предварительный запуск»): процесс убит —
+  //      am start с extra обязан поднять standalone-оверлей; прежде в onCreate
+  //      оверлей открывался ДО webview Tauri, и setContentView wry его
+  //      выбрасывал — пользователь видел стартовый экран
+  ov2?.close();
+  adb("shell", "am", "force-stop", PKG);
+  await sleep(1000);
+  adb("shell", "am", "start", "-n", `${PKG}/dev.duopulse.mobile.MainActivity`,
+    "--es", "duopulse_webapp_url", STAND);
+  let cold = null;
+  for (let a = 0; a < 40 && !cold; a++) {
+    // pidof сразу после am start — процесса ещё нет, ВЫХОД 1: execFileSync
+    // бросает «Command failed» (первый прогон пал на первом же опросе)
+    const pid = (() => { try { return adb("shell", "pidof", PKG).trim(); } catch { return ""; } })();
+    if (pid) {
+      adb("forward", `tcp:${PORT}`, `localabstract:webview_devtools_remote_${pid}`);
+      cold = await overlayPage(700).catch(() => null);
+    }
+    if (!cold) await sleep(700);
+  }
+  const coldDump = cold ? dumpNodes(await uiDump()) : [];
+  const coldHeaderGone = !coldDump.some((n) => n.desc === "Меню" || n.desc === "Адресная строка");
+  check("ХОЛОДНЫЙ СТАРТ ярлыка: интент поднял standalone-оверлей (шапки нет, контент жив)",
+    !!cold && coldHeaderGone, cold ? "" : "оверлей не найден");
+  shot("cold-start");
+  // force-stop убил старые CDP-соединения — UI-webview ищем заново (проверке
+  // 12 нужен живой invoke)
+  ui = await uiPage();
+
+  // 11b) клавиатура поверх standalone-оверлея (duopulse-256, жалоба
+  //      «клавиатура перекрывает окно, нереально работать»): у AVD
+  //      hw.keyboard=yes гасит soft-keyboard — включаем флагом; тап в поле
+  //      внизу страницы → IME-инсеты сжимают WebView (innerHeight меньше),
+  //      поле в видимой части, «назад» возвращает высоту
+  if (cold) {
+    adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1");
+    const vp = JSON.parse(await cold.evalJs(
+      "(function(){var r=document.getElementById('msg').getBoundingClientRect();" +
+        "return JSON.stringify({cx:r.left+r.width/2,cy:r.top+r.height/2," +
+        "bottom:r.bottom,iw:innerWidth,ih:innerHeight})})()"));
+    const hBefore = vp.ih;
+    const wb = await webViewBounds();
+    const dpr = wb && vp.iw ? wb.w / vp.iw : 2;
+    check("клавиатура: границы WebView в дампе найдены", !!wb, wb ? "" : "WebView в дампе нет");
+    if (wb) {
+      adb("shell", "input", "tap",
+        String(Math.round(wb.x + vp.cx * dpr)), String(Math.round(wb.y + vp.cy * dpr)));
+      let hAfter = hBefore;
+      for (let a = 0; a < 20 && hAfter >= hBefore - 40; a++) {
+        hAfter = Number(await cold.evalJs("innerHeight").catch(() => hAfter)) || hAfter;
+        if (hAfter >= hBefore - 40) await sleep(500);
+      }
+      const rect = JSON.parse(await cold.evalJs(
+        "(function(){var r=document.getElementById('msg').getBoundingClientRect();" +
+          "return JSON.stringify({bottom:r.bottom,h:innerHeight,focused:" +
+          "document.activeElement===document.getElementById('msg')})})()"));
+      shot("ime-open");
+      check(`клавиатура: окно сжалось над ней (innerHeight ${hBefore} → ${hAfter})`,
+        hAfter < hBefore - 40);
+      check(`клавиатура: поле ввода в видимой части (bottom ${rect.bottom} ≤ ${rect.h})`,
+        rect.focused && rect.bottom <= rect.h + 1,
+        rect.focused ? "" : "фокус в поле не встал");
+      adb("shell", "input", "keyevent", "4"); // скрыть клавиатуру (IME гасит BACK раньше оверлея)
+      let hBack = hAfter;
+      for (let a = 0; a < 20 && hBack < hBefore - 40; a++) {
+        hBack = Number(await cold.evalJs("innerHeight").catch(() => hBack)) || hBack;
+        if (hBack < hBefore - 40) await sleep(500);
+      }
+      check(`«назад» скрыл клавиатуру — высота окна вернулась (${hBack})`,
+        hBack >= hBefore - 40);
+    }
+    adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "0");
+  }
+
   // 12) обычное открытие оверлея — прежний режим со шапкой (appMode не протёк)
   const rN = Math.random().toString(36).slice(2, 8);
   await ui.invoke("mobile_web_open", { url: `${STAND}&n=${rN}`, incognito: false });
@@ -407,6 +591,8 @@ try {
   exit = 1;
   console.error("СМОУК ПАЛ:", e.message);
 } finally {
+  // флаг soft-keyboard гасим всегда — эмулятор остаётся чистым для других стендов
+  try { adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "0"); } catch { }
   try { ui?.invoke("mobile_web_close", {}).catch(() => {}); } catch { /* уже закрыт */ }
   server.close();
   writeFileSync(OUT, JSON.stringify({
