@@ -102,6 +102,7 @@ import {
 import { installSelectionTranslate } from "./translate-select";
 import { installPageTranslate } from "./page-translate";
 import { installWebappMeta } from "./webapp";
+import { installAppMenu } from "./appmenu";
 import { installAudioBalance } from "./audio-balance";
 import { installPopupShim } from "./popup-shim";
 import { installPasswordFill } from "./passwords-fill";
@@ -164,6 +165,19 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
   // WebMessage «webapp-meta»; снапшот state().webapp — для смоуков и
   // мобильного пиннинга (этап 3). Пассивен до probe, DOM не трогает.
   const webappMeta = installWebappMeta(document, { post: postToCore });
+  // Кнопка «⋮» меню управления приложением (duopulse-255): только в app-
+  // окнах — маркер ставит init-скрипт webapps/window.rs. Обычные вкладки
+  // и внутренние страницы кнопки не видят.
+  if ((window as unknown as { __DUOPULSE_APP__?: boolean }).__DUOPULSE_APP__) {
+    // Защита бандла (duopulse-255): кнопка меню не должна ронять субтитры —
+    // её падение (на найдено documentElement на document-start и пр.)
+    // гасило ВЕСЬ бандл app-окна до экспортирования __duopulseContent
+    try {
+      installAppMenu(document, window, { post: postToCore });
+    } catch (e) {
+      console.error("dp-appmenu:", e);
+    }
+  }
   // Пароли (этап 2 duopulse-108): формы логина → кандидат «Сохранить пароль?»
   // по сабмиту и автозаполнение по клику; инкогнито — модуль пассивен.
   const passwordFill = installPasswordFill({ post: postToCore });

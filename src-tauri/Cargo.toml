@@ -109,6 +109,19 @@ windows = { version = "0.62", features = [
     # окно приложения (этап 2 duopulse-249): WM_SETICON/LoadImageW/DestroyIcon
     # — иконка окна из .ico в профиле
     "Win32_UI_WindowsAndMessaging",
+    # ярлык/окно приложения с иконкой сайта (duopulse-255): IPropertyStore +
+    # PKEY_AppUserModel_ID (AUMID ярлыка и окна — «Пуск»/таскбар показывают
+    # иконку сайта, не exe), PROPVARIANT (строковое значение свойства)
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    # «Скопировать ссылку» меню app-окна (duopulse-255): CF_UNICODETEXT
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    # AUMID-свойства окна приложения (duopulse-255): LoadLibraryW/GetProcAddress
+    # — SHGetPropertyStoreForHWND резолвим рантаймом (статический импорт shell32
+    # убивал процесс до main: точки входа там нет)
+    "Win32_System_LibraryLoader",
 ] }
 # SQLite + FTS5: история и закладки (задачи 1.3–1.4) — файл duopulse.db
 # в профиле (docs/02 §8), FTS5-индекс для omnibox-подсказок и поиска.
@@ -143,6 +156,18 @@ regex = "1"
 # Ключ os_crypt в Local State Chrome — base64 (импорт паролей, duopulse-183).
 # Уже в дереве транзитивно (ureq), отдельной загрузки не несёт.
 base64 = "0.22"
+# Многослойные .ico ярлыков приложений (duopulse-255): decode PNG/GIF/JPEG/
+# ICO/WEBP-иконок сайтов → ресайз в 16…256 → BMP+PNG-записи в ICO-контейнере
+# (однослойный PNG-in-ICO мелкие виды (16–32px «Пуска»/таскбара) на части
+# сборок Windows рендерят плохо, до 249 — вообще без иконки на ряде сайтов).
+# default-features = false — кодировщики не нужны, контейнер пишем сами.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "ico",
+    "webp",
+] }
 # Разбор адресов фида обновлений (задача 5.2): url::Url требуется плагину
 # апдейтера при подстановке канала в endpoints. (Крейт объявлен в общих
 # зависимостях — с duopulse-082 его использует и мобильный Duo-движок.)

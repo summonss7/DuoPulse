@@ -8,8 +8,8 @@
 //!   probe — document-событие duopulse-webapp-probe от bridge webapps.meta);
 //! - иконка приложения: кандидаты — иконки web app manifest (крупнейшие
 //!   первыми), затем link rel~=icon документа и корневые фолбэки; байты —
-//!   тем же сетевым путём, что фавиконы (SOCKS5-роутер), PNG заворачивается
-//!   в ICO-контейнер (IShellLink понимает только .ico);
+//!   тем же сетевым путём, что фавиконы (SOCKS5-роутер, на отказ — напрямую,
+//!   duopulse-255), многослойный ICO-контейнер 16–256 (webapps/icons.rs);
 //! - ярлыки .lnk (shortcut.rs, COM IShellLinkW): цель = текущий exe,
 //!   аргументы `--duopulse-app=<id>` (этап 2, карточка 249, даст им жизнь);
 //! - менеджер — внутренняя страница duopulse://apps.
@@ -24,6 +24,16 @@ pub mod shortcut;
 /// Окно установленного приложения (этап 2, карточка 249): --duopulse-app.
 pub mod window;
 
+/// Многослойные .ico иконок сайтов (duopulse-255): BMP+PNG-записи 16…256.
+pub mod icons;
+
+/// Состояние приложений по id (duopulse-255): зум и геометрия окна.
+pub mod appstate;
+
+/// Нативное меню управления app-окном (duopulse-255): масштаб/ссылка/
+/// пароли/удаление — popup muda поверх webview, вход — кнопка «⋮» оверлея.
+pub mod menu;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -33,6 +43,7 @@ use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tauri::Manager;
 
 /// Стабильный id приложения по адресу установки: hex(sha256(url))[:16].
 /// Одна и та же страница (без query-мусора от установки к установке)
@@ -371,35 +382,73 @@ pub fn icons_dir(profile: &Path) -> PathBuf {
     profile.join("webapps")
 }
 
-/// ICO-контейнер вокруг PNG: ICONDIRENTRY с width=height=0 (256), данные —
-/// PNG без перекодирования (широко поддерживаемый формат с Win Vista;
-/// «any»-иконки манифеста как раз векторные/256). Настоящие .ico байты
-/// (00 00 01 00) кладём как есть.
-pub fn png_to_ico(png: &[u8]) -> Vec<u8> {
-    if png.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
-        return png.to_vec(); // уже ICO
+/// Полный снос приложения (duopulse-255): ярлыки обоих корней, иконка,
+/// строка стора, состояние окна (зум/геометрия). Общий путь webapps.remove
+/// (страница duopulse://apps) и меню app-окна («Удалить приложение…»).
+pub fn remove_app_everywhere(
+    app: &tauri::AppHandle,
+    id: &str,
+    name: &str,
+    icon: &str,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    shortcut::remove_install_shortcuts(name);
+    if !icon.is_empty() {
+        let _ = std::fs::remove_file(icons_dir(&crate::proxy::profile_dir()).join(icon));
     }
-    let mut ico = Vec::with_capacity(22 + png.len());
-    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]); // ICONDIR: тип 1, одна иконка
-    // ICONDIRENTRY: 0 = сторона 256; цвета/резерв 0; планы 1; бит 32
-    ico.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);
-    let len = u32::try_from(png.len()).unwrap_or(u32::MAX);
-    ico.extend_from_slice(&len.to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes()); // данные сразу за заголовком
-    ico.extend_from_slice(png);
-    ico
+    app.state::<std::sync::Arc<WebAppsStore>>().remove(id)?;
+    app.state::<appstate::AppStateStore>().remove(id);
+    Ok(())
 }
 
 /// Скачивание иконки по прямому адресу (кандидаты meta.icon_candidates):
 /// тот же сетевой путь, что у фавиконов (SOCKS5-роутер, если поднят), лимит
-/// тела — как favicon.rs ICON_LIMIT. Отдаёт байты иконки (ICO — как есть,
-/// PNG/GIF/JPEG — для контейнера png_to_ico).
+/// тела — как favicon.rs ICON_LIMIT. Отдаёт байты МНОГОСЛОЙНОГО .ico
+/// (duopulse-255): исходник (PNG/GIF/JPEG/ICO/WEBP) декодируется и
+/// пересобирается в лестницу 16–256 — мелкие виды «Пуска»/таскбара
+/// рендерятся везде. Тоннель/прокси не ответил — кандидат повторяется
+/// напрямую (репро 255: ru.wikipedia.org через SOCKS молчал, напрямую
+/// /favicon.ico отдаёт корректный ICO — ярлык оставался с иконкой exe).
+/// Причины отказов — в stderr (полевая диагностика «у всех иконка
+/// дуо пульса»).
 pub fn fetch_icon_bytes(icon_url: &str, socks_port: Option<u16>) -> Option<Vec<u8>> {
+    // Одна попытка (без роутера) или две (тоннель → напрямую на отказ)
+    let attempts: &[(&str, Option<u16>)] = if socks_port.is_some() {
+        &[("тоннель", socks_port), ("напрямую", None)]
+    } else {
+        &[("напрямую", None)]
+    };
+    for &(label, socks) in attempts {
+        match fetch_once(icon_url, socks) {
+            Ok(body) => match icons::build_multi_ico(&body) {
+                Some(ico) => {
+                    eprintln!(
+                        "[webapps] иконка {icon_url} ({label}): {} → {}",
+                        icons::describe_source(&body),
+                        ico_layers_summary(&ico)
+                    );
+                    return Some(ico);
+                }
+                None => eprintln!(
+                    "[webapps] иконка {icon_url} ({label}): не декодируется ({})",
+                    icons::describe_source(&body)
+                ),
+            },
+            Err(err) => eprintln!("[webapps] иконка {icon_url} ({label}): {err}"),
+        }
+    }
+    None
+}
+
+/// Один фетч кандидата: байты тела или причина отказа (журнал в stderr —
+/// полевая диагностика «у всех иконка дуо пульса»).
+fn fetch_once(icon_url: &str, socks_port: Option<u16>) -> Result<Vec<u8>, String> {
     let mut builder = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(6))
         .timeout_connect(std::time::Duration::from_secs(4));
     if let Some(port) = socks_port {
-        let proxy = ureq::Proxy::new(format!("socks5://127.0.0.1:{port}")).ok()?;
+        let proxy =
+            ureq::Proxy::new(format!("socks5://127.0.0.1:{port}")).map_err(|e| e.to_string())?;
         builder = builder.proxy(proxy);
     }
     let agent = builder.build();
@@ -410,40 +459,48 @@ pub fn fetch_icon_bytes(icon_url: &str, socks_port: Option<u16>) -> Option<Vec<u
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
              (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         )
-        .set("Accept", "image/avif,image/webp,image/png,image/*;q=0.8")
+        .set(
+            "Accept",
+            "image/avif,image/webp,image/png,image/x-icon,\
+             image/vnd.microsoft.icon,image/gif,image/jpeg,image/*;q=0.8",
+        )
         .call()
-        .ok()?;
+        .map_err(|e| format!("сеть: {e}"))?;
     let ctype = resp.content_type().to_ascii_lowercase();
     if ctype.starts_with("text/html") {
-        return None; // бот-блок/страница — не иконка
+        return Err(format!("тип {ctype} — бот-блок/страница"));
     }
     let mut body = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
     let mut reader = resp.into_reader();
     loop {
-        let n = match std::io::Read::read(&mut reader, &mut chunk) {
-            Ok(n) => n,
-            Err(_) => return None,
-        };
+        let n = std::io::Read::read(&mut reader, &mut chunk)
+            .map_err(|e| format!("чтение тела: {e}"))?;
         if n == 0 {
             break;
         }
         body.extend_from_slice(&chunk[..n]);
         if body.len() > 256 * 1024 {
-            return None;
+            return Err("тело больше 256 КиБ".into());
         }
     }
     if body.is_empty() {
-        return None;
+        return Err("пустое тело".into());
     }
-    // формат — как favicon.rs sniff_mime: PNG/GIF/JPEG/ICO; SVG и WEBP для
-    // ярлыка не годятся (IShellLink их не читает) — пропускаем
-    let known = body.starts_with(&[0x89, b'P', b'N', b'G'])
-        || body.starts_with(b"GIF87a")
-        || body.starts_with(b"GIF89a")
-        || body.starts_with(&[0xFF, 0xD8, 0xFF])
-        || body.starts_with(&[0x00, 0x00, 0x01, 0x00]);
-    known.then(|| png_to_ico(&body))
+    Ok(body)
+}
+
+/// Строка слоёв итогового .ico для журнала (stderr): «16/24/32/48 px».
+fn ico_layers_summary(ico: &[u8]) -> String {
+    icons::ico_layers(ico)
+        .map(|l| {
+            l.iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .join("/")
+                + " px"
+        })
+        .unwrap_or_else(|| "слои не разобраны".into())
 }
 
 #[cfg(test)]
@@ -562,15 +619,5 @@ mod tests {
         cache.remove_tab("tab-1");
         assert!(cache.get("tab-1").is_none());
         assert!(cache.get("tab-unknown").is_none());
-    }
-
-    #[test]
-    fn png_to_ico_wraps_and_passthrough() {
-        let png = [0x89, b'P', b'N', b'G', 1, 2, 3, 4];
-        let ico = png_to_ico(&png);
-        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
-        assert_eq!(&ico[22..], &png);
-        let ico_bytes = [0x00, 0x00, 0x01, 0x00, 9, 9];
-        assert_eq!(png_to_ico(&ico_bytes), ico_bytes, "готовый ICO — как есть");
     }
 }

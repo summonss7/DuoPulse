@@ -372,6 +372,18 @@ impl TabManager {
         });
     }
 
+    /// Мёртвые вкладки закрытого окна main (webview умерли вместе с окном,
+    /// записи в списке остались — закрытие окна вкладки не вычеркивает):
+    /// очистка перед повторным поднятием main (ensure_main_window,
+    /// duopulse-255) — init восстановит сессию с диска (последняя мутация),
+    /// restore поверх живого списка писал бы дубли. Пустой список — no-op
+    /// (первый старт: чистить нечего).
+    pub(crate) fn reset_closed(&self) {
+        let mut st = self.state.lock().expect("tabs: лок не отравлен");
+        st.tabs.clear();
+        st.active = None;
+    }
+
     /// Есть ли ленивая активная вкладка (старт с восстановлением сессии).
     fn has_lazy_active(&self) -> bool {
         let st = self.state.lock().expect("tabs: лок не отравлен");
@@ -415,15 +427,20 @@ impl TabManager {
     /// или setup.
     pub fn materialize(&self, app: &AppHandle, id: &str) -> Result<(), String> {
         let url = {
-            let st = self.state.lock().expect("tabs: лок не отравлен");
+            let mut st = self.state.lock().expect("tabs: лок не отравлен");
             let entry = st
                 .tabs
-                .iter()
+                .iter_mut()
                 .find(|t| t.id == id)
                 .ok_or_else(|| format!("вкладка {id} не найдена"))?;
             if !entry.lazy {
                 return Ok(());
             }
+            // Заявка материализации под локом (duopulse-255): два потока
+            // (ensure_main_window + RunEvent::Ready) проходят проверку lazy
+            // одновременно — второй увидит уже «не ленивую» и уйдёт no-op'ом,
+            // вместо дубля webview («tab-N already exists»)
+            entry.lazy = false;
             entry.url.clone()
         };
         let parsed =
@@ -434,6 +451,8 @@ impl TabManager {
         self.spawn_webview(app, id, &parsed, internal, false)?;
         {
             let mut st = self.state.lock().expect("tabs: лок не отравлен");
+            // lazy уже снят заявкой; webview создан — фиксируем окончательно
+            // (запись на случай, если materialize деградировал через retry)
             if let Some(entry) = st.tabs.iter_mut().find(|t| t.id == id) {
                 entry.lazy = false;
             }
@@ -1005,14 +1024,14 @@ impl TabManager {
             .get_window("main")
             .ok_or_else(|| "окно main не найдено".to_string())?;
         let builder = if incognito {
-            build_tab_webview(app, id, WebviewUrl::App("index.html".into()), true)
+            build_tab_webview(app, id, WebviewUrl::App("index.html".into()), true, false)
                 // маркер для e2e/страницы инкогнито (роутер — по метке webview);
                 // сам маркер — первым скриптом внутри build_tab_webview
                 .data_directory(incognito_data_dir())
         } else if internal {
             build_page_webview(id)
         } else {
-            build_tab_webview(app, id, WebviewUrl::External(url.clone()), false)
+            build_tab_webview(app, id, WebviewUrl::External(url.clone()), false, false)
         };
         // Новый webview встанет выше панели по композитору (порядок создания,
         // спайк 086) — панель закрываем заранее (duopulse-090).
@@ -1125,6 +1144,10 @@ impl TabManager {
         if !matches!(parsed.scheme(), "http" | "https") {
             return;
         }
+        // App-окна (duopulse-255): SPA-переходы без загрузки документа тоже
+        // обновляют адрес (меню «Скопировать ссылку»/«Открыть в DuoPulse»).
+        app.state::<crate::webapps::window::AppWindows>()
+            .note_url(id, url);
         let canonical = parsed.to_string();
         let (visit_url, visit_title) = {
             let mut st = self.state.lock().expect("tabs: лок не отравлен");
@@ -1170,6 +1193,11 @@ impl TabManager {
             app.state::<crate::subtitles::service::SubtitlesService>()
                 .reset_tab(id);
         }
+        // App-окна (duopulse-255): адрес — для «Скопировать ссылку»/
+        // «Открыть в DuoPulse» меню приложения; дальше маршрут вкладок
+        // сам отфильтруется (метки app-<id> в списке вкладок нет).
+        app.state::<crate::webapps::window::AppWindows>()
+            .note_url(id, url.as_str());
         let mut st = self.state.lock().expect("tabs: лок не отравлен");
         let Some(entry) = st.tabs.iter_mut().find(|t| t.id == id) else {
             return;
@@ -1342,7 +1370,7 @@ impl TabManager {
             "window.__DUOPULSE_ERROR__ = {};",
             serde_json::json!({ "url": url, "code": status, "reason": describe_web_error(status) })
         );
-        let builder = build_tab_webview(app, &new_id, WebviewUrl::App("index.html".into()), false)
+        let builder = build_tab_webview(app, &new_id, WebviewUrl::App("index.html".into()), false, false)
             .initialization_script(script);
         let (pos, size) = content_rect(&window, self.chrome_height());
         let webview = window
@@ -1495,11 +1523,20 @@ pub(crate) fn build_tab_webview(
     id: &str,
     start: WebviewUrl,
     incognito: bool,
+    app_mode: bool,
 ) -> WebviewBuilder<tauri::Wry> {
     let app_for_load = app.clone();
     let app_for_title = app.clone();
     let app_for_dl = app.clone();
     let builder = WebviewBuilder::new(id, start);
+    // Маркер app-окна (duopulse-255) — ПЕРВЫМ скриптом: content-бандл ниже
+    // читает его при старте (кнопка «⋮» меню приложения + Ctrl-зум); после
+    // бандла было бы поздно — бандл уже решил, что вкладка обычная.
+    let builder = if app_mode {
+        builder.initialization_script("window.__DUOPULSE_APP__ = true;")
+    } else {
+        builder
+    };
     // Маркер инкогнито (карточка duopulse-096) — ПЕРВЫМ инициализационным
     // скриптом: контент-скрипты ниже читают его при старте (passwords-fill
     // этапа 2 duopulse-108 гасит сохранение/автозаполнение по нему).

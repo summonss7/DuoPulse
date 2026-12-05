@@ -30,6 +30,15 @@ pub const STARTMENU_SUBDIR: &str = "DuoPulse Apps";
 #[cfg(test)]
 const MAX_PATHBUF: usize = 260;
 
+/// AUMID установленного приложения (duopulse-255): DuoPulse.WebApp.<id> —
+/// идентификатор AppUserModelID ярлыка и окна. С ним «Пуск»/таскбар
+/// показывают иконку САЙТА (IconLocation/RelaunchIconResource) и не
+/// группируют все приложения под кнопкой DuoPulse — как у Chrome
+/// (каждое web app — отдельная запись с своей иконкой).
+pub fn app_aumid(id: &str) -> String {
+    format!("DuoPulse.WebApp.{id}")
+}
+
 /// Санитизация имени для имени файла: недопустимые в NTFS/ярлыках символы
 /// (<>:"/\|?* и управляющие) → «_», крайние точки/пробелы срезаем (Windows
 /// их не любит в именах).
@@ -122,6 +131,9 @@ pub fn shortcut_path(dir: &Path, name: &str) -> PathBuf {
 /// Создать/пересоздать ярлык: цель `exe` с аргументами `args`, рабочая
 /// папка — рядом с exe (родные пути приложений), иконка — `icon` (None —
 /// иконка exe). Перезапись существующего .lnk без вопросов (переустановка).
+/// AUMID (duopulse-255): свойство System.AppUserModel.ID на .lnk — «Пуск»
+/// показывает приложение отдельной записью с иконкой сайта, ярлыки разных
+/// приложений не сливаются в один «DuoPulse».
 pub fn create_shortcut(
     lnk_path: &Path,
     exe: &Path,
@@ -129,6 +141,7 @@ pub fn create_shortcut(
     working_dir: &Path,
     icon: Option<&Path>,
     description: &str,
+    aumid: Option<&str>,
 ) -> Result<(), String> {
     unsafe {
         let _com = ComGuard::new();
@@ -152,6 +165,9 @@ pub fn create_shortcut(
         let desc_w = windows::core::HSTRING::from(description);
         link.SetDescription(PCWSTR(desc_w.as_ptr()))
             .map_err(|e| format!("SetDescription: {e}"))?;
+        if let Some(aumid) = aumid {
+            set_shortcut_aumid(&link, aumid)?;
+        }
         let persist: windows::Win32::System::Com::IPersistFile = link
             .cast()
             .map_err(|e| format!("IPersistFile: {e}"))?;
@@ -161,6 +177,99 @@ pub fn create_shortcut(
             .map_err(|e| format!("сохранение {}: {e}", lnk_path.display()))?;
         Ok(())
     }
+}
+
+/// PROPERTYKEY по каноническому имени («System.AppUserModel.ID» и пр.) —
+/// констант PKEY_* в bindings windows-0.62 нет, резолв propsys надёжен
+/// (Win7+). Общий хелпер ярлыка и окна приложения (duopulse-255).
+pub(crate) unsafe fn property_key(
+    name: &str,
+) -> Result<windows::Win32::Foundation::PROPERTYKEY, String> {
+    use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
+    let mut wide: Vec<u16> = name.encode_utf16().collect();
+    wide.push(0);
+    let mut key = windows::Win32::Foundation::PROPERTYKEY::default();
+    PSGetPropertyKeyFromName(windows::core::PCWSTR(wide.as_ptr()), &mut key)
+        .map_err(|e| format!("ключ {name}: {e}"))?;
+    Ok(key)
+}
+
+/// VT_LPWSTR PROPVARIANT со строкой в CoTaskMem-памяти (Drop — PropVariantClear
+/// — освободит сам; указывать на свой буфер нельзя). Общий хелпер ярлыка и
+/// окна приложения (duopulse-255).
+pub(crate) unsafe fn lpwstr_propvariant(
+    text: &str,
+) -> Result<windows::Win32::System::Com::StructuredStorage::PROPVARIANT, String> {
+    use windows::Win32::System::Com::CoTaskMemAlloc;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    let mem = CoTaskMemAlloc(bytes);
+    if mem.is_null() {
+        return Err("CoTaskMemAlloc вернул NULL".into());
+    }
+    std::ptr::copy_nonoverlapping(wide.as_ptr(), mem as *mut u16, wide.len());
+    let mut prop: windows::Win32::System::Com::StructuredStorage::PROPVARIANT =
+        std::mem::zeroed();
+    // PROPVARIANT_0 — union (Anonymous: ManuallyDrop<PROPVARIANT_0_0>):
+    // авто-DerefMut через union-поле компилятор не применяет — выходим из
+    // union явным deref; дальше это обычная структура: vt — прямая запись,
+    // pwszVal — запись в поле union-ветки VT_LPWSTR (PWSTR, не ManuallyDrop)
+    let inner = &mut *prop.Anonymous.Anonymous;
+    inner.vt = windows::Win32::System::Variant::VT_LPWSTR;
+    inner.Anonymous.pwszVal = windows::core::PWSTR(mem as *mut u16);
+    Ok(prop)
+}
+
+/// System.AppUserModel.ID на объекте ярлыка (до IPersistFile::Save —
+/// свойство сохраняется вместе с .lnk). IPropertyStore берётся с того же
+/// IShellLinkW (shell property store), значение — VT_LPWSTR PROPVARIANT:
+/// строка лежит в CoTaskMem-памяти, Drop (PropVariantClear) освободит её
+/// сам — указывать PROPVARIANT на свой буфер нельзя.
+unsafe fn set_shortcut_aumid(link: &IShellLinkW, aumid: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    let store: IPropertyStore = link
+        .cast()
+        .map_err(|e| format!("IPropertyStore ярлыка: {e}"))?;
+    let prop = lpwstr_propvariant(aumid)?;
+    let key = property_key("System.AppUserModel.ID")?;
+    store
+        .SetValue(&key, &prop)
+        .map_err(|e| format!("System.AppUserModel.ID: {e}"))?;
+    let _ = store.Commit();
+    Ok(())
+}
+
+/// Прочитать AUMID ярлыка (тесты/диагностика): None — свойство не задано.
+#[cfg(test)]
+unsafe fn read_shortcut_aumid(lnk_path: &Path) -> Result<Option<String>, String> {
+    use windows::Win32::System::Com::IPersistFile;
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    let _com = ComGuard::new();
+    let link: IShellLinkW =
+        CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("IShellLinkW: {e}"))?;
+    let persist: IPersistFile = link.cast().map_err(|e| format!("IPersistFile: {e}"))?;
+    let lnk_w: windows::core::HSTRING = lnk_path.as_os_str().into();
+    persist
+        .Load(PCWSTR(lnk_w.as_ptr()), windows::Win32::System::Com::STGM(0))
+        .map_err(|e| format!("чтение {}: {e}", lnk_path.display()))?;
+    let store: IPropertyStore = link
+        .cast()
+        .map_err(|e| format!("IPropertyStore ярлыка: {e}"))?;
+    let key = property_key("System.AppUserModel.ID")?;
+    let Ok(value) = store.GetValue(&key) else {
+        return Ok(None);
+    };
+    if value.Anonymous.Anonymous.vt != VT_LPWSTR {
+        return Ok(None);
+    }
+    let ptr = value.Anonymous.Anonymous.Anonymous.pwszVal; // union-ветка VT_LPWSTR
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(ptr.to_string().map_err(|e| format!("AUMID: {e}"))?))
 }
 
 /// Прочитать ярлык (тесты и диагностика): цель, аргументы, иконка
@@ -209,13 +318,15 @@ fn pcstr_to_string(buf: &[u16]) -> String {
 }
 
 /// Создать ярлыки установки: рабочий стол и/или «Пуск». Отдаёт фактические
-/// пути созданных .lnk (UI-панель покажет, куда встало).
+/// пути созданных .lnk (UI-панель покажет, куда встало). AUMID (duopulse-255)
+/// — на оба корня: записи «Пуска» группируются по приложениям с их иконками.
 pub fn create_install_shortcuts(
     name: &str,
     exe: &Path,
     args: &str,
     icon: Option<&Path>,
     description: &str,
+    aumid: Option<&str>,
     desktop: bool,
     startmenu: bool,
 ) -> Result<Vec<PathBuf>, String> {
@@ -226,12 +337,12 @@ pub fn create_install_shortcuts(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     if desktop {
         let path = shortcut_path(&desktop_dir()?, name);
-        create_shortcut(&path, exe, args, &working_dir, icon, description)?;
+        create_shortcut(&path, exe, args, &working_dir, icon, description, aumid)?;
         created.push(path);
     }
     if startmenu {
         let path = shortcut_path(&startmenu_dir()?, name);
-        create_shortcut(&path, exe, args, &working_dir, icon, description)?;
+        create_shortcut(&path, exe, args, &working_dir, icon, description, aumid)?;
         created.push(path);
     }
     Ok(created)
@@ -324,6 +435,13 @@ mod tests {
     }
 
     #[test]
+    fn app_aumid_is_stable_and_unique_per_id() {
+        assert_eq!(app_aumid("abc123"), "DuoPulse.WebApp.abc123");
+        assert_ne!(app_aumid("abc123"), app_aumid("def456"));
+        assert!(app_aumid("").starts_with("DuoPulse.WebApp."));
+    }
+
+    #[test]
     fn shortcut_create_read_roundtrip() {
         // без env: явные пути, гонок с параллельными тестами нет
         let sb = temp_dir("roundtrip");
@@ -339,6 +457,7 @@ mod tests {
             &sb,
             Some(&icon),
             "DuoPulse приложение",
+            Some(&app_aumid("0123456789abcdef")),
         )
         .unwrap();
         assert!(lnk.is_file(), "ярлык создан");
@@ -346,20 +465,39 @@ mod tests {
         assert_eq!(target, exe, "цель — exe браузера");
         assert_eq!(args, "--duopulse-app=0123456789abcdef");
         assert_eq!(read_icon.as_deref(), Some(icon.as_path()));
-        // перезапись — переустановка того же приложения
-        create_shortcut(&lnk, &exe, "--duopulse-app=0123456789abcdef", &sb, None, "")
-            .unwrap();
+        // AUMID (duopulse-255): «Пуск» показывает приложение отдельно от exe
+        assert_eq!(
+            unsafe { read_shortcut_aumid(&lnk).unwrap() }.as_deref(),
+            Some("DuoPulse.WebApp.0123456789abcdef"),
+            "System.AppUserModel.ID сохранён в .lnk"
+        );
+        // перезапись — переустановка того же приложения; БЕЗ иконки и БЕЗ
+        // AUMID свойства — старые значения ярлыка снимаются
+        create_shortcut(&lnk, &exe, "--duopulse-app=0123456789abcdef", &sb, None, "", None).unwrap();
         let (_, _, read_icon) = read_shortcut(&lnk).unwrap();
         assert_eq!(read_icon, None, "переустановка без иконки сняла IconLocation");
+        assert_eq!(
+            unsafe { read_shortcut_aumid(&lnk).unwrap() },
+            None,
+            "переустановка без AUMID сняла свойство"
+        );
     }
 
     #[test]
     fn install_shortcuts_both_roots_and_remove() {
         let sb = sandbox("both-roots");
         let exe = sb.desktop.join("duopulse.exe");
-        let created =
-            create_install_shortcuts("Сайт/пример", &exe, "--duopulse-app=aa", None, "d", true, true)
-                .unwrap();
+        let created = create_install_shortcuts(
+            "Сайт/пример",
+            &exe,
+            "--duopulse-app=aa",
+            None,
+            "d",
+            Some(&app_aumid("aa")),
+            true,
+            true,
+        )
+        .unwrap();
         assert_eq!(created.len(), 2);
         assert!(created[0].is_file(), "рабочий стол: {created:?}");
         // «Пуск» — подпапка DuoPulse Apps
@@ -369,7 +507,7 @@ mod tests {
         );
         assert!(created[1].is_file());
         // только рабочий стол
-        let created = create_install_shortcuts("Только стол", &exe, "--duopulse-app=bb", None, "", true, false)
+        let created = create_install_shortcuts("Только стол", &exe, "--duopulse-app=bb", None, "", None, true, false)
             .unwrap();
         assert_eq!(created.len(), 1);
         assert!(created[0].starts_with(&sb.desktop));

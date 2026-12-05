@@ -18,8 +18,9 @@
 // блокировщик 403 на BLOCK_TEST_PATH (паттерн 190); свой origin _blank —
 // навигация в app-окне; чужой origin _blank — вкладка в main; закрытие
 // app-окна не гасит браузер; повторное «Открыть» и закрытие main не гасит
-// app-окно; main закрыт — чужой origin _blank деградирует навигацией в
-// app-окне; последнее окно — выход; cold-старт: только app-окно (нет UI-цели,
+// app-окно; main закрыт — чужой origin _blank поднимает браузер ЗАНОВО
+// вкладкой (duopulse-255, семантика Chrome; app-окно не уезжает); последнее
+// окно — выход; cold-старт: только app-окно (нет UI-цели,
 // нет окна main, заголовок страницы, контент); несуществующий id — деграда
 // (main поднят, app-окна нет, процесс жив); удаление сносит .lnk.
 //
@@ -31,6 +32,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
@@ -142,10 +144,46 @@ const findTarget = async (port, predicate, ms = 60000) =>
 // /app — устанавливаемая: манифест + иконка; /app2 — свой origin для _blank;
 // /other — ЧУЖОЙ origin: сервер тот же, но localhost ≠ 127.0.0.1 (origin —
 // схема+хост+порт), как кросс-доменный сайт.
-const PNG_ICON = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
+// PNG-иконка 192×192 RGBA — программно (crc32+IHDR+IDAT+IEND, паттерн
+// webapps-install-smoke 250; БЕЗ внешних файлов): duopulse-255 пересобирает
+// её в многослойный ICO (BMP 16–48 + PNG 64–192) — 1×1 фикстура давала
+// контейнер с одной записью 1px
+const PNG_ICON = (() => {
+  const table = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const SIZE = 192;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(SIZE, 0);
+  ihdr.writeUInt32BE(SIZE, 4);
+  ihdr[8] = 8; ihdr[9] = 6; // 8 бит, RGBA
+  const scanline = Buffer.alloc(1 + SIZE * 4);
+  for (let x = 0; x < SIZE; x++) {
+    const o = 1 + x * 4;
+    scanline[o] = 0x0a; scanline[o + 1] = 0x8f; scanline[o + 2] = 0x3c; scanline[o + 3] = 0xff;
+  }
+  const idat = zlib.deflateSync(Buffer.concat(Array.from({ length: SIZE }, () => scanline)));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0)),
+  ]);
+})();
 const page = (title, marker, extraHead = "") =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>${extraHead}</head>` +
   `<body><h1>${title}</h1><script>window.DP249 = ${JSON.stringify(marker)};</script></body></html>`;
@@ -467,6 +505,76 @@ try {
     );
     check("блокировщик жив в app-окне (BLOCK_TEST_PATH → 403)", blockStatus === 403, String(blockStatus));
 
+    // --- фазы duopulse-255: иконка сайта, AUMID-ярлык, меню приложения -------
+    // 8a. .lnk несёт иконку САЙТА (IconLocation = профиль/webapps/<id>.ico),
+    // не иконку exe — жалоба «иконка у всех как у дуо пульса»
+    const lnkIcon = (
+      await capture("powershell", [
+        "-NoProfile",
+        "-Command",
+        `$s=(New-Object -ComObject WScript.Shell).CreateShortcut('${lnkDesktop.replace(/'/g, "''")}'); $s.IconLocation`,
+      ])
+    ).trim();
+    const icoPath = path.join(tmp, "DuoPulse", "profile", "webapps", `${APP_ID}.ico`);
+    const iconIsSite = lnkIcon.toLowerCase().includes(`${APP_ID.toLowerCase()}.ico`) && lnkIcon.toLowerCase().includes("webapps");
+    check(
+      "ярлык с иконкой сайта (IconLocation → профиль/webapps/<id>.ico)",
+      iconIsSite && fs.existsSync(icoPath),
+      `icon=${lnkIcon}`,
+    );
+    // 8b. контейнер .ico многослойный (BMP 16–48 + PNG ≥64, рецепт Chrome):
+    // мелкие виды «Пуска»/таскбара на одиночном PNG-in-ICO рендерятся плохо
+    const icoLayers = (() => {
+      try {
+        const b = fs.readFileSync(icoPath);
+        if (b.length < 6 || b[2] !== 1) return [];
+        const n = b.readUInt16LE(4);
+        return Array.from({ length: n }, (_, i) => {
+          const dim = b[6 + i * 16];
+          return dim === 0 ? 256 : dim;
+        });
+      } catch {
+        return [];
+      }
+    })();
+    check(
+      "иконка многослойная (BMP-мелкие + PNG-крупные слои)",
+      // исходник 192px: сетка Chrome без апскейла (icons.rs PNG_SIZES
+      // 64/96/128/256) — крупнейший слой 128; BMP-мелкие 16–48 обязательны
+      icoLayers.includes(16) && icoLayers.includes(48) && icoLayers.includes(128) && icoLayers.length >= 7,
+      `layers=${JSON.stringify(icoLayers)}`,
+    );
+    // 8c. кнопка «⋮» меню приложения в app-окне (маркер __DUOPULSE_APP__ —
+    // init-скрипт окна приложения; в обычных вкладках кнопки нет)
+    const menuBtn = await appWs.evalIn(`document.querySelector('.dp-appmenu-btn') ? 1 : 0`);
+    const tabBtn = await tabWs.evalIn(`document.querySelector('.dp-appmenu-btn') ? 1 : 0`);
+    check(
+      "кнопка «⋮» меню приложения — только в app-окне",
+      menuBtn === 1 && tabBtn === 0,
+      `app=${menuBtn} tab=${tabBtn}`,
+    );
+    // 8d. Ctrl+= масштабирует app-окно по сетке меню (100 → 110%): WebView2
+    // SetZoomFactor меняет devicePixelRatio — видно из страницы; зум пишется
+    // по id (webapps/windows.json) — переживёт закрытие окна
+    const dprBefore = await appWs.evalIn(`window.devicePixelRatio`);
+    await appWs.evalIn(
+      `window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, cancelable: true })); 1`,
+    );
+    const dprZoomed = await waitFor(
+      () => appWs.evalIn(`Math.abs(window.devicePixelRatio - ${dprBefore} * 1.1) < 0.02 ? window.devicePixelRatio : 0`, false),
+      15000,
+    );
+    check(
+      "Ctrl+= — масштаб app-окна по сетке меню (100 → 110%)",
+      !!dprZoomed && Math.abs(dprZoomed - dprBefore * 1.1) < 0.05,
+      `before=${dprBefore} after=${dprZoomed}`,
+    );
+    // 8e. зум и геометрия пишутся по id (webapps/windows.json): фазы 11–12
+    // ниже сами закрывают и переоткрывают app-окно — сохранение зума
+    // проверяем сразу после переоткрытия (фаза 13)
+
+    // дальше фазы 9+ работают с тем же окном — коннект appWs не менялся
+
     // 9. свой origin target=_blank → навигация в app-окне
     await appWs.evalIn(`window.open('http://127.0.0.1:${HTTP_PORT}/app2'); 1`);
     const selfNav = await waitFor(() => appWs.evalIn(`window.DP249`, false), 20000);
@@ -557,30 +665,57 @@ try {
       `reopen=${!!appTarget2} closeMain=${closeMain} appAlive=${!!app2Alive}`,
     );
 
-    // 14. main закрыт (фаза 13) — чужой origin _blank деградирует навигацией
-    // в самом app-окне: новое окно без хрома не поднимается, паники нет
     const appWs2 = appTarget2 && connect(appTarget2.webSocketDebuggerUrl);
     if (appWs2) await appWs2.send("Runtime.enable").catch(() => {});
+
+    // 8e. зум пережил закрытие/переоткрытие app-окна (фазы 11–12): окно
+    // поднято заново по строке стора — SetZoomFactor применил сохранённые 110%
+    const dprReopened = appWs2
+      ? await waitFor(() => appWs2.evalIn(`window.devicePixelRatio`, false), 20000)
+      : null;
+    check(
+      "зум app-окна пережил закрытие (webapps/windows.json по id)",
+      !!dprReopened && Math.abs(dprReopened - dprBefore * 1.1) < 0.05,
+      `reopenedDpr=${dprReopened} (было ${dprBefore}, зум 110%)`,
+    );
+
+    // 14. main закрыт (фаза 13) — чужой origin _blank поднимает браузер
+    // ЗАНОВО вкладкой /other (duopulse-255, семантика Chrome: прежняя деграда
+    // навигацией в app-окне «уезжала» из приложения; окно main — по требованию);
+    // app-окно остаётся на своей странице
     const degradeNav = appWs2
       ? await appWs2
           .evalIn(`window.open('http://localhost:${HTTP_PORT}/other'); 1`)
           .then(() => waitFor(() => appWs2.evalIn(`window.DP249`, false), 20000))
       : null;
+    const raisedTab = await findTarget(
+      CDP_PORT,
+      (t) => t.url.startsWith(`http://localhost:${HTTP_PORT}/other`),
+      30000,
+    );
     check(
-      "main закрыт: чужой origin _blank — деграда навигацией в app-окне",
-      degradeNav === "other",
-      `marker=${degradeNav}`,
+      "main закрыт: чужой origin _blank — браузер поднят заново вкладкой /other",
+      degradeNav === "app" && !!raisedTab,
+      `appMarker=${degradeNav} raisedTab=${!!raisedTab}`,
     );
 
-    // 15. последнее окно — выход приложения (стандартное поведение Tauri)
+    // 15. последнее окно — выход приложения (стандартное поведение Tauri):
+    // фаза 14 подняла main снова — закрываем ОБА окна, процесс завершается
+    // (инстанс A не должен переживать свои фазы: C/D делят ту же песочницу)
     const titles14 = await winTitles(app.pid);
     const appTitleNow = titles14.find((t) => /^DP249 /.test(t));
+    const mainTitleNow = titles14.find((t) => /^DuoPulse /.test(t));
     if (appTitleNow) await psWin("close", app.pid, appTitleNow);
+    if (mainTitleNow) await psWin("close", app.pid, mainTitleNow);
     const exited = await Promise.race([
       new Promise((r) => app.on("exit", () => r(true))),
       sleep(20000).then(() => false),
     ]);
-    check("последнее окно — выход приложения", !!exited, `title=${appTitleNow}`);
+    check(
+      "последнее окно — выход приложения (закрыты app-окно и поднятый main)",
+      !!exited,
+      `app=${appTitleNow} main=${mainTitleNow}`,
+    );
 
     // --- фаза C: холодный старт по ярлыку ----------------------------------
     const cold = spawn(EXE, [`--duopulse-app=${APP_ID}`], {

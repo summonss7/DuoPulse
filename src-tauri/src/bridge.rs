@@ -3518,6 +3518,14 @@ async fn webapps_install(
         String::new()
     };
     let manifest_json = serde_json::to_string(&meta.manifest).unwrap_or_default();
+    // Переименование (duopulse-255): имя — ключ файла ярлыка; прежнее имя
+    // под другим ярлыком осталось бы сиротой — сносим его перед записью
+    #[cfg(windows)]
+    if let Ok(Some(old)) = store.get(&id) {
+        if old.name != name {
+            crate::webapps::shortcut::remove_install_shortcuts(&old.name);
+        }
+    }
     store.install(&id, &meta.url, &name, &icon_file, &manifest_json, crate::webapps::now_ms())?;
     // ярлыки .lnk: цель — текущий exe с аргументом запуска приложения
     // (этап 2 duopulse-249 поднимет по нему окно без хрома)
@@ -3533,6 +3541,7 @@ async fn webapps_install(
                 &format!("--duopulse-app={id}"),
                 icon_path.as_deref(),
                 &meta.url,
+                Some(&crate::webapps::shortcut::app_aumid(&id)),
                 params.desktop,
                 params.startmenu,
             )?
@@ -3583,21 +3592,17 @@ fn webapps_list(
     Ok(WebappsListResult { apps })
 }
 
-/// webapps.remove: снос приложения — ярлыки (оба корня), иконка, строка БД.
+/// webapps.remove: снос приложения — ярлыки (оба корня), иконка, строка БД,
+/// состояние окна (duopulse-255). Меню app-окна идёт тем же общим путём
+/// (webapps::remove_app_everywhere).
 #[tauri::command]
 fn webapps_remove(
+    app: AppHandle,
     store: tauri::State<std::sync::Arc<crate::webapps::WebAppsStore>>,
     params: WebappsRemoveParams,
 ) -> Result<(), String> {
     let row = store.get(&params.id)?.ok_or("приложение не найдено")?;
-    #[cfg(windows)]
-    crate::webapps::shortcut::remove_install_shortcuts(&row.name);
-    if !row.icon.is_empty() {
-        let _ = std::fs::remove_file(
-            crate::webapps::icons_dir(&crate::proxy::profile_dir()).join(&row.icon),
-        );
-    }
-    store.remove(&params.id)
+    crate::webapps::remove_app_everywhere(&app, &params.id, &row.name, &row.icon)
 }
 
 /// webapps.open (этап 2 duopulse-249): открыть окно приложения по строке

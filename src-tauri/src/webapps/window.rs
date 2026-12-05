@@ -18,10 +18,17 @@
 //!
 //! Заголовок окна: стартовый — имя приложения из стора, дальше — заголовок
 //! документа (TabManager::on_title маршрутизирует и на app-окна). Иконка
-//! окна — WM_SETICON из .ico в профиле (см. load_window_icon). MVP-решения:
-//! история/сессия app-окон не пишутся (TabManager метку не знает), custom
-//! titlebar — не этот этап.
+//! окна — WM_SETICON из .ico в профиле (см. load_window_icon) + свойства
+//! AppUserModel окна (duopulse-255): AUMID + RelaunchIconResource/Command/
+//! DisplayName — таскбар показывает кнопку приложения с иконкой сайта
+//! (кнопка была с иконкой exe — MVP-ограничение этапа 249: Windows
+//! группирует по процессу, WM_SETICON её не переопределяет; окно со своим
+//! AUMID живёт своей группой, как у Chrome). Масштаб и геометрия окна —
+//! webapps/appstate.rs (переживают перезапуск, «⋮»-меню — webapps/menu.rs).
+//! MVP-решения: история/сессия app-окон не пишутся (TabManager метку не
+//! знает), custom titlebar — не этот этап.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
@@ -72,16 +79,20 @@ fn relayout(app: &AppHandle, label: &str) {
     }
 }
 
-/// Открытые окна приложений: (id, label). Регистрируется через app.manage;
-/// запись вычеркивается по WindowEvent::Destroyed (prune подчищает ошибку
-/// прошлого — окно, закрытое мимо события).
+/// Открытые окна приложений: (id, label) + текущий адрес каждого (для
+/// «Скопировать ссылку»/«Открыть в DuoPulse» меню приложения duopulse-255).
+/// Регистрируется через app.manage; запись вычеркивается по
+/// WindowEvent::Destroyed (prune подчищает ошибку прошлого — окно,
+/// закрытое мимо события).
 #[derive(Default)]
 pub struct AppWindows {
     windows: Mutex<Vec<(String, String)>>,
+    urls: Mutex<HashMap<String, String>>,
 }
 
 impl AppWindows {
     /// Открыть окно приложения: существующее — фокус, нового — создание.
+    /// Геометрия/масштаб — из webapps/appstate.rs (пережили прошлый запуск).
     /// Вызывать только вне потока цикла событий (add_child — блокирующий
     /// round-trip, см. tabs::open): async-команды bridge, таска
     /// single-instance, фоновый поток холодного старта.
@@ -100,25 +111,67 @@ impl AppWindows {
             return Ok(());
         }
         self.prune(app);
+        let saved = app.state::<crate::webapps::appstate::AppStateStore>().get(id);
         // Обычные нативные декорации (MVP): свой titlebar — не этот этап.
-        let window = tauri::WindowBuilder::new(app, &label)
+        // Прежние позиция/размер — LogicalPosition/LogicalSize (как у
+        // Chrome: приложение открывается там, где его закрыли).
+        let mut builder = tauri::WindowBuilder::new(app, &label)
             .title(row.name.clone())
-            .inner_size(1280.0, 860.0)
             .min_inner_size(400.0, 300.0)
-            .resizable(true)
+            .resizable(true);
+        if let Some(g) = &saved {
+            if g.width > 0.0 && g.height > 0.0 {
+                builder = builder.position(g.x, g.y).inner_size(g.width, g.height);
+            } else {
+                builder = builder.inner_size(1280.0, 860.0);
+            }
+        } else {
+            builder = builder.inner_size(1280.0, 860.0);
+        }
+        let window = builder
             .build()
             .map_err(|e| format!("создание окна приложения: {e}"))?;
+        // Сохранённая позиция могла остаться за отключённым монитором —
+        // окно, которого не видно ни на одном, возвращаем на основной
+        if window.current_monitor().ok().flatten().is_none() {
+            if let Ok(Some(primary)) = app.primary_monitor() {
+                let pos = primary.position();
+                let size = primary.size().to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
+                let _ = window.set_position(LogicalPosition::new(
+                    pos.x as f64 + (size.width - 1280.0) / 2.0,
+                    pos.y as f64 + (size.height - 860.0) / 2.0,
+                ));
+            }
+        }
         {
             let mut windows = self.windows.lock().expect("webapps: лок не отравлен");
             windows.push((id.to_string(), label.clone()));
         }
+        {
+            let mut urls = self.urls.lock().expect("webapps: лок не отравлен");
+            urls.insert(label.clone(), row.url.clone());
+        }
         // Иконка окна — до подписки на события: Destroyed приберёт HICON'ы.
+        // Title bar/Alt-Tab — WM_SETICON (load_window_icon), кнопка таскбара
+        // — System.AppUserModel.RelaunchIconResource (set_window_app_props):
+        // без AUMID Windows рисует в таскбаре иконку процесса (exe), WM_SETICON
+        // её не переопределяет (находка этапа 249); окно со своим AUMID живёт
+        // своей группой таскбара — как app-окна Chrome.
         let icons = load_window_icon(&window, &row);
-        // Контент на всю площадь; Destroyed вычеркивает запись менеджера.
+        // AUMID + Relaunch-свойства окна (duopulse-255): кнопка таскбара —
+        // иконка сайта, своя группа/превью-запуск (как app-окна Chrome).
+        let _ = set_window_app_props(&window, id, &row);
+        // Контент на всю площадь; Destroyed вычеркивает запись менеджера,
+        // CloseRequested запоминает геометрию закрытия (appstate), Destroyed
+        // прибирает HICON'ы.
         let app_ev = app.clone();
         let label_ev = label.clone();
+        let id_ev = id.to_string();
         window.on_window_event(move |event| match event {
             WindowEvent::Resized(_) => relayout(&app_ev, &label_ev),
+            WindowEvent::CloseRequested { .. } => {
+                save_geometry_on_close(&app_ev, &id_ev, &label_ev);
+            }
             WindowEvent::Destroyed => {
                 app_ev.state::<AppWindows>().unregister(&label_ev);
                 unsafe { destroy_icons(icons) };
@@ -128,17 +181,26 @@ impl AppWindows {
         // Тот же конструктор, что у вкладок: content-бандл (блокировщик,
         // субтитры, переводы, пароли, загрузки), трекинг URL/заголовка
         // (TabManager метку app-<id> не знает — on_title уходит маршрутом
-        // AppWindows), аргументы окружения старта.
+        // AppWindows), аргументы окружения старта. app_mode=true — маркер
+        // __DUOPULSE_APP__ первым скриптом: бандл поднимает кнопку «⋮»
+        // меню приложения и Ctrl-зум (duopulse-255).
         let builder =
-            crate::tabs::build_tab_webview(app, &label, WebviewUrl::External(url), false);
+            crate::tabs::build_tab_webview(app, &label, WebviewUrl::External(url), false, true);
         let webview = window
             .add_child(builder, LogicalPosition::new(0.0, 0.0), logical_size(&window))
             .map_err(|e| format!("создание webview приложения: {e}"))?;
         let app_handlers = app.clone();
         let label_handlers = label.clone();
+        let zoom_pct = app.state::<crate::webapps::appstate::AppStateStore>().zoom_pct(id);
         webview
             .with_webview(move |wv| unsafe {
-                crate::install_content_handlers(wv, &app_handlers, &label_handlers)
+                // Контроллер достаём до передачи wv дальше (install берёт
+                // wv по значению): зум применяем после установки обработчиков
+                let controller = wv.controller();
+                crate::install_content_handlers(wv, &app_handlers, &label_handlers);
+                // Масштаб приложения до загрузки контента (SetZoomFactor —
+                // контроллер WebView2, вся площадь окна)
+                let _ = controller.SetZoomFactor(zoom_pct as f64 / 100.0);
             })
             .map_err(|e| format!("обработчики окна приложения: {e}"))?;
         Ok(())
@@ -148,6 +210,8 @@ impl AppWindows {
     pub fn unregister(&self, label: &str) {
         let mut windows = self.windows.lock().expect("webapps: лок не отравлен");
         windows.retain(|(_, l)| l != label);
+        let mut urls = self.urls.lock().expect("webapps: лок не отравлен");
+        urls.remove(label);
     }
 
     /// id приложения по метке окна/webview, если это открытое app-окно.
@@ -157,6 +221,35 @@ impl AppWindows {
             .iter()
             .find(|(_, l)| l == label)
             .map(|(id, _)| id.clone())
+    }
+
+    /// Текущий адрес окна приложения (маршрут on_page_load/on_spa_url —
+    /// симметрично set_title). true — метка наша, адрес записан.
+    pub fn note_url(&self, label: &str, url: &str) -> bool {
+        if self.id_of(label).is_none() {
+            return false;
+        }
+        self.urls
+            .lock()
+            .expect("webapps: лок не отравлен")
+            .insert(label.to_string(), url.to_string());
+        true
+    }
+
+    /// Последний известный адрес окна приложения (None — не app-окно;
+    /// Some(«») — окно есть, адреса ещё не было).
+    pub fn url_of(&self, label: &str) -> Option<String> {
+        if self.id_of(label).is_none() {
+            return None;
+        }
+        Some(
+            self.urls
+                .lock()
+                .expect("webapps: лок не отравлен")
+                .get(label)
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     /// Заголовок документа app-окна → заголовок окна (маршрут on_title).
@@ -216,6 +309,15 @@ pub fn handle_new_window(app: &AppHandle, tab_id: &str, uri: &str) -> bool {
         // вкладка не открылась (например, менеджер ещё не инициализирован) —
         // деграда тем же путём, что и закрытый main
     }
+    if !same_origin && main.is_none() {
+        // main закрыт — поднимаем браузер заново вкладкой (duopulse-255:
+        // прежде чужой origin навигацией оставался в app-окне — «уезжал»
+        // из приложения; окно main создаётся по требованию)
+        if crate::ensure_main_window(app, Some(uri.to_string())).is_ok() {
+            return true;
+        }
+        // не поднялся — прежняя деграда: навигация в том же app-окне
+    }
     if let Some(webview) = app.get_webview(tab_id) {
         if let Ok(url) = tauri::Url::parse(uri) {
             webview.navigate(url).ok();
@@ -224,13 +326,146 @@ pub fn handle_new_window(app: &AppHandle, tab_id: &str, uri: &str) -> bool {
     true
 }
 
-/// Иконка окна приложения: WM_SETICON из .ico в профиле (title bar + Alt-Tab).
+/// Свойства AppUserModel окна приложения (duopulse-255): ID — своя группа
+/// таскбара (кнопки приложений не сливаются с кнопкой браузера, как у
+/// Chrome), RelaunchCommand/DisplayName/IconResource — закрепление/запуск
+/// из превью таскбара ведёт на это же приложение.
+///
+/// SHGetPropertyStoreForHWND — резолвим РАНТАЙМОМ LoadLibrary+GetProcAddress:
+/// статический импорт (link!) выпустил зависимость от shell32.dll, где этой
+/// точки входа НЕТ (экспорт переезжает между сборками Windows: windows.
+/// storage/shell32) — процесс умирал до main с диалогом entrypoint-not-found
+/// (репро 255: e2e-стенд и любые запуски нового exe падали молча). Функции
+/// нет — деграда: окно живёт без AUMID-свойств, кнопка таскбара с иконкой
+/// exe (ограничение этапа 249), ярлыки/заголовок/Alt-Tab иконку сайта несут
+/// сами (.lnk IconLocation + WM_SETICON).
+#[cfg(windows)]
+fn set_window_app_props(
+    window: &tauri::Window<tauri::Wry>,
+    id: &str,
+    row: &crate::webapps::WebAppRow,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::{HMODULE, HWND};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::core::{Interface, PCWSTR};
+    let hwnd = window
+        .hwnd()
+        .map_err(|e| format!("hwnd окна приложения: {e}"))?;
+    let store: Option<IPropertyStore> = (|| unsafe {
+        type GetStoreFn =
+            unsafe extern "system" fn(HWND, *const windows::core::GUID, *mut *mut core::ffi::c_void) -> windows::core::HRESULT;
+        for dll in ["windows.storage.dll", "shell32.dll"] {
+            let mut wide: Vec<u16> = dll.encode_utf16().collect();
+            wide.push(0);
+            let Ok(lib) = LoadLibraryW(PCWSTR(wide.as_ptr())) else {
+                continue;
+            };
+            let Some(proc) =
+                GetProcAddress(HMODULE(lib.0), windows::core::s!("SHGetPropertyStoreForHWND"))
+            else {
+                continue;
+            };
+            let get_store: GetStoreFn = unsafe { std::mem::transmute(proc) };
+            let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+            let hr = get_store(
+                HWND(hwnd.0 as _),
+                &<IPropertyStore as Interface>::IID,
+                &mut raw,
+            );
+            if hr.is_ok() && !raw.is_null() {
+                return Some(unsafe { Interface::from_raw(raw) });
+            }
+        }
+        None
+    })();
+    let Some(store) = store else {
+        eprintln!(
+            "[webapps] SHGetPropertyStoreForHWND недоступен — окно без \
+             AUMID-свойств (кнопка таскбара с иконкой exe)"
+        );
+        return Ok(());
+    };
+    unsafe {
+        let set = |name: &str, value: &str| {
+            if let (Ok(key), Ok(prop)) = (
+                crate::webapps::shortcut::property_key(name),
+                crate::webapps::shortcut::lpwstr_propvariant(value),
+            ) {
+                if let Err(e) = store.SetValue(&key, &prop) {
+                    eprintln!("[webapps] свойство окна {name}: {e}");
+                }
+            }
+        };
+        set(
+            "System.AppUserModel.ID",
+            &crate::webapps::shortcut::app_aumid(id),
+        );
+        set("System.AppUserModel.RelaunchDisplayName", &row.name);
+        if let Ok(exe) = std::env::current_exe() {
+            set(
+                "System.AppUserModel.RelaunchCommand",
+                &format!("\"{}\" --duopulse-app={id}", exe.display()),
+            );
+        }
+        if !row.icon.is_empty() {
+            let ico = crate::webapps::icons_dir(&crate::proxy::profile_dir()).join(&row.icon);
+            set(
+                "System.AppUserModel.RelaunchIconResource",
+                &format!("\"{}\",0", ico.display()),
+            );
+        }
+        let _ = store.Commit();
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn set_window_app_props(
+    _window: &tauri::Window<tauri::Wry>,
+    _id: &str,
+    _row: &crate::webapps::WebAppRow,
+) -> Result<(), String> {
+    Ok(())
+}
+
+/// Геометрия закрытия окна (CloseRequested — окно ещё живо, Destroyed уже
+/// нет): позиция/размер/разворот в webapps/appstate.rs — следующий запуск
+/// открывает приложение там же (как у Chrome).
+fn save_geometry_on_close(app: &AppHandle, id: &str, label: &str) {
+    let Some(window) = app.get_window(label) else {
+        return;
+    };
+    let (Ok(pos), Ok(size), Ok(maximized)) = (
+        window.inner_position(),
+        window.inner_size(),
+        window.is_maximized(),
+    ) else {
+        return;
+    };
+    if size.width == 0 || size.height == 0 {
+        return; // свёрнутое окно не портит сохранённую геометрию
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical = size.to_logical::<f64>(scale);
+    let pos = pos.to_logical::<f64>(scale);
+    app.state::<crate::webapps::appstate::AppStateStore>().set_geometry(
+        id,
+        pos.x,
+        pos.y,
+        logical.width,
+        logical.height,
+        maximized,
+    );
+}
+
+/// Иконка окна приложения: WM_SETICON из .ico в профиле (title bar +
+/// Alt-Tab; кнопку таскбара рисует RelaunchIconResource из AUMID-свойств
+/// set_window_app_props — Windows без своего AUMID показывает в таскбаре
+/// иконку процесса, WM_SETICON её не переопределяет, находка этапа 249).
 /// Возвращает HICON'ы (big, small) сырыми значениями — destroy_icons по
-/// WindowEvent::Destroyed. Ограничение MVP: кнопка таскбара остаётся с
-/// иконкой exe — Windows группирует кнопки таскбара по процессу и WM_SETICON
-/// её не переопределяет (свой класс окна с иконкой — отдельный exe-трюк,
-/// вне этапа). Размеры — системные метрики 96 DPI (перечитывать на смене
-/// DPI окно не будет; SM_CYICON не нужен — крупную берёт LR_DEFAULTSIZE).
+/// WindowEvent::Destroyed. Размеры — системные метрики 96 DPI (перечитывать на смене DPI окно не
+/// будет; SM_CYICON не нужен — крупную берёт LR_DEFAULTSIZE).
 #[cfg(windows)]
 fn load_window_icon(
     window: &tauri::Window<tauri::Wry>,

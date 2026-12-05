@@ -78,7 +78,7 @@ mod vpn;
 
 use std::sync::OnceLock;
 
-use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Manager};
 
 #[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2Environment};
@@ -142,6 +142,88 @@ pub(crate) fn content_init_script_cosmetic() -> String {
 
 pub(crate) fn startup_proxy_args() -> &'static str {
     STARTUP_PROXY_ARGS.get().map(String::as_str).unwrap_or("")
+}
+
+/// Стартовый URL из argv (файлы ассоциаций PDF/видео — duopulse-119/176):
+/// None — обычный старт «новая вкладка».
+fn start_file_arg() -> Option<tauri::Url> {
+    shell_arg_url(&std::env::args().collect::<Vec<_>>(), "")
+}
+
+/// Поднять окно браузера (duopulse-255): setup — обычный старт, а меню
+/// app-окна («Открыть в DuoPulse»/«Сохранённые пароли…»), single-instance
+/// без main и деграда handle_new_window при закрытом main — создают его
+/// по требованию: раньше путь вёл в никуда (окна «main» просто нет).
+/// first_url — стартовая вкладка вместо новой (инициализация TabManager
+/// ещё не прошла); при живом main вкладку открывает вызывающий.
+pub(crate) fn ensure_main_window(
+    app: &tauri::AppHandle,
+    first_url: Option<String>,
+) -> Result<tauri::WebviewWindow<tauri::Wry>, String> {
+    if let Some(window) = app.get_webview_window("main") {
+        return Ok(window);
+    }
+    // Тот же конструктор, что у setup (заголовок с версией/датой сборки,
+    // дроп-файлы вкладкой, язык UI до скриптов, аргументы окружения).
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title(window_title(
+        &app.package_info().version.to_string(),
+        build_unix_stamp(),
+    ))
+    .inner_size(1360.0, 860.0)
+    .min_inner_size(800.0, 600.0)
+    .resizable(true)
+    .disable_drag_drop_handler()
+    .on_navigation({
+        let ui_app = app.clone();
+        move |url| {
+            if url.scheme() != "file" {
+                return true;
+            }
+            let url = url.to_string();
+            let app = ui_app.clone();
+            tauri::async_runtime::spawn(async move {
+                let manager = app.state::<tabs::TabManager>();
+                if let Err(e) = manager.open(&app, Some(url), None, false) {
+                    eprintln!("[shell-open] дроп на хром: открыть вкладкой: {e}");
+                }
+            });
+            false
+        }
+    })
+    .initialization_script(crate::settings::ui_lang_script(
+        &crate::proxy::profile_dir(),
+    ))
+    .additional_browser_args(startup_proxy_args())
+    .build()
+    .map_err(|e| format!("создание окна main: {e}"))?;
+    // Дочерние webview вкладок делят окружение — живая сессия восстано-
+    // вливается как при старте; first_url подменяет первую вкладку (как PDF
+    // из argv: init сам поднимает активной при живой сессии). Мёртвые записи
+    // вкладок закрытого main чистим — restore поверх живого списка писал
+    // бы дубли (записи закрытия окна не вычеркиваются — persist_session на
+    // ExitRequested их ещё читает).
+    let manager = app.state::<tabs::TabManager>();
+    manager.reset_closed();
+    manager.init(app, first_url.map(|u| u.to_string()))?;
+    manager.spawn_restore_materialize(app);
+    // Геометрия вкладок реагирует на ресайз (как в setup)
+    let app_ev = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Resized(_) = event {
+            chrome_panel::close_on_main_geometry_change(&app_ev);
+            app_ev.state::<tabs::TabManager>().relayout(&app_ev);
+        }
+        if let tauri::WindowEvent::Moved(_) = event {
+            chrome_panel::close_on_main_geometry_change(&app_ev);
+        }
+    });
+    let _ = window.show();
+    Ok(window)
 }
 
 /// Критерий M0: сетевой перехват через WebView2 WebResourceRequested.
@@ -794,6 +876,40 @@ unsafe fn install_content_messaging(core: &ICoreWebView2, app: &AppHandle, tab_i
                 // здесь (omnibox, история, сессия).
                 if let Some(url) = parsed["url"].as_str() {
                     app.state::<tabs::TabManager>().on_spa_url(&app, &tab_id, url);
+                }
+            } else if parsed["duopulse"] == "app-menu" {
+                // Кнопка «⋮» оверлея app-окна (duopulse-255): нативное меню
+                // управления приложением у точки клика (модально — таска).
+                if let (Some(x), Some(y)) = (parsed["x"].as_f64(), parsed["y"].as_f64()) {
+                    if let Some(id) = app.state::<webapps::window::AppWindows>().id_of(&tab_id) {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = webapps::menu::show_app_menu(&app, &id, x, y).await {
+                                eprintln!("[webapps] меню приложения: {e}");
+                            }
+                        });
+                    }
+                }
+            } else if parsed["duopulse"] == "app-zoom" {
+                // Ctrl+= / Ctrl+- / Ctrl+0 в app-окне (duopulse-255):
+                // WebView2 не даёт аксселераторов сам — клавиши ловит
+                // оверлей content/appmenu.ts, Core двигает масштаб по сетке
+                // меню к ближайшему шагу (как у Chrome).
+                if let Some(id) = app.state::<webapps::window::AppWindows>().id_of(&tab_id) {
+                    let act = parsed["act"].as_str().unwrap_or("");
+                    let cur = app.state::<webapps::appstate::AppStateStore>().zoom_pct(&id);
+                    match act {
+                        "in" => {
+                            let pct = webapps::menu::nearest_step(cur, true);
+                            webapps::menu::apply_zoom(&app, &id, pct);
+                        }
+                        "out" => {
+                            let pct = webapps::menu::nearest_step(cur, false);
+                            webapps::menu::apply_zoom(&app, &id, pct);
+                        }
+                        "reset" => webapps::menu::apply_zoom(&app, &id, 100),
+                        _ => {}
+                    }
                 }
             } else if parsed["duopulse"] == "media" {
                 if let Some(playing) = parsed["playing"].as_bool() {
@@ -1780,7 +1896,12 @@ fn main() {
     let adblock_for_setup = std::sync::Arc::clone(&adblock_service);
     let builder = bridge::register(tauri::Builder::default())
         .on_menu_event(|app, event| {
-            chrome_menu::emit_action(app, &event.id.0);
+            // Меню app-окна (duopulse-255): «app:<id>:<act>» обрабатывается
+            // в Core напрямую (зум/ссылка/пароли/удаление), остальное —
+            // маршруты хрома в UI-webview
+            if !webapps::menu::handle_app_action(app, &event.id.0) {
+                chrome_menu::emit_action(app, &event.id.0);
+            }
         });
     // Одиночный экземпляр (карточка duopulse-119): файл (PDF, с duopulse-176 —
     // видео), открытый из проводника при живом DuoPulse, не должен поднимать
@@ -1816,6 +1937,10 @@ fn main() {
                             if let Some(w) = app.get_window("main") {
                                 let _ = w.show();
                                 let _ = w.set_focus();
+                            } else {
+                                // браузера в этом экземпляре нет (сессия
+                                // только app-окон) — поднимаем (duopulse-255)
+                                let _ = ensure_main_window(&app, None);
                             }
                         }
                     });
@@ -1830,10 +1955,15 @@ fn main() {
                         }
                     });
                 }
-                // Без PDF в argv — просто поднять окно живого экземпляра
+                // Без PDF в argv — просто поднять окно живого экземпляра;
+                // сессия только app-окон (main закрыт) — поднимаем браузер
+                // (duopulse-255: раньше окно «main» просто не находилось
+                // и второй запуск молча ничего не делал)
                 if let Some(w) = app.get_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
+                } else {
+                    let _ = ensure_main_window(&app, None);
                 }
             }))
         };
@@ -1865,6 +1995,9 @@ fn main() {
                 .expect("открыть/создать таблицу web_apps в duopulse.db"),
         ))
         .manage(webapps::MetaCache::default())
+        // Состояние приложений по id (duopulse-255): зум/геометрия окон —
+        // профиль/webapps/windows.json, переживают перезапуск.
+        .manage(webapps::appstate::AppStateStore::open(&profile_dir))
         // Открытые окна приложений (этап 2 duopulse-249): (id, label) — фокус
         // повторного ярлыка, маршрут on_title, вычеркивание по Destroyed.
         .manage(webapps::window::AppWindows::default())
@@ -1980,89 +2113,11 @@ fn main() {
                 }
             }
 
-            // Окно создаётся кодом (не из tauri.conf.json), чтобы подставить
-            // аргументы: UI-webview и дочерние webview вкладок делят одно
-            // окружение WebView2 — прокси действует на все (localhost обходит).
-            // Заголовок с версией и датой/временем сборки (карточки
-            // duopulse-062, duopulse-078): версия — из tauri.conf.json
-            // (package_info), единственный источник для release.mjs и фидов
-            // обновлений; момент сборки — build.rs (DUOPULSE_BUILD_UNIX).
-            tauri::WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title(window_title(
-                &app.package_info().version.to_string(),
-                build_unix_stamp(),
-            ))
-            .inner_size(1360.0, 860.0)
-            .min_inner_size(800.0, 600.0)
-            .resizable(true)
-            // HTML5 drag&drop в UI (duopulse-155): перехватчик drop-событий
-            // Tauri по умолчанию регистрирует свой OLE IDropTarget поверх
-            // WebView2 — реальный drag мышью в UI-webview (строка закладок,
-            // duopulse-147/151) умирал курсором «нельзя», синтетические
-            // DragEvent в e2e этого не видели. Выключаем перехватчик: событие
-            // окна onDragDrop не используется (файлы ловит контент HTML5-дропом).
-            .disable_drag_drop_handler()
-            // Дроп файла на хром (duopulse-176): WebView2 «открывает»
-            // сброшенный файл навигацией webview — дроп .mkv на строку
-            // вкладок уводил бы UI-webview с index.html на file:// и сносил
-            // весь хром. Единственная file://-навигация UI-webview — такой
-            // дроп: отменяем её и открываем файл вкладкой (дроп на страницу
-            // сайта идёт навигацией самой вкладки — её не трогаем).
-            .on_navigation({
-                let ui_app = app.handle().clone();
-                move |url| {
-                    if url.scheme() != "file" {
-                        return true;
-                    }
-                    let url = url.to_string();
-                    // создание webview — блокирующий round-trip, нельзя на
-                    // потоке цикла событий: уводим в таску (как single-instance)
-                    let app = ui_app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let manager = app.state::<tabs::TabManager>();
-                        if let Err(e) = manager.open(&app, Some(url), None, false) {
-                            eprintln!("[shell-open] дроп на хром: открыть вкладкой: {e}");
-                        }
-                    });
-                    false
-                }
-            })
-            // Язык интерфейса (duopulse-136): до скриптов UI — src/i18n читает
-            // window.__DUOPULSE_UI_LANG__ при загрузке модуля.
-            .initialization_script(crate::settings::ui_lang_script(
-                &crate::proxy::profile_dir(),
-            ))
-            .additional_browser_args(&proxy_args)
-            .build()?;
+            ensure_main_window(&app.handle(), start_file_arg().map(|u| u.to_string()))?;
             startup_mark("window-built");
-            let app = app.handle().clone();
-            let window: Window<tauri::Wry> =
-                app.get_window("main").expect("окно main создано выше");
-            // Первая вкладка (стартовый URL / DUOPULSE_START_URL) — задача 1.2;
-            // ленивая постановка + материализация по Ready — задача 2.4. Старт
-            // с файлом из argv (PDF — duopulse-119, видео — duopulse-176)
-            // подменяет новый таб файлом (при живой сессии — доп. вкладкой).
-            let start_file = shell_arg_url(&std::env::args().collect::<Vec<_>>(), "");
-            app.state::<tabs::TabManager>().init(&app, start_file.map(|u| u.to_string()))?;
+            // Первая вкладка и события ресайза main — в ensure_main_window
+            // (общий конструктор со вторым поднятием окна, duopulse-255).
             startup_mark("tab-init");
-
-            // Все вкладки растягиваются при изменении размера окна (в т.ч.
-            // скрытые — чтобы активация не показала старую геометрию).
-            // Сдвиг/ресайз main закрывает панель-окно хрома (duopulse-090):
-            // якорь панели у кнопки устаревает.
-            window.on_window_event(move |event| {
-                if let WindowEvent::Resized(_) = event {
-                    chrome_panel::close_on_main_geometry_change(&app);
-                    app.state::<tabs::TabManager>().relayout(&app);
-                }
-                if let WindowEvent::Moved(_) = event {
-                    chrome_panel::close_on_main_geometry_change(&app);
-                }
-            });
 
             Ok(())
         })
