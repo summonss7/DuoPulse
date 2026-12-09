@@ -58,7 +58,9 @@ export function initAppsPage(): void {
   title.textContent = t("Приложения");
   const hint = document.createElement("div");
   hint.className = "apps-hint";
-  hint.textContent = t("Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на любой странице");
+  hint.textContent = t(
+    "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на странице сайта",
+  );
   head.append(logo, title, hint);
 
   const listEl = document.createElement("main");

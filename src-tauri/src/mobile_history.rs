@@ -267,7 +267,15 @@ pub async fn history_favicon(
     let host = url::Url::parse(&params.url)
         .ok()
         .filter(|u| u.scheme() == "https" || u.scheme() == "http")
-        .and_then(|u| u.host_str().map(str::to_string));
+        // ключ с портом — паритет десктопного bridge.rs (duopulse-257:
+        // localhost:8080 и localhost:8081 — разные сайты)
+        .and_then(|u| {
+            let host = u.host_str()?.to_string();
+            match u.port() {
+                Some(p) => Some(format!("{host}:{p}")),
+                None => Some(host),
+            }
+        });
     let Some(host) = host else {
         return Ok(HistoryFaviconResult { icon: None });
     };

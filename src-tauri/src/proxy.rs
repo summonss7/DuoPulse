@@ -172,6 +172,37 @@ pub fn bypass_list() -> String {
     list
 }
 
+/// Локальный ли хост (имя без порта): loopback, частные диапазоны IPv4 и
+/// имена без точки (`<local>` из bypass-листа WebView2). Десктопные фетчеры
+/// Core (фавиконы, иконки «сайт как приложение») ходят через SOCKS5-роутер,
+/// когда тот поднят, а роутер в туннельных режимах теряет локальные адреса
+/// разработчика (localhost:8080/8081 — жалоба duopulse-257: иконка сайта
+/// не подтягивалась). Локальные хосты фетчим мимо роутера — как их
+/// обходит сам WebView2 (bypass-лист выше).
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    if !h.contains('.') {
+        return true; // `<local>`: имена без точки не резолвятся наружу
+    }
+    // хост с портом: «localhost:8080» → имя до двоеточия (порт — не
+    // часть имени; IPv6 с портом приходит в скобках, голый — без порта)
+    let name = match h.rsplit_once(':') {
+        Some((name, port)) if !name.contains(']') && port.chars().all(|c| c.is_ascii_digit()) => name,
+        _ => &h,
+    };
+    if name == "localhost" {
+        return true;
+    }
+    match name.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 /// Дефолтные флаги wry, которые замещаются явными additional_browser_args
 /// (wry-0.57: отключение msWebOOUI/msPdfOOUI/msSmartScreenProtection).
 const WRY_DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
@@ -387,6 +418,30 @@ mod tests {
             );
         }
         assert!(!b.contains("<-loopback>"), "реверс-обход loopback запрещён");
+    }
+
+    /// duopulse-257: локальные хосты распознаются для обхода SOCKS-роутера
+    /// фетчерами Core (фавиконы localhost:8080 разработки). Зеркало
+    /// bypass-листа: loopback, приватные IPv4, имена без точки.
+    #[test]
+    fn local_hosts_recognized_for_fetch_bypass() {
+        for host in [
+            "localhost",
+            "LOCALHOST.",
+            "localhost:8080",
+            "127.0.0.1",
+            "127.0.0.1:8081",
+            "::1",
+            "10.0.2.2",
+            "192.168.1.5",
+            "172.17.0.1",
+            "myhost",
+        ] {
+            assert!(is_local_host(host), "{host} — локальный");
+        }
+        for host in ["example.com", "aila.example.com", "8.8.8.8", "100.64.1.2", ""] {
+            assert!(!is_local_host(host), "{host} — внешний");
+        }
     }
 
     // --- конфиг: settings.json без пароля -----------------------------------

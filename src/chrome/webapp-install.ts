@@ -10,7 +10,7 @@
 // этап 2, карточка 249).
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
-import type { WebAppMetaSnapshot, WebappsMeta } from "../bridge/gen/types";
+import type { TabInfo, WebAppMetaSnapshot, WebappsMeta } from "../bridge/gen/types";
 import { t } from "../i18n";
 import { closePanel } from "./panel-window";
 
@@ -33,6 +33,15 @@ let unlisten: UnlistenFn | null = null;
 /** Отключение кнопки на время установки (двойной клик — двойной install). */
 let installing = false;
 
+/** Внутренняя страница (duopulse://) или сайт-вкладка: до probe панель не
+ *  знает, куда смотрит, — читаем состав вкладок сами (жалоба duopulse-257:
+ *  вкладка duopulse://apps терпеливо ждала таймаут, вместо подсказки).
+ *  Адрес тянем из Core: доверять location панели нельзя — это отдельный
+ *  webview с собственным duopulse://-адресом. */
+function activeTabIsInternal(url: string): boolean {
+  return !/^https?:\/\//i.test(url.trim());
+}
+
 /** Предложенное имя из меты: манифест (name → short_name) → <title> → хост. */
 function suggestedName(meta: WebAppMetaSnapshot): string {
   const fromManifest =
@@ -50,16 +59,22 @@ function setStatus(text: string, state: "info" | "ok" | "error"): void {
   statusEl.textContent = text;
   statusEl.dataset.state = state;
   statusEl.hidden = false;
+  // Ошибка сворачивает панель до двух строк (жалоба duopulse-257: длинные
+  // тексты не влезали в окно, обрезались молча); «Готово»/«Устанавливаю…»
+  // лишь подсвечивают строку — панель не прыгает.
+  siteEl.hidden = state === "error";
 }
 
 function clearStatus(): void {
   statusEl.hidden = true;
   statusEl.textContent = "";
   delete statusEl.dataset.state;
+  siteEl.hidden = false;
 }
 
 /** Открытие панельного режима (panel-boot): мета ещё не известна — шлём
- *  probe и ждём webapps:meta. */
+ *  probe и ждём webapps:meta. Внутренние страницы Core ловим сами (см.
+ *  activeTabIsInternal) — подсказка без четырёхсекундного ожидания. */
 export function openWebappInstallPanel(): void {
   form.addEventListener("submit", (e) => e.preventDefault());
   clearStatus();
@@ -68,7 +83,18 @@ export function openWebappInstallPanel(): void {
   siteEl.textContent = t("Опрашиваю страницу…");
   desktopEl.checked = true;
   startEl.checked = true;
-  void probeMeta();
+  void (async () => {
+    const tabs = await bridge.tabs.list().then((r) => r.tabs).catch(() => [] as TabInfo[]);
+    const active = tabs.find((tab) => tab.active);
+    if (!active || activeTabIsInternal(active.url)) {
+      // внутренняя страница (duopulse://…) — probe молчит всегда; показываем
+      // подсказку сразу, кнопка остаётся выключенной
+      siteEl.textContent = "";
+      setStatus(t("Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»"), "error");
+      return;
+    }
+    if (!unlisten) void probeMeta();
+  })();
 }
 
 /** Probe: webapps.meta → reqId → событие webapps:meta (или таймаут). */
@@ -83,11 +109,10 @@ async function probeMeta(): Promise<void> {
   }
   const timer = setTimeout(() => {
     if (okBtn.disabled) {
+      // короткий текст: адрес страницы невалиден (probe и так не ответил),
+      // а длинная строка не влезала в окно панели (жалоба duopulse-257)
       siteEl.textContent = "";
-      setStatus(
-        t("Страница не ответила на опрос — установите из неё, а не из внутренней страницы"),
-        "error",
-      );
+      setStatus(t("Страница не ответила — откройте вкладку сайта"), "error");
     }
   }, PROBE_TIMEOUT_MS);
   unlisten?.();

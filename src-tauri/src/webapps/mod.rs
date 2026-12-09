@@ -412,6 +412,12 @@ pub fn remove_app_everywhere(
 /// Причины отказов — в stderr (полевая диагностика «у всех иконка
 /// дуо пульса»).
 pub fn fetch_icon_bytes(icon_url: &str, socks_port: Option<u16>) -> Option<Vec<u8>> {
+    // Локальные хосты — мимо SOCKS5-роутера (тоннель их не доносит,
+    // bypass-лист WebView2 держит прямыми; duopulse-257 — паттерн favicon.rs)
+    let socks_port = match url::Url::parse(icon_url) {
+        Ok(u) if crate::proxy::is_local_host(u.host_str().unwrap_or("")) => None,
+        _ => socks_port,
+    };
     // Одна попытка (без роутера) или две (тоннель → напрямую на отказ)
     let attempts: &[(&str, Option<u16>)] = if socks_port.is_some() {
         &[("тоннель", socks_port), ("напрямую", None)]

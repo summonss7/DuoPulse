@@ -964,13 +964,16 @@ export const dict: Record<string, string> = {
   "Ярлык в меню «Пуск»": "Odkaz v ponuke Štart",
   "Опрашиваю страницу…": "Dopytujem stránku…",
   "Активной вкладки нет": "Žiadna aktívna karta",
-  "Страница не ответила на опрос — установите из неё, а не из внутренней страницы": "Stránka neodpovedala — inštalujte z karty webu, nie z internej stránky",
+  "Страница не ответила — откройте вкладку сайта": "Stránka neodpovedala — otvorte kartu webu",
+  "Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»":
+    "Interná stránka — otvorte web, potom „⋮“ → „Nainštalovať ako aplikáciu…“",
   "Уже установлено — повторная установка обновит ярлыки": "Už nainštalované — preinštalovanie aktualizuje odkazy",
   "Устанавливаю…": "Inštalujem…",
   "Записано без ярлыков (корни не выбраны)": "Uložené bez odkazov (neboli vybrané umiestnenia)",
   "Готово": "Hotovo",
   "Приложения — DuoPulse": "Aplikácie — DuoPulse",
-  "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на любой странице": "Weby nainštalované ako aplikácie: „⋮“ → „Nainštalovať ako aplikáciu…“ na akejkoľvek stránke",
+  "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на странице сайта":
+    "Weby nainštalované ako aplikácie: „⋮“ → „Nainštalovať ako aplikáciu…“ na stránke webu",
   "Пока ничего не установлено": "Zatiaľ nič nainštalované",
   "установлено": "nainštalované",
   "Удаляю…": "Mažem…",

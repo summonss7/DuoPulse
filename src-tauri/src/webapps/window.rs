@@ -366,7 +366,7 @@ fn set_window_app_props(
             else {
                 continue;
             };
-            let get_store: GetStoreFn = unsafe { std::mem::transmute(proc) };
+            let get_store: GetStoreFn = std::mem::transmute(proc);
             let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
             let hr = get_store(
                 HWND(hwnd.0 as _),
@@ -374,7 +374,7 @@ fn set_window_app_props(
                 &mut raw,
             );
             if hr.is_ok() && !raw.is_null() {
-                return Some(unsafe { Interface::from_raw(raw) });
+                return Some(Interface::from_raw(raw));
             }
         }
         None

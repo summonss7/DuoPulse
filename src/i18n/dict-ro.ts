@@ -964,13 +964,16 @@ export const dict: Record<string, string> = {
   "Ярлык в меню «Пуск»": "Comandă rapidă în meniul Start",
   "Опрашиваю страницу…": "Interoghez pagina…",
   "Активной вкладки нет": "Nu există o filă activă",
-  "Страница не ответила на опрос — установите из неё, а не из внутренней страницы": "Pagina nu a răspuns — instalează dintr-o filă de site, nu dintr-una internă",
+  "Страница не ответила — откройте вкладку сайта": "Pagina nu a răspuns — deschide fila site-ului",
+  "Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»":
+    "Pagină internă — deschide site-ul, apoi „⋮” → „Instalează ca aplicație…”",
   "Уже установлено — повторная установка обновит ярлыки": "Deja instalat — o reinstalare actualizează comenzile rapide",
   "Устанавливаю…": "Instalez…",
   "Записано без ярлыков (корни не выбраны)": "Salvat fără comenzi rapide (nicio locație aleasă)",
   "Готово": "Gata",
   "Приложения — DuoPulse": "Aplicații — DuoPulse",
-  "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на любой странице": "Site-uri instalate ca aplicații: „⋮” → „Instalează ca aplicație…” pe orice pagină",
+  "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на странице сайта":
+    "Site-uri instalate ca aplicații: „⋮” → „Instalează ca aplicație…” pe pagina site-ului",
   "Пока ничего не установлено": "Nimic instalat deocamdată",
   "установлено": "instalat",
   "Удаляю…": "Șterg…",

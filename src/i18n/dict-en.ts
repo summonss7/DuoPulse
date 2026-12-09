@@ -978,13 +978,16 @@ export const dict: Record<string, string> = {
   "Ярлык в меню «Пуск»": "Start menu shortcut",
   "Опрашиваю страницу…": "Querying the page…",
   "Активной вкладки нет": "No active tab",
-  "Страница не ответила на опрос — установите из неё, а не из внутренней страницы": "The page did not respond — install from a website tab, not an internal page",
+  "Страница не ответила — откройте вкладку сайта": "The page did not respond — open the site in a tab",
+  "Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»":
+    "This is an internal page — open the site, then “⋮” → “Install as app…”",
   "Уже установлено — повторная установка обновит ярлыки": "Already installed — installing again updates the shortcuts",
   "Устанавливаю…": "Installing…",
   "Записано без ярлыков (корни не выбраны)": "Saved without shortcuts (no locations selected)",
   "Готово": "Done",
   "Приложения — DuoPulse": "Apps — DuoPulse",
-  "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на любой странице": "Sites installed as apps: “⋮” → “Install as app…” on any page",
+  "Сайты, установленные как приложения: «⋮» → «Установить как приложение…» на странице сайта":
+    "Sites installed as apps: “⋮” → “Install as app…” on the site page",
   "Пока ничего не установлено": "Nothing installed yet",
   "установлено": "installed",
   "Удаляю…": "Deleting…",

@@ -61,6 +61,32 @@ describe("duopulse-161: applyFavicon — фавикон через history.favic
     expect(el.textContent).toBe("Y");
   });
 
+  it("duopulse-257: порты дают разные ключи кэша — localhost:8080 и :8081 не склеиваются", async () => {
+    invokeMock.mockImplementation((_cmd: string, args: unknown) => {
+      const url = (args as { params: { url: string } }).params.url;
+      return Promise.resolve({
+        icon: url.includes(":8081") ? "data:image/png;base64,PORT2" : "data:image/png;base64,PORT1",
+      });
+    });
+    const a = ico();
+    const b = ico();
+    applyFavicon(a, "http://localhost:8080/app");
+    applyFavicon(b, "http://localhost:8081/other");
+    await vi.waitFor(() => expect(a.querySelector("img.bm-fav")).not.toBeNull());
+    await vi.waitFor(() => expect(b.querySelector("img.bm-fav")).not.toBeNull());
+    expect((a.querySelector("img.bm-fav") as HTMLImageElement).getAttribute("src")).toBe(
+      "data:image/png;base64,PORT1",
+    );
+    expect((b.querySelector("img.bm-fav") as HTMLImageElement).getAttribute("src")).toBe(
+      "data:image/png;base64,PORT2",
+    );
+    const calls = invokeMock.mock.calls.filter(([cmd]) => cmd === "history_favicon");
+    expect(calls).toHaveLength(2);
+    // ключи кэша Core — хост с портом (favHost), не голый хост
+    expect(calls[0][1]).toEqual({ params: { url: "http://localhost:8080/app" } });
+    expect(calls[1][1]).toEqual({ params: { url: "http://localhost:8081/other" } });
+  });
+
   it("внутренние страницы (duopulse://) — invoke не зовётся", () => {
     const el = ico();
     applyFavicon(el, "duopulse://history");

@@ -279,8 +279,8 @@ export function badgeHue(host: string): number {
 }
 
 /** Хост адреса для бейджа (без www). Не http/https (внутренние страницы
- * duopulse:// и т.п.) или не разобрался — пустая строка: бейдж красится
- * по самому адресу. */
+ *  duopulse:// и т.п.) или не разобрался — пустая строка: бейдж красится
+ *  по самому адресу. */
 export function badgeHost(url: string): string {
   try {
     const u = new URL(url);
@@ -291,6 +291,22 @@ export function badgeHost(url: string): string {
   }
 }
 
+/** Ключ фавикон-кэша: хост С ПОРТОМ (без www) — Core (history.favicon)
+ *  кэширует по тому же ключу (duopulse-257: localhost:8080 и
+ *  localhost:8081 — разные сайты, голый хост склеивал их иконки).
+ *  u.port отдаёт только нестандартный порт, https-сайт без порта
+ *  получает тот же ключ, что и раньше. */
+export function favHost(url: string): string {
+  const base = badgeHost(url);
+  if (!base) return "";
+  try {
+    const port = new URL(url).port;
+    return port ? `${base}:${port}` : base;
+  } catch {
+    return base;
+  }
+}
+
 /** Первая буква названия/хоста для бейджа. */
 export function badgeLetter(title: string, host: string): string {
   const s = (title.trim() || host).replace(/^https?:\/\//, "");
@@ -298,11 +314,11 @@ export function badgeLetter(title: string, host: string): string {
   return ch ? ch.toUpperCase() : "•";
 }
 
-/** Фавиконы этого сеанса (duopulse-161): host (badgeHost — http/https без
- * www; "" — внутренние страницы и мусор, без запроса к Core) → data-URL;
- * позитив кэша Core дублируется в UI — рендеры строки частые, IPC ни к
- * чему. Негатив не запоминаем: Core держит его в SQLite 7 дней, повторный
- * вызов дёшев. */
+/** Фавиконы этого сеанса (duopulse-161): host С ПОРТОМ (favHost — http/https
+ *  без www; "" — внутренние страницы и мусор, без запроса к Core) → data-URL;
+ *  позитив кэша Core дублируется в UI — рендеры строки частые, IPC ни к
+ *  чему. Негатив не запоминаем: Core держит его в SQLite 7 дней, повторный
+ *  вызов дёшев. */
 const favMemo = new Map<string, string>();
 /** Идущие запросы фавикона: строка перерисовывается часто, дедуп в полёте
  * не плодит параллельные фети одного хоста. */
@@ -334,7 +350,7 @@ function faviconOf(host: string, url: string): Promise<string | null> {
  * загрузился — бейдж гасится (буква и градиент), иконки нет — бейдж, как
  * раньше. Кэш — в профиле (Core), повторные рендеры без сети. */
 export function applyFavicon(ico: HTMLElement, url: string): void {
-  const host = badgeHost(url);
+  const host = favHost(url);
   if (!host) return;
   void faviconOf(host, url).then((icon) => {
     // строка могла перерисоваться, пока Core фетчил

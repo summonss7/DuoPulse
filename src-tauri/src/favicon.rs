@@ -67,6 +67,10 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
         Ok(u) if u.scheme() == "https" || u.scheme() == "http" => u,
         _ => return no_icon(false), // внутренние страницы (duopulse://) и мусор
     };
+    // Локальные хосты (localhost:8080 разработки) — мимо SOCKS5-роутера:
+    // в туннельных режимах роутер их не доносит, а bypass-лист WebView2
+    // такие адреса и так держит прямыми (duopulse-257).
+    let socks_port = socks_port.filter(|_| !crate::proxy::is_local_host(base.host_str().unwrap_or("")));
     let mut builder = ureq::AgentBuilder::new()
         .timeout(TIMEOUT)
         .timeout_connect(Duration::from_secs(4));

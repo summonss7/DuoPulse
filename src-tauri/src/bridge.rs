@@ -2134,12 +2134,20 @@ async fn history_favicon(
     params: HistoryFaviconParams,
 ) -> Result<HistoryFaviconResult, String> {
     let history = history.inner().clone();
-    // ключ кэша и рамки фетча — http/https хост (внутренние страницы без
-    // иконки, бейдж-буква остаётся)
+    // ключ кэша и рамки фетча — http/https хост С ПОРТОМ (внутренние страницы
+    // без иконки, бейдж-буква остаётся): localhost:8080 и localhost:8081 —
+    // разные сайты, общий ключ по голому хосту склеивал их фавиконы
+    // (жалоба duopulse-257). port() отдаёт только нестандартный порт.
     let host = url::Url::parse(&params.url)
         .ok()
         .filter(|u| u.scheme() == "https" || u.scheme() == "http")
-        .and_then(|u| u.host_str().map(str::to_string));
+        .and_then(|u| {
+            let host = u.host_str()?.to_string();
+            match u.port() {
+                Some(p) => Some(format!("{host}:{p}")),
+                None => Some(host),
+            }
+        });
     let Some(host) = host else {
         return Ok(HistoryFaviconResult { icon: None });
     };
