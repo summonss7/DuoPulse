@@ -34,6 +34,7 @@
 // bmsub: «Переименовать…» / «Переместить на уровень выше» / «Удалить папку»
 // (жалоба Артёма: «перетащил папку левее — зашла внутрь, назад не достать»).
 // Группа — из ?group=<id> (передал открывший, ui_panel_open query).
+import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark } from "../bridge";
 import {
@@ -298,6 +299,11 @@ let inited = false;
 export function initBmFolderPanel(): void {
   if (inited) return;
   inited = true;
+  // duopulse-258: фоновое слияние закладок перечитывает открытую папку —
+  // пришедшие/ушедшие закладки и подпапки видны сразу; во время тяги не трогаем
+  void listen(bridge.events.historyChanged, () => {
+    if (dragUrl === "" && dragSubId === null) void renderPanel();
+  });
   // Выбор пункта нативного меню панели (duopulse-189): Core адресует событие
   // панель-webview («bmrow»/«bmsection»); чужие виды сюда не приходят, но
   // фильтр оставляем — слушатель общий у UI-бандла.

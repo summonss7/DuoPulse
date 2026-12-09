@@ -2004,6 +2004,11 @@ fn main() {
         .manage(rules_store)
         .setup(move |app| {
             startup_mark("setup");
+            // duopulse-258: ручка приложения аккаунту Aila — воркер синка
+            // эмитит history:changed, когда слияние меняет закладки
+            if let Some(account) = app.try_state::<std::sync::Arc<aila::AilaAccount>>() {
+                account.set_app(app.handle().clone());
+            }
             // Фон блокировщика: обновление списков (кэш → движок → сеть) и
             // батчинг счётчика adblock:blocked_count (задача 2.1).
             adblock_for_setup.start(app.handle());

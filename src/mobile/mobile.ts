@@ -21,6 +21,8 @@
 // в меню «⋮» (setUiLang → mobile_ui_lang_set, Core мобильной ветки).
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { bridge } from "../bridge";
 import { applyStaticI18n, setUiLang, t, UI_LANGS, uiLang } from "../i18n";
 import "./mobile.css";
 import {
@@ -561,6 +563,12 @@ const account = installMobileAccount(
   },
   root.querySelector<HTMLElement>("#mAila")!,
 );
+// duopulse-258: фоновый синк (воркер: правка с дебаунсом или периодический
+// круг) изменил закладки — экран и строка под адресом перечитываются сами,
+// а не только после кнопки «Синхронизировать».
+void listen(bridge.events.historyChanged, () => {
+  void bookmarks.refreshIfOpen();
+});
 
 // ── Бар «Сохранить пароль?» (duopulse-165, паритет 2/8): сабмит формы
 // логина в web-оверлее → кандидат в памяти Core (пароль наружу не выходит)

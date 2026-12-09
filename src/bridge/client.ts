@@ -529,5 +529,9 @@ export const bridge = {
     /** settings.ui_lang_changed (duopulse-136): язык интерфейса сменился в
      *  Core — слушатель src/main.ts кэширует язык и перезагружает страницу. */
     settingsUiLangChanged: "settings:ui_lang_changed",
+    /** history.changed (duopulse-258): фоновое слияние закладок аккаунта
+     *  Aila изменило локальное хранилище — строка закладок, страница
+     *  управления, панель папки и экран телефона перечитывают данные. */
+    historyChanged: "history:changed",
   } as const,
 };

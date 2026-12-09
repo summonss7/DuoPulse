@@ -7019,6 +7019,32 @@
         "type": "object"
       }
     },
+    "history:changed": {
+      "payload": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Груз события history:changed — что слияние изменило локально.",
+        "properties": {
+          "applied": {
+            "description": "добавлено/обновлено из облака.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "removed": {
+            "description": "удалено локально по надгробиям.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied",
+          "removed"
+        ],
+        "title": "HistoryChanged",
+        "type": "object"
+      }
+    },
     "page:loaded": {
       "payload": {
         "$schema": "http://json-schema.org/draft-07/schema#",

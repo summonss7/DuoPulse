@@ -251,6 +251,9 @@ fn mobile_run() {
             if account.restore() {
                 account.schedule_sync();
             }
+            // duopulse-258: ручка приложения — воркер синка эмитит
+            // history:changed, когда слияние меняет закладки
+            account.set_app(app.handle().clone());
             account.start_worker(Arc::clone(&passwords), Arc::clone(&history));
             app.manage(history);
             app.manage(passwords);

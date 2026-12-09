@@ -226,6 +226,7 @@ export interface DuoPulseBridgeContract {
   FileDlFinished: FileDlFinished;
   FileDlProgress: FileDlProgress;
   FileDlStarted: FileDlStarted;
+  HistoryChanged: HistoryChanged;
   PageLoaded: PageLoaded;
   PageVideoDetected: PageVideoDetected;
   PasswordsSavePrompt: PasswordsSavePrompt;
@@ -2156,6 +2157,19 @@ export interface FileDlStarted {
   id: number;
   path: string;
   url: string;
+}
+/**
+ * Груз события history:changed — что слияние изменило локально.
+ */
+export interface HistoryChanged {
+  /**
+   * добавлено/обновлено из облака.
+   */
+  applied: number;
+  /**
+   * удалено локально по надгробиям.
+   */
+  removed: number;
 }
 /**
  * page:loaded: документ загружен (M3 — детектор контента; каркас с 1.1).

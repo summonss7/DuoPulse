@@ -101,6 +101,9 @@ e2e/mobile/google-video-smoke-last-run.json
 # Рантайм-артефакт стенда drag&drop папок (e2e/bookmarks/bm-drag242.mjs, duopulse-242)
 e2e/bookmarks/bm-drag242-last-run.json
 
+# Рантайм-артефакт стенда синка вложенности групп (e2e/bookmarks/sync-nesting.mjs, duopulse-258)
+e2e/bookmarks/sync-nesting-last-run.json
+
 # Рантайм-артефакт стенда перевода страницы (e2e/page/page-translate-smoke.mjs, duopulse-244)
 e2e/page/page-translate-last-run.json
 

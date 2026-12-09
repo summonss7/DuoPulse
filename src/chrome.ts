@@ -2,6 +2,7 @@
 // адресная строка omnibox (задача 1.3), кнопки навигации, главное меню
 // (задача 1.5). Внутренние страницы duopulse:// (задача 1.4) имеют свой
 // вход — src/pages/ + роутер src/main.ts; сюда не импортируются.
+import { listen } from "@tauri-apps/api/event";
 import { bridge } from "./bridge";
 import { applyStaticI18n } from "./i18n";
 import { initTabBar, onTabsChanged } from "./chrome/tabbar";
@@ -66,9 +67,18 @@ initDownloadButton();
 // URL активной вкладки — в адресную строку (кроме моментов ввода); сюда же —
 // звёздочка (SPA-навигация и Ctrl+D из контента тоже приходят tabs.updated).
 // Строка закладок (duopulse-143) обновляется тем же событием с дебаунсом:
-// правки на странице управления и синк Aila подхватываются первым
-// переключением вкладки.
+// правки на странице управления подхватываются первым переключением вкладки,
+// синк Aila — сразу событием history:changed (duopulse-258).
 let bmRefreshTimer: number | null = null;
+/** Перерисовать строку закладок дебаунсом (смена вкладки, фоновое слияние
+ *  синка). */
+function scheduleBmRefresh(): void {
+  if (bmRefreshTimer !== null) window.clearTimeout(bmRefreshTimer);
+  bmRefreshTimer = window.setTimeout(() => {
+    bmRefreshTimer = null;
+    void refreshBmBar();
+  }, 400);
+}
 onTabsChanged((tabs) => {
   const active = tabs.find((t) => t.active);
   setActiveUrl(active?.url ?? "");
@@ -76,12 +86,13 @@ onTabsChanged((tabs) => {
   // инкогнито-вкладка активна (карточка 096): подсказки omnibox не тянут
   // историю/закладки профиля
   setIncognito(Boolean(active?.incognito));
-  if (bmRefreshTimer !== null) window.clearTimeout(bmRefreshTimer);
-  bmRefreshTimer = window.setTimeout(() => {
-    bmRefreshTimer = null;
-    void refreshBmBar();
-  }, 400);
+  scheduleBmRefresh();
 });
+// duopulse-258: фоновое слияние закладок аккаунта Aila (пришли/ушли группы,
+// закладки, членства) перерисовывает строку сразу — прежде новьё с других
+// устройств появлялось лишь при переключении вкладки или локальной правке
+// («создал группу — её нет; тронул закладки — вот она»).
+void listen(bridge.events.historyChanged, () => scheduleBmRefresh());
 
 // Кнопки навигации (nav.* контракта действуют на активную вкладку).
 document.getElementById("back")?.addEventListener("click", () => void bridge.nav.goBack().catch(console.error));

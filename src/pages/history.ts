@@ -19,6 +19,7 @@
 // duopulse-151: подгруппы — группы вкладываются до 3 уровней; чипы групп
 // показываются деревом (отступ по глубине), «+ подгруппа» в панели группы,
 // перетаскивание чипа группы на другой чип — вложить, на «Все» — в корень.
+import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark, HistoryEntry } from "../bridge";
 import { MAX_GROUP_DEPTH, canGroupMoveTo, groupPath, groupTreeOrder } from "../chrome/groups-tree";
@@ -973,6 +974,14 @@ export function initManagerPage(): void {
       closeMenus();
     }
   }, true);
+
+  // duopulse-258: фоновое слияние закладок перечитывает страницу — правки
+  // других устройств видны сразу (пока правят строку — не мешаем: список
+  // обновится при следующем событии или действии)
+  void listen(bridge.events.historyChanged, () => {
+    if (document.activeElement?.closest("input, textarea")) return;
+    void reload();
+  });
 
   syncTabs();
   void reload();

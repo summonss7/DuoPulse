@@ -40,7 +40,10 @@ const bm = vi.hoisted(() => ({
   bookmarkUpdate: vi.fn(),
   favicon: vi.fn(),
 }));
-vi.mock("../bridge", () => ({ bridge: { history: bm } }));
+// events — карта контракта (duopulse-258: панель слушает history:changed)
+vi.mock("../bridge", () => ({
+  bridge: { history: bm, events: { historyChanged: "history:changed" } },
+}));
 import { canNestSections, openBmFolderPanel, panelReorder } from "./bm-folder-panel";
 
 /** Последний вызов ui_menu_open (или null). */
@@ -120,6 +123,35 @@ describe("duopulse-173/189: контекстные меню панели пап�
     input.value = "Румынская";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await vi.waitFor(() => expect(bm.groupRename).toHaveBeenCalledWith({ id: 12, name: "Румынская" }));
+  });
+
+  it("duopulse-258: history:changed (фоновое слияние синка) перечитывает открытую папку", async () => {
+    const groups: {
+      id: number; name: string; parentId: number | null; depth: number;
+      position: number; sortBy: string; count: number; isDefault: boolean;
+    }[] = [
+      { id: 7, name: "Музыка", parentId: null, depth: 1, position: 0, sortBy: "manual", count: 1, isDefault: false },
+    ];
+    let marks = [{ url: "https://old.example/", title: "Старая", addedAt: 1 }];
+    bm.groupList.mockImplementation(() => Promise.resolve({ groups }));
+    bm.bookmarkList.mockImplementation(() =>
+      Promise.resolve({ bookmarks: marks, total: marks.length }),
+    );
+    document.getElementById("bmFolder")!.replaceChildren(); // чистим прошлый тест
+    openBmFolderPanel();
+    await vi.waitFor(() =>
+      expect(document.querySelector('.bm-row[data-url="https://old.example/"]')).toBeTruthy(),
+    );
+
+    // синк принёс закладку с другого устройства — панель перечитана без
+    // действий пользователя (прежде — только при переоткрытии папки)
+    marks = [...marks, { url: "https://new.example/", title: "Новая", addedAt: 2 }];
+    menuCbs
+      .filter((m) => m.event === "history:changed")
+      .forEach((m) => m.fire({ applied: 1, removed: 0 }));
+    await vi.waitFor(() =>
+      expect(document.querySelector('.bm-row[data-url="https://new.example/"]')).toBeTruthy(),
+    );
   });
 
   it("правый клик по закладке — меню bmrow с url и canNest по глубине; «Удалить» и «Переименовать» работают", async () => {

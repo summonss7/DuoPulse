@@ -102,6 +102,17 @@ pub struct HistoryStore {
     conn: Mutex<Connection>,
 }
 
+/// Есть ли колонка у таблицы (миграции старых профилей; pragma_table_info —
+/// табличная форма PRAGMA, параметры допустимы).
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        [table, column],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+}
+
 impl HistoryStore {
     /// Открыть/создать `duopulse.db` в каталоге профиля (docs/02 §8).
     pub fn open(dir: &Path) -> rusqlite::Result<Self> {
@@ -228,6 +239,22 @@ impl HistoryStore {
                 "ALTER TABLE bookmark_group_items ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+        // duopulse-258: parent_at — время последней смены родителя группы,
+        // арбитр «чей перенос свежее» при слиянии (0 — время неизвестно:
+        // вложенность старых профилей и документов старых версий)
+        if !has_column(&conn, "bookmark_groups", "parent_at")? {
+            conn.execute(
+                "ALTER TABLE bookmark_groups ADD COLUMN parent_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        // duopulse-258: renamed_to — подсказка надгробия группы «переименована
+        // в …» (NULL — удалена): приёмник переименовывает ту же папку на
+        // месте, не снося подгруппы и членства. Старые версии поле не знают
+        // и из своего документа роняют — слияние держит имеющееся
+        if !has_column(&conn, "sync_tombstones", "renamed_to")? {
+            conn.execute("ALTER TABLE sync_tombstones ADD COLUMN renamed_to TEXT", [])?;
         }
         // Миграция плоского списка (карточка duopulse-058): групп ещё не было —
         // создаётся «Избранное» (is_default, туда же падают Ctrl+D и звёздочка
@@ -990,10 +1017,13 @@ impl HistoryStore {
                 |r| r.get(0),
             )
             .map_err(err_sql)?;
+        let now = now_ms();
         tx.execute(
-            "INSERT INTO bookmark_groups(name, position, sort_by, is_default, created_at, parent_id)
-             VALUES (?1, ?2, 'manual', 0, ?3, ?4)",
-            rusqlite::params![name, position, now_ms(), parent],
+            "INSERT INTO bookmark_groups(name, position, sort_by, is_default, created_at,
+                                         parent_id, parent_at)
+             VALUES (?1, ?2, 'manual', 0, ?3, ?4, ?5)",
+            // подгруппа утверждает своего родителя с момента создания
+            rusqlite::params![name, position, now, parent, parent.map(|_| now).unwrap_or(0)],
         )
         .map_err(err_sql)?;
         let id = tx.last_insert_rowid();
@@ -1013,7 +1043,10 @@ impl HistoryStore {
     /// Переложить группу в другого родителя (duopulse-151): None — корень,
     /// Some(id) — подгруппа. Запрещено: перенос группы по умолчанию (всегда
     /// корень), вложение в себя/свою подгруппу, превышение 3 уровней.
-    /// Группа ставится последней среди новых сестёрских.
+    /// Группа ставится последней среди новых сестёрских. Перенос отмечается
+    /// временем (parent_at, duopulse-258) — арбитр слияния: перенос в корень
+    /// тоже утверждается, а устаревший родитель из документа другой машины
+    /// не возвращает группу на место.
     pub fn group_move(&self, id: i64, parent: Option<i64>) -> Result<(), String> {
         let mut conn = self.conn.lock().expect("history: лок не отравлен");
         let tx = conn.transaction().map_err(err_sql)?;
@@ -1058,8 +1091,9 @@ impl HistoryStore {
             .map_err(err_sql)?;
         let changed = tx
             .execute(
-                "UPDATE bookmark_groups SET parent_id = ?1, position = ?2 WHERE id = ?3",
-                rusqlite::params![parent, position, id],
+                "UPDATE bookmark_groups SET parent_id = ?1, position = ?2, parent_at = ?4
+                 WHERE id = ?3",
+                rusqlite::params![parent, position, id, now_ms()],
             )
             .map_err(err_sql)?;
         if changed == 0 {
@@ -1124,11 +1158,16 @@ impl HistoryStore {
             return Err(format!("группа {id} не найдена"));
         }
         if old_name != name {
+            // renamed_to — подсказка приёмникам (duopulse-258): это та же
+            // папка под новым именем — переименовать на месте, а не сносить
+            // с подгруппами и членствами
             tx.execute(
-                "INSERT INTO sync_tombstones(kind, key, deleted_at) VALUES ('group', ?1, ?2)
+                "INSERT INTO sync_tombstones(kind, key, deleted_at, renamed_to)
+                 VALUES ('group', ?1, ?2, ?3)
                  ON CONFLICT(kind, key)
-                 DO UPDATE SET deleted_at = MAX(deleted_at, ?2)",
-                rusqlite::params![old_name, now],
+                 DO UPDATE SET deleted_at = MAX(deleted_at, ?2),
+                              renamed_to = excluded.renamed_to",
+                rusqlite::params![old_name, now, name],
             )
             .map_err(err_sql)?;
         }
@@ -1500,7 +1539,7 @@ impl HistoryStore {
             .collect();
         let mut stmt = conn
             .prepare(
-                "SELECT g.name, g.sort_by, g.created_at, p.name
+                "SELECT g.name, g.sort_by, g.created_at, p.name, g.parent_at
                  FROM bookmark_groups g
                  LEFT JOIN bookmark_groups p ON p.id = g.parent_id
                  ORDER BY g.position, g.id",
@@ -1513,13 +1552,17 @@ impl HistoryStore {
                     sort_by: r.get(1)?,
                     created_at: r.get(2)?,
                     parent: r.get(3)?,
+                    parent_at: r.get(4)?,
                 })
             })
             .map_err(err_sql)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err_sql)?;
         let mut stmt = conn
-            .prepare("SELECT kind, key, deleted_at FROM sync_tombstones ORDER BY kind, key")
+            .prepare(
+                "SELECT kind, key, deleted_at, renamed_to FROM sync_tombstones
+                 ORDER BY kind, key",
+            )
             .map_err(err_sql)?;
         let tombstones = stmt
             .query_map([], |r| {
@@ -1527,6 +1570,7 @@ impl HistoryStore {
                     kind: r.get(0)?,
                     key: r.get(1)?,
                     deleted_at: r.get(2)?,
+                    renamed_to: r.get(3)?,
                 })
             })
             .map_err(err_sql)?
@@ -1542,50 +1586,132 @@ impl HistoryStore {
 
     /// Влить облачный документ (этап 5 duopulse-111). Правила:
     /// надгробия — объединение (свежее deleted_at); локальные закладки/группы,
-    /// чьё надгробие свежее их создания, — удаляются (удаление синкается);
-    /// облако отдаёт живые закладки (объединение по url: новых нет — вставка,
-    /// заголовок берёт свежий updated_at) и группы (объединение по имени);
-    /// надгробие, пережитое более поздним созданием, снимается — повторное
-    /// добавление побеждает удаление. Позиции/порядок групп не синкаются
-    /// (локальный выбор). Членства (duopulse-233): снятие оставляет надгробие
-    /// member «имя группы ␟ url»; арбитр — added_at членства против deleted_at
-    /// надгробия (свежее добавление побеждает, неизвестное время уступает);
-    /// без надгробия членства по-прежнему объединяются по именам групп.
+    /// чьё надгробие свежее их создания, — удаляются (удаление синкается;
+    /// при равенстве времени создание выигрывает — duopulse-258); переименованную
+    /// на другой машине группу с надгробием-подсказкой переименовываем на
+    /// месте, подгруппы удаляемой — отцепляем к её родителю, а не сносим
+    /// каскадом (duopulse-258); облако отдаёт живые закладки (объединение по
+    /// url: новых нет — вставка, заголовок берёт свежий updated_at) и группы
+    /// (объединение по имени); надгробие, пережитое более поздним созданием,
+    /// снимается — повторное добавление побеждает удаление. Позиции/порядок
+    /// групп не синкаются (локальный выбор); вложенность — по времени
+    /// переноса (parent_at: свежий перенос выигрывает, в корень — тоже
+    /// перенос; документ без времени может только вложить). Членства
+    /// (duopulse-233): снятие оставляет надгробие member «имя группы ␟ url»;
+    /// арбитр — added_at членства против deleted_at надгробия (свежее
+    /// добавление побеждает, неизвестное время уступает); без надгробия
+    /// членства по-прежнему объединяются по именам групп.
     pub fn merge_sync_doc(&self, remote: &BookmarkSyncDoc) -> Result<BookmarkMergeStats, String> {
         let mut stats = BookmarkMergeStats::default();
         let mut conn = self.conn.lock().expect("history: лок не отравлен");
         let tx = conn.transaction().map_err(err_sql)?;
-        // 1) надгробия: объединение, свежая дата выигрывает
+        // 1) надгробия: объединение, свежая дата выигрывает; подсказка
+        //    переименования остаётся при равном времени (документ старой
+        //    версии поля не несёт) и уступает более свежему надгробию
         for t in &remote.tombstones {
             tx.execute(
-                "INSERT INTO sync_tombstones(kind, key, deleted_at) VALUES (?1, ?2, ?3)
+                "INSERT INTO sync_tombstones(kind, key, deleted_at, renamed_to)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(kind, key)
-                 DO UPDATE SET deleted_at = MAX(deleted_at, ?3)",
-                rusqlite::params![t.kind, t.key, t.deleted_at],
+                 DO UPDATE SET
+                     deleted_at = MAX(deleted_at, ?3),
+                     renamed_to = CASE
+                         WHEN excluded.deleted_at > sync_tombstones.deleted_at
+                             THEN excluded.renamed_to
+                         WHEN excluded.deleted_at < sync_tombstones.deleted_at
+                             THEN sync_tombstones.renamed_to
+                         ELSE COALESCE(excluded.renamed_to, sync_tombstones.renamed_to)
+                     END",
+                rusqlite::params![t.kind, t.key, t.deleted_at, t.renamed_to],
             )
             .map_err(err_sql)?;
         }
         let tomb = tombstones_of(&tx)?;
-        // 2) локальные удаления по надгробиям (свежее удаления, чем создание)
-        {
-            let mut stmt = tx
-                .prepare("SELECT id, name, created_at FROM bookmark_groups")
-                .map_err(err_sql)?;
-            let groups: Vec<(i64, String, i64)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(err_sql)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(err_sql)?;
-            drop(stmt);
-            for (id, name, created) in groups {
-                let dead = tomb
-                    .get(&(TOMBSTONE_GROUP.to_string(), name.clone()))
-                    .is_some_and(|&d| d > created);
-                if dead {
+        // 2) локальные группы против надгробий (надгробие строго свежее
+        //    создания). duopulse-258:
+        //    • надгробие с подсказкой «переименована в X» и свободное имя X —
+        //      та же папка получает новое имя НА МЕСТЕ: id, подгруппы,
+        //      членства и их порядок сохраняются (прежде сносилась и
+        //      пересоздавалась — подгруппы гибли каскадом, порядок закладок
+        //      в них терялся). Цепочка переименований раскручивается тут же;
+        //    • иначе группа удаляется, её подгруппы заранее отцепляются к её
+        //      родителю — прежде их сносил FK-каскад без надгробий: подгруппа,
+        //      о которой удалявшее устройство не знало, терялась навсегда;
+        //    • группа по умолчанию надгробием не убивается (без неё Ctrl+D и
+        //      звёздочка без выбора остаются без приёмника).
+        loop {
+            let groups: Vec<(i64, String, i64, Option<i64>, bool)> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id, name, created_at, parent_id, is_default != 0
+                         FROM bookmark_groups",
+                    )
+                    .map_err(err_sql)?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get::<_, i64>(4)? != 0,
+                        ))
+                    })
+                    .map_err(err_sql)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(err_sql)?;
+                rows
+            };
+            let names: std::collections::HashSet<&str> =
+                groups.iter().map(|g| g.1.as_str()).collect();
+            let mut renamed = 0usize;
+            let mut victims: Vec<(i64, Option<i64>)> = Vec::new();
+            for (id, name, created, parent, is_default) in &groups {
+                let Some(t) = tomb.get(&(TOMBSTONE_GROUP.to_string(), name.clone())) else {
+                    continue;
+                };
+                if t.0 <= *created {
+                    continue; // не мертва: создание свежее или в ту же миллисекунду
+                }
+                let to = t
+                    .1
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != name.as_str());
+                if let Some(to) = to {
+                    if !names.contains(to) {
+                        tx.execute(
+                            "UPDATE bookmark_groups SET name = ?1, created_at = ?2 WHERE id = ?3",
+                            rusqlite::params![to, t.0, id],
+                        )
+                        .map_err(err_sql)?;
+                        renamed += 1;
+                        continue;
+                    }
+                }
+                if *is_default {
+                    continue;
+                }
+                victims.push((*id, *parent));
+            }
+            if renamed == 0 {
+                // подгруппы жертв — к родителю жертвы (до первого DELETE:
+                // иначе их снесёт каскад); время родителя неизвестно —
+                // документы с утверждённым переносом переиграют
+                for (id, parent) in &victims {
+                    tx.execute(
+                        "UPDATE bookmark_groups SET parent_id = ?1, parent_at = 0
+                         WHERE parent_id = ?2",
+                        rusqlite::params![parent, id],
+                    )
+                    .map_err(err_sql)?;
+                }
+                for (id, _) in &victims {
                     tx.execute("DELETE FROM bookmark_groups WHERE id = ?1", [id])
                         .map_err(err_sql)?; // членства — каскадом, закладки живы
-                    stats.removed += 1;
                 }
+                stats.removed += victims.len() as u64;
+                break;
             }
         }
         {
@@ -1599,9 +1725,7 @@ impl HistoryStore {
                 .map_err(err_sql)?;
             drop(stmt);
             for (id, url, added) in marks {
-                let dead = tomb
-                    .get(&(TOMBSTONE_BOOKMARK.to_string(), url.clone()))
-                    .is_some_and(|&d| d > added);
+                let dead = deleted_at(&tomb, TOMBSTONE_BOOKMARK, &url).is_some_and(|d| d > added);
                 if dead {
                     tx.execute(
                         "DELETE FROM search WHERE source = 'bookmark' AND ref = ?1",
@@ -1614,16 +1738,15 @@ impl HistoryStore {
                 }
             }
         }
-        // 3) группы облака: по имени; надгробие свежее создания — не воскресаем
+        // 3) группы облака: по имени; надгробие строго свежее создания — не
+        //    воскресаем (при равенстве создание выигрывает — надгробие снимет
+        //    шаг 5, иначе машина вечно отвергала бы новьё)
         for g in &remote.groups {
             let name = g.name.trim();
             if name.is_empty() {
                 continue;
             }
-            if tomb
-                .get(&(TOMBSTONE_GROUP.to_string(), name.to_string()))
-                .is_some_and(|&d| d >= g.created_at)
-            {
+            if deleted_at(&tomb, TOMBSTONE_GROUP, name).is_some_and(|d| d > g.created_at) {
                 continue;
             }
             let exists: bool = tx
@@ -1660,6 +1783,14 @@ impl HistoryStore {
         //     Существующей группе родителя тоже подтягиваем — структура
         //     синкается, локальны только порядок и сортировка. Карта имя→id —
         //     после шага 3 (свежие группы видны), до членств закладок.
+        //     duopulse-258: арбитр — время переноса (parent_at). Свежий
+        //     перенос выигрывает, выход в корень — тоже перенос (прежде
+        //     parent=None слияние пропускало: выход папки из другой на
+        //     остальных машинах не доезжал, а их ответные документы со
+        //     старым родителем возвращали папку на место — «перенёс, а она
+        //     опять там»). Документ без времени (старая версия, вложенность
+        //     до миграции) переносов не утверждает: может только вложить
+        //     группу, чей родитель тоже без времени.
         let gid_of_name: std::collections::HashMap<String, i64> = {
             let mut stmt = tx
                 .prepare("SELECT name, id FROM bookmark_groups")
@@ -1672,27 +1803,56 @@ impl HistoryStore {
             map
         };
         for g in &remote.groups {
-            let Some(parent_name) = g.parent.as_deref().map(str::trim) else {
+            let Some(&gid) = gid_of_name.get(g.name.trim()) else {
                 continue;
             };
-            let (Some(&gid), Some(&pid)) = (
-                gid_of_name.get(g.name.trim()),
-                gid_of_name.get(parent_name),
-            ) else {
+            // группы по умолчанию — всегда корень
+            let local: Option<(Option<i64>, i64)> = tx
+                .query_row(
+                    "SELECT parent_id, parent_at FROM bookmark_groups
+                     WHERE id = ?1 AND is_default = 0",
+                    [gid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    other => Err(other),
+                })
+                .map_err(err_sql)?;
+            let Some((local_parent, local_at)) = local else {
                 continue;
             };
-            if parent_name.is_empty() || gid == pid {
-                continue;
+            let claimed = g.parent.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let wins = g.parent_at > local_at
+                || (local_at == 0 && g.parent_at == 0 && claimed.is_some());
+            if !wins {
+                continue; // наш перенос свежее — документ его не переигрывает
             }
-            let parents = parents_map(&tx)?;
-            if is_descendant(&parents, gid, pid)
-                || chain_depth(&parents, pid) + subtree_height(&parents, gid) > MAX_GROUP_DEPTH
-            {
+            let target = match claimed {
+                None => None,
+                Some(parent_name) => match gid_of_name.get(parent_name) {
+                    Some(&pid) => Some(pid),
+                    None => continue, // родитель не разрешается — не трогаем
+                },
+            };
+            if let Some(pid) = target {
+                if pid == gid {
+                    continue;
+                }
+                let parents = parents_map(&tx)?;
+                if is_descendant(&parents, gid, pid)
+                    || chain_depth(&parents, pid) + subtree_height(&parents, gid) > MAX_GROUP_DEPTH
+                {
+                    continue;
+                }
+            }
+            if target == local_parent && g.parent_at <= local_at {
                 continue;
             }
             tx.execute(
-                "UPDATE bookmark_groups SET parent_id = ?1 WHERE id = ?2 AND is_default = 0",
-                rusqlite::params![pid, gid],
+                "UPDATE bookmark_groups SET parent_id = ?1, parent_at = ?2 WHERE id = ?3",
+                rusqlite::params![target, g.parent_at.max(local_at), gid],
             )
             .map_err(err_sql)?;
         }
@@ -1715,16 +1875,14 @@ impl HistoryStore {
             )
             .map_err(err_sql)?;
         stats.removed += gone as u64;
-        // 4) закладки облака: по url; надгробие свежее добавления — скип.
+        // 4) закладки облака: по url; надгробие строго свежее добавления —
+        //    скип (при равенстве добавление выигрывает, как у групп)
         for b in &remote.bookmarks {
             let url = b.url.trim();
             if url.is_empty() {
                 continue;
             }
-            if tomb
-                .get(&(TOMBSTONE_BOOKMARK.to_string(), url.to_string()))
-                .is_some_and(|&d| d >= b.added_at)
-            {
+            if deleted_at(&tomb, TOMBSTONE_BOOKMARK, url).is_some_and(|d| d > b.added_at) {
                 continue;
             }
             let local: Option<(i64, String, i64, i64)> = tx
@@ -1792,12 +1950,12 @@ impl HistoryStore {
                 let Some(&gid) = gid_of_name.get(gname.as_str()) else {
                     continue;
                 };
-                let dead = tomb
-                    .get(&(
-                        TOMBSTONE_MEMBER.to_string(),
-                        member_tombstone_key(&gname, url),
-                    ))
-                    .is_some_and(|&d| d > added_at);
+                let dead = deleted_at(
+                    &tomb,
+                    TOMBSTONE_MEMBER,
+                    &member_tombstone_key(&gname, url),
+                )
+                .is_some_and(|d| d > added_at);
                 if dead {
                     continue; // на отправителе добавлено раньше, чем сняли здесь
                 }
@@ -1863,6 +2021,14 @@ impl HistoryStore {
     ///    локальная принимает время удалённого документа той же группы.
     /// Реальное расхождение несущей части (новая/удалённая закладка, состав
     /// групп, надгробия bookmark/group) даёт push как раньше.
+    /// 3. Локальный выбор (duopulse-258): режим сортировки существующей
+    ///    группы слияние не применяет, порядок групп и членств в экспорте —
+    ///    локальные позиции машин. Обе стороны сравнения проходят
+    ///    `canonical_sync_doc` (один порядок), сортировка локальной группы
+    ///    принимает значение удалённой той же группы, подсказка renamed_to
+    ///    отбрасывается, если удалённый документ их не несёт (старая версия).
+    ///    Иначе две машины с одними данными перезаливали облако по очереди
+    ///    каждым кругом.
     pub fn normalize_sync_doc_for_compare(
         &self,
         remote: &BookmarkSyncDoc,
@@ -1875,6 +2041,16 @@ impl HistoryStore {
             }
             if !remote.tombstones.iter().any(|t| t.kind == TOMBSTONE_MEMBER) {
                 doc.tombstones.retain(|t| t.kind != TOMBSTONE_MEMBER);
+            }
+        }
+        if remote.tombstones.iter().all(|t| t.renamed_to.is_none()) {
+            for t in &mut doc.tombstones {
+                t.renamed_to = None;
+            }
+        }
+        for g in &mut doc.groups {
+            if let Some(r) = remote.groups.iter().find(|r| r.name == g.name) {
+                g.sort_by = r.sort_by.clone();
             }
         }
         let default_name: Option<String> = {
@@ -1903,7 +2079,6 @@ impl HistoryStore {
     }
 
     // --- задача 5.1: экспорт/импорт профиля -----------------------------------
-
     /// Дамп всех закладок (экспорт профиля; url — ключ, даты сохраняются).
     /// Строки несут членства групп (groups: id машины-источника + имя).
     pub fn dump_bookmarks(&self) -> Result<Vec<HistoryBookmark>, String> {
@@ -2306,7 +2481,11 @@ pub struct SyncBookmark {
 
 /// Группа облачного документа: имя — ключ слияния, created_at — арбитр
 /// против надгробия удаления; parent (duopulse-151) — имя родительской
-/// группы (отсутствует/не разрешается — группа станет корнем).
+/// группы (отсутствует/не разрешается — группа станет корнем); parent_at
+/// (duopulse-258) — время последней смены родителя: чей перенос свежее, тот
+/// и утверждается (в корень — тоже перенос). 0 — времени нет (документ
+/// старой версии, вложенность до миграции): такой документ переносов не
+/// утверждает и из корня группу не достаёт.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncGroup {
@@ -2315,17 +2494,28 @@ pub struct SyncGroup {
     pub created_at: i64,
     #[serde(default)]
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub parent_at: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// Надгробие удаления: kind — TOMBSTONE_BOOKMARK | TOMBSTONE_GROUP |
 /// TOMBSTONE_MEMBER, key — url | имя группы | «имя группы ␟ url»,
-/// deleted_at — когда удалили.
+/// deleted_at — когда удалили; renamed_to (duopulse-258) — подсказка
+/// «группа переименована в …» (нет — удалена): приёмник переименовывает ту
+/// же папку на месте, с подгруппами и членствами. Старые версии поле
+/// отбрасывают (serde) — слияние держит имеющееся при равном времени.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncTombstone {
     pub kind: String,
     pub key: String,
     pub deleted_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_to: Option<String>,
 }
 
 /// Облачный документ закладок (шифруется целиком ключом синка, aila.rs).
@@ -2350,24 +2540,83 @@ pub struct BookmarkMergeStats {
     pub removed: u64,
 }
 
-/// Все надгробия: (kind, key) → deleted_at (общее для дампа и слияния).
+/// Все надгробия: (kind, key) → (когда удалили, подсказка «переименована
+/// в …») — общее для слияния.
 fn tombstones_of(
     conn: &Connection,
-) -> Result<std::collections::HashMap<(String, String), i64>, String> {
+) -> Result<std::collections::HashMap<(String, String), (i64, Option<String>)>, String> {
     let mut stmt = conn
-        .prepare("SELECT kind, key, deleted_at FROM sync_tombstones")
+        .prepare("SELECT kind, key, deleted_at, renamed_to FROM sync_tombstones")
         .map_err(err_sql)?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
                 (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
-                r.get::<_, i64>(2)?,
+                (r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?),
             ))
         })
         .map_err(err_sql)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(err_sql)?;
     Ok(rows.into_iter().collect())
+}
+
+/// Когда удалили сущность (kind ␟ key) по таблице надгробий; None — жива.
+fn deleted_at(
+    tomb: &std::collections::HashMap<(String, String), (i64, Option<String>)>,
+    kind: &str,
+    key: &str,
+) -> Option<i64> {
+    tomb.get(&(kind.to_string(), key.to_string())).map(|t| t.0)
+}
+
+/// Канонический порядок документа закладок для сравнения «по смыслу»
+/// (duopulse-258): экспорт отдаёт группы и членства в локальных позициях
+/// машины, а позиции не синкаются — две машины с одними данными писали
+/// бы разный JSON. Обе стороны сравнения проходят эту функцию: закладки —
+/// по url, группы — по имени, членства — по имени группы, надгробия — по
+/// виду/ключу/времени.
+pub fn canonical_sync_doc(doc: &BookmarkSyncDoc) -> BookmarkSyncDoc {
+    let mut d = doc.clone();
+    d.bookmarks.sort_by(|a, b| a.url.cmp(&b.url));
+    for b in &mut d.bookmarks {
+        b.groups.sort();
+        b.members.sort_by(|a, b| a.group.cmp(&b.group));
+    }
+    d.groups.sort_by(|a, b| a.name.cmp(&b.name));
+    d.tombstones.sort_by(|a, b| {
+        (a.kind.as_str(), a.key.as_str(), a.deleted_at).cmp(&(
+            b.kind.as_str(),
+            b.key.as_str(),
+            b.deleted_at,
+        ))
+    });
+    d
+}
+
+/// Документы закладок равны «по смыслу» — критерий «нужен ли push» в круге
+/// синка: локальный документ сперва нормализуется под состав удалённого
+/// (normalize_sync_doc_for_compare), затем обе стороны — в каноническом
+/// порядке.
+pub fn sync_docs_equal(remote: &BookmarkSyncDoc, local: &BookmarkSyncDoc) -> bool {
+    serde_json::to_value(canonical_sync_doc(remote)).ok()
+        == serde_json::to_value(canonical_sync_doc(local)).ok()
+}
+
+/// Имя события history:changed (duopulse-258): фоновое слияние закладок
+/// изменило локальное хранилище — строка закладок, страница управления,
+/// панель папки и экран телефона перечитывают данные (прежде узнавали о
+/// пришедших из облака группах лишь при локальной правке или смене вкладки).
+pub const HISTORY_CHANGED_EVENT: &str = "history:changed";
+
+/// Груз события history:changed — что слияние изменило локально.
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryChanged {
+    /// добавлено/обновлено из облака.
+    pub applied: u64,
+    /// удалено локально по надгробиям.
+    pub removed: u64,
 }
 
 /// Членства групп закладок: id закладки → (id группы, имя) по позициям групп
@@ -3431,6 +3680,515 @@ mod tests {
         assert_eq!(marks.len(), 1, "закладка пришла с членством в подгруппу");
     }
 
+    /// Группа по имени (панель/строка ищут так же).
+    fn group_named(store: &HistoryStore, name: &str) -> Option<BookmarkGroupInfo> {
+        store.group_list().unwrap().into_iter().find(|g| g.name == name)
+    }
+
+    /// Имя родителя группы (None — корень).
+    fn parent_named(store: &HistoryStore, name: &str) -> Option<String> {
+        let groups = store.group_list().unwrap();
+        let g = groups
+            .iter()
+            .find(|g| g.name == name)
+            .unwrap_or_else(|| panic!("группы «{name}» нет"));
+        g.parent_id
+            .and_then(|pid| groups.iter().find(|p| p.id == pid))
+            .map(|p| p.name.clone())
+    }
+
+    /// duopulse-258: перенос папки В КОРЕНЬ доезжает до остальных машин и не
+    /// откатывается. Прежде родитель синкался без времени: документ с
+    /// parent=None слияние пропускало («нечего ставить»), машина B оставляла
+    /// папку в старом родителе и своим ответным документом возвращала её
+    /// туда на A — «перенёс, а она опять там».
+    #[test]
+    fn sync_doc_move_to_root_reaches_other_machine_and_sticks() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        let hard = a.group_add("Hard", Some(music.id)).unwrap();
+        a.bookmark_add_to("https://m.example/track", "Трек", Some(hard.id))
+            .unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert_eq!(parent_named(&b, "Hard").as_deref(), Some("Музыка"));
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_move(hard.id, None).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert_eq!(parent_named(&b, "Hard"), None, "B: папка вышла в корень");
+
+        // ответный документ B не возвращает папку в «Музыку» на A
+        a.merge_sync_doc(&b.export_sync_doc().unwrap())
+            .unwrap();
+        assert_eq!(parent_named(&a, "Hard"), None, "A: перенос не откатился");
+    }
+
+    /// duopulse-258: устройство, не видевшее перенос (его документ всё ещё
+    /// держит папку в прежнем родителе), не возвращает её туда.
+    #[test]
+    fn sync_doc_stale_device_does_not_revert_move_to_root() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let c = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        let hard = a.group_add("Hard", Some(music.id)).unwrap();
+        let doc = a.export_sync_doc().unwrap();
+        b.merge_sync_doc(&doc).unwrap();
+        c.merge_sync_doc(&doc).unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_move(hard.id, None).unwrap();
+        // C не синкалась: её документ — «Hard в Музыке»
+        let stale_c = c.export_sync_doc().unwrap();
+        a.merge_sync_doc(&stale_c).unwrap();
+        assert_eq!(parent_named(&a, "Hard"), None, "устаревший документ не откатил перенос");
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert_eq!(parent_named(&b, "Hard"), None);
+    }
+
+    /// duopulse-258: подгруппа, о которой удалявшее устройство не знало, не
+    /// гибнет вместе с надгробием родителя. Прежде удаление родителя по
+    /// надгробию сносило его подгруппы FK-каскадом — без надгробий и без
+    /// следа: новая группа «исчезала», в облако не попадала.
+    #[test]
+    fn sync_doc_unknown_subgroup_survives_parent_deletion() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        // B оффлайн: внутри «Музыки» создана подгруппа с закладкой
+        let bmusic = group_named(&b, "Музыка").unwrap();
+        let communal = b.group_add("Комуналка", Some(bmusic.id)).unwrap();
+        let url = "https://zhk.example/";
+        b.bookmark_add_to(url, "ЖЭК", Some(communal.id)).unwrap();
+        // A о ней не знает и удаляет «Музыку» (надгробие — по её поддереву)
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_remove(music.id).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert!(group_named(&b, "Музыка").is_none(), "родитель удалён надгробием");
+        let kept = group_named(&b, "Комуналка").expect("подгруппа пережила удаление родителя");
+        assert_eq!(kept.parent_id, None, "осиротевшая подгруппа — в корне");
+        assert_eq!(member_groups(&b, url), vec!["Комуналка"]);
+
+        // документ B доносит подгруппу до A
+        a.merge_sync_doc(&b.export_sync_doc().unwrap())
+            .unwrap();
+        assert!(group_named(&a, "Комуналка").is_some(), "A получила подгруппу");
+        assert!(group_named(&a, "Музыка").is_none(), "удаление родителя не воскресло");
+        assert_eq!(member_groups(&a, url), vec!["Комуналка"]);
+    }
+
+    /// duopulse-258: переименование папки на другой машине не сносит её
+    /// подгруппы и членства — та же папка получает новое имя на месте (id
+    /// подгрупп и порядок закладок в них прежние).
+    #[test]
+    fn sync_doc_renamed_parent_keeps_subgroups_and_memberships() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        let hard = a.group_add("Hard", Some(music.id)).unwrap();
+        a.bookmark_add_to("https://z.example/one", "1", Some(hard.id))
+            .unwrap();
+        a.bookmark_add_to("https://a.example/two", "2", Some(hard.id))
+            .unwrap();
+        a.bookmark_add_to("https://m.example/track", "Трек", Some(music.id))
+            .unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        let hard_b = group_named(&b, "Hard").unwrap().id;
+        // на B свой порядок закладок в подгруппе (позиции не синкаются)
+        let order_b = |store: &HistoryStore| {
+            store
+                .bookmark_list("", GroupFilter::Group(hard_b), 0, 100)
+                .unwrap()
+                .0
+                .iter()
+                .map(|m| m.url.clone())
+                .collect::<Vec<_>>()
+        };
+        b.bookmark_move("https://z.example/one", hard_b, 0)
+            .unwrap();
+        assert_eq!(
+            order_b(&b),
+            vec!["https://z.example/one", "https://a.example/two"]
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_rename(music.id, "Music").unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert!(group_named(&b, "Музыка").is_none(), "старое имя снято надгробием");
+        let music_b = group_named(&b, "Music").unwrap();
+        let hard_after = group_named(&b, "Hard").expect("подгруппа жива");
+        assert_eq!(hard_after.id, hard_b, "подгруппа не пересоздана");
+        assert_eq!(hard_after.parent_id, Some(music_b.id), "под новым именем родителя");
+        assert_eq!(member_groups(&b, "https://m.example/track"), vec!["Music"]);
+        assert_eq!(member_groups(&b, "https://a.example/two"), vec!["Hard"]);
+        assert_eq!(
+            order_b(&b),
+            vec!["https://z.example/one", "https://a.example/two"],
+            "порядок закладок в подгруппе прежний (прежде снос и пересоздание \
+             сбрасывали его в порядок url)"
+        );
+    }
+
+    /// duopulse-258 (жалоба «создал группу — её нет»): устройство, не знавшее
+    /// о переименовании родителя, создаёт в нём подгруппу — после слияния
+    /// подгруппа жива, уезжает под новое имя родителя и доезжает до первой
+    /// машины.
+    #[test]
+    fn sync_doc_new_subgroup_under_renamed_parent_survives() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        // B оффлайн: в «Музыке» создана «Комуналка» с закладкой
+        let bmusic = group_named(&b, "Музыка").unwrap();
+        let communal = b.group_add("Комуналка", Some(bmusic.id)).unwrap();
+        let url = "https://zhk.example/";
+        b.bookmark_add_to(url, "ЖЭК", Some(communal.id)).unwrap();
+        // A тем временем переименовала «Музыку» (о «Комуналке» не знает)
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_rename(music.id, "Music").unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        let kept = group_named(&b, "Комуналка").expect("подгруппа пережила переименование родителя");
+        let music_b = group_named(&b, "Music").unwrap();
+        assert_eq!(kept.parent_id, Some(music_b.id), "под новым именем родителя");
+        assert_eq!(member_groups(&b, url), vec!["Комуналка"]);
+
+        a.merge_sync_doc(&b.export_sync_doc().unwrap())
+            .unwrap();
+        let kept_a = group_named(&a, "Комуналка").expect("A получила «Комуналку»");
+        assert_eq!(
+            kept_a.parent_id,
+            Some(group_named(&a, "Music").unwrap().id)
+        );
+        assert_eq!(member_groups(&a, url), vec!["Комуналка"]);
+    }
+
+    /// duopulse-258: переименование группы по умолчанию на другой машине
+    /// переименовывает её на месте — Ctrl+D и звёздочка без выбора не
+    /// остаются без группы-приёмника (прежде надгробие старого имени сносило
+    /// дефолт на остальных машинах).
+    #[test]
+    fn sync_doc_renamed_default_group_keeps_default() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let fav = a.group_list().unwrap().remove(0);
+        assert!(fav.is_default);
+        b.bookmark_add_to("https://b.example/", "B", None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_rename(fav.id, "Моё").unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        let def = b
+            .group_list()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.is_default)
+            .expect("дефолтная группа жива");
+        assert_eq!(def.name, "Моё", "переименована на месте, как на отправителе");
+        // приёмник на месте: Ctrl+D без выбора работает
+        b.bookmark_add_to("https://c.example/", "C", None).unwrap();
+        assert_eq!(member_groups(&b, "https://c.example/"), vec!["Моё"]);
+    }
+
+    /// duopulse-258: равные времена («создано в ту же миллисекунду, что и
+    /// удалено») — создание выигрывает на обоих шагах слияния. Прежде при
+    /// равенстве группа/закладка из облака отбрасывалась, а локальная
+    /// переживала — машина вечно отвергала новьё и обменивалась надгробием.
+    #[test]
+    fn sync_doc_equal_timestamps_creation_wins() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        a.group_add("Комуналка", None).unwrap();
+        let url = "https://zhk.example/";
+        a.bookmark_add_to(url, "ЖЭК", None).unwrap();
+        let doc = a.export_sync_doc().unwrap();
+        let group_at = doc.groups.iter().find(|g| g.name == "Комуналка").unwrap().created_at;
+        let mark_at = doc.bookmarks[0].added_at;
+        let mut remote = doc.clone();
+        remote.tombstones = vec![
+            SyncTombstone {
+                kind: TOMBSTONE_GROUP.to_string(),
+                key: "Комуналка".to_string(),
+                deleted_at: group_at,
+                renamed_to: None,
+            },
+            SyncTombstone {
+                kind: TOMBSTONE_BOOKMARK.to_string(),
+                key: url.to_string(),
+                deleted_at: mark_at,
+                renamed_to: None,
+            },
+        ];
+        let b = HistoryStore::open_in_memory().unwrap();
+        b.merge_sync_doc(&remote).unwrap();
+        assert!(group_named(&b, "Комуналка").is_some(), "группа принята");
+        assert_eq!(member_groups(&b, url), vec!["Избранное"], "закладка принята");
+        assert!(
+            b.export_sync_doc().unwrap().tombstones.is_empty(),
+            "пережитые надгробия сняты"
+        );
+    }
+
+    /// duopulse-258: сравнение документов «по смыслу» не видит локальных
+    /// позиций групп/членств и режима сортировки — две машины с одними
+    /// данными не перезаливают облако по очереди каждым кругом (десктоп
+    /// писал лишний push на каждом старте). Реальное расхождение — видно.
+    #[test]
+    fn sync_compare_ignores_local_order_and_sort_mode() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        let films = a.group_add("Films", None).unwrap();
+        let one = "https://one.example/";
+        let two = "https://two.example/";
+        a.bookmark_add_to(one, "1", Some(music.id)).unwrap();
+        a.bookmark_add_to(two, "2", Some(films.id)).unwrap();
+        a.group_toggle_bookmark(two, music.id, true).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        // на B свои локальные выборы: перестановка групп и режим сортировки
+        let music_b = group_named(&b, "Музыка").unwrap();
+        let films_b = group_named(&b, "Films").unwrap();
+        b.group_reorder(films_b.id, Some(music_b.id)).unwrap();
+        b.group_set_sort(music_b.id, "title").unwrap();
+        let remote = a.export_sync_doc().unwrap();
+        let local = b.export_sync_doc().unwrap();
+        assert_ne!(
+            serde_json::to_value(&remote).unwrap(),
+            serde_json::to_value(&local).unwrap(),
+            "фикстура: дословный JSON машин расходится"
+        );
+        let norm = b.normalize_sync_doc_for_compare(&remote, &local);
+        assert!(
+            sync_docs_equal(&remote, &norm),
+            "несущие данные равны — push не нужен"
+        );
+        // реальное расхождение — по-прежнему push
+        b.bookmark_add_to("https://three.example/", "3", None)
+            .unwrap();
+        let local = b.export_sync_doc().unwrap();
+        let norm = b.normalize_sync_doc_for_compare(&remote, &local);
+        assert!(!sync_docs_equal(&remote, &norm));
+    }
+
+    /// duopulse-258: цепочка переименований (X→Y→Z на A), влитая за один
+    /// круг на отставшей машине, раскручивается на месте до конечного имени —
+    /// подгруппа та же, членства на месте.
+    #[test]
+    fn sync_doc_rename_chain_settles_in_place() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let x = a.group_add("X", None).unwrap();
+        let sub = a.group_add("Подгруппа", Some(x.id)).unwrap();
+        let url = "https://s.example/";
+        a.bookmark_add_to(url, "S", Some(sub.id)).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        let sub_b = group_named(&b, "Подгруппа").unwrap().id;
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_rename(x.id, "Y").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_rename(x.id, "Z").unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert!(group_named(&b, "X").is_none());
+        assert!(group_named(&b, "Y").is_none(), "промежуточное имя не осталось папкой");
+        let z = group_named(&b, "Z").unwrap();
+        let sub_after = group_named(&b, "Подгруппа").unwrap();
+        assert_eq!(sub_after.id, sub_b, "подгруппа та же");
+        assert_eq!(sub_after.parent_id, Some(z.id));
+        assert_eq!(member_groups(&b, url), vec!["Подгруппа"]);
+        // документы машин равны по смыслу — лишнего push нет
+        let ra = a.export_sync_doc().unwrap();
+        let rb = b.export_sync_doc().unwrap();
+        assert!(sync_docs_equal(&ra, &b.normalize_sync_doc_for_compare(&ra, &rb)));
+    }
+
+    /// duopulse-258: документ старой версии (без времени переноса)
+    /// по-прежнему вкладывает группы без времени, но не может ни вывести
+    /// группу из папки, ни отменить свежий перенос другой машины.
+    #[test]
+    fn sync_doc_legacy_parent_claims_nest_only() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        let hard = a.group_add("Hard", Some(music.id)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_move(hard.id, None).unwrap();
+        // документ «старой версии»: Hard ещё в «Музыке», времени переноса нет
+        let mut legacy = a.export_sync_doc().unwrap();
+        for g in &mut legacy.groups {
+            g.parent_at = 0;
+            if g.name == "Hard" {
+                g.parent = Some("Музыка".to_string());
+            }
+        }
+        b.merge_sync_doc(&legacy).unwrap();
+        assert_eq!(
+            parent_named(&b, "Hard").as_deref(),
+            Some("Музыка"),
+            "вложенность из документа без времени работает как раньше"
+        );
+        // свежий перенос A доезжает и закрепляется временем
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert_eq!(parent_named(&b, "Hard"), None, "B: перенос доехал");
+        // устаревший документ без времени не возвращает папку на место
+        b.merge_sync_doc(&legacy).unwrap();
+        assert_eq!(parent_named(&b, "Hard"), None, "B: перенос не откатился");
+        a.merge_sync_doc(&legacy).unwrap();
+        assert_eq!(parent_named(&a, "Hard"), None, "A: перенос не откатился");
+    }
+
+    /// duopulse-258: свежее устройство получает папку, когда-то выведенную
+    /// в корень, вместе со временем переноса — устаревший документ третьей
+    /// машины (папка ещё в старом родителе) не вкладывает её обратно.
+    #[test]
+    fn sync_doc_fresh_device_keeps_move_to_root_against_stale_doc() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let c = HistoryStore::open_in_memory().unwrap();
+        let music = a.group_add("Музыка", None).unwrap();
+        let hard = a.group_add("Hard", Some(music.id)).unwrap();
+        let first = a.export_sync_doc().unwrap();
+        b.merge_sync_doc(&first).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_move(hard.id, None).unwrap();
+        // B не синкалась: её документ держит Hard в «Музыке»
+        let stale_b = b.export_sync_doc().unwrap();
+
+        c.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        assert_eq!(parent_named(&c, "Hard"), None, "C: папка в корне");
+        c.merge_sync_doc(&stale_b).unwrap();
+        assert_eq!(parent_named(&c, "Hard"), None, "C: устаревший документ не вложил обратно");
+    }
+
+    /// duopulse-258: подсказка переименования переживает документ старой
+    /// версии (serde роняет незнакомое поле): при равном времени надгробия
+    /// слияние держит имеющуюся подсказку.
+    #[test]
+    fn sync_doc_rename_hint_survives_legacy_doc() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let x = a.group_add("X", None).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap())
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.group_rename(x.id, "Y").unwrap();
+        let hinted = a.export_sync_doc().unwrap();
+        let mut legacy = hinted.clone();
+        for t in &mut legacy.tombstones {
+            t.renamed_to = None;
+        }
+        b.merge_sync_doc(&hinted).unwrap();
+        assert!(group_named(&b, "Y").is_some(), "переименована на месте");
+        b.merge_sync_doc(&legacy).unwrap();
+        let hint = b
+            .export_sync_doc()
+            .unwrap()
+            .tombstones
+            .into_iter()
+            .find(|t| t.kind == TOMBSTONE_GROUP && t.key == "X")
+            .expect("надгробие старого имени на месте");
+        assert_eq!(hint.renamed_to.as_deref(), Some("Y"), "подсказка не потеряна");
+    }
+
+    /// duopulse-258: надгробие без подсказки (старая версия переименовала
+    /// дефолтную группу на другой машине) не убивает группу по умолчанию —
+    /// приёмник Ctrl+D остаётся на месте.
+    #[test]
+    fn sync_doc_plain_tombstone_spares_default_group() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        let doc = BookmarkSyncDoc {
+            v: 1,
+            bookmarks: Vec::new(),
+            groups: Vec::new(),
+            tombstones: vec![SyncTombstone {
+                kind: TOMBSTONE_GROUP.to_string(),
+                key: "Избранное".to_string(),
+                deleted_at: i64::MAX / 2,
+                renamed_to: None,
+            }],
+        };
+        store.merge_sync_doc(&doc).unwrap();
+        let def = store
+            .group_list()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.is_default)
+            .expect("дефолтная группа жива");
+        assert_eq!(def.name, "Избранное");
+        store
+            .bookmark_add_to("https://d.example/", "D", None)
+            .unwrap();
+        assert_eq!(member_groups(&store, "https://d.example/"), vec!["Избранное"]);
+    }
+
+    /// duopulse-258: профиль до колонок parent_at/renamed_to открывается —
+    /// миграции ALTER'ом, группы, вложенность и надгробия на месте.
+    #[test]
+    fn opens_profile_without_parent_at_and_rename_hint() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE bookmarks(
+                 id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE,
+                 title TEXT NOT NULL DEFAULT '', added_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE bookmark_groups(
+                 id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                 position INTEGER NOT NULL DEFAULT 0,
+                 sort_by TEXT NOT NULL DEFAULT 'manual',
+                 is_default INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL,
+                 parent_id INTEGER REFERENCES bookmark_groups(id) ON DELETE CASCADE);
+             CREATE TABLE bookmark_group_items(
+                 group_id INTEGER NOT NULL REFERENCES bookmark_groups(id) ON DELETE CASCADE,
+                 bookmark_id INTEGER NOT NULL REFERENCES bookmarks(id) ON DELETE CASCADE,
+                 position INTEGER NOT NULL DEFAULT 0,
+                 added_at INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY(group_id, bookmark_id));
+             CREATE TABLE sync_tombstones(
+                 kind TEXT NOT NULL, key TEXT NOT NULL, deleted_at INTEGER NOT NULL,
+                 PRIMARY KEY(kind, key));
+             INSERT INTO bookmark_groups(id, name, position, is_default, created_at)
+                 VALUES (1, 'Избранное', 0, 1, 10);
+             INSERT INTO bookmark_groups(id, name, position, created_at, parent_id)
+                 VALUES (2, 'Music', 1, 20, NULL), (3, 'Hard', 2, 30, 2);
+             INSERT INTO sync_tombstones(kind, key, deleted_at)
+                 VALUES ('group', 'Музыка', 25);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let store = HistoryStore::connect(conn).unwrap();
+        let hard = group_named(&store, "Hard").unwrap();
+        assert_eq!(hard.parent_id, Some(2), "вложенность старого профиля сохранена");
+        let doc = store.export_sync_doc().unwrap();
+        let hard_doc = doc.groups.iter().find(|g| g.name == "Hard").unwrap();
+        assert_eq!(hard_doc.parent_at, 0, "время родителя неизвестно");
+        assert_eq!(doc.tombstones[0].renamed_to, None, "старое надгробие без подсказки");
+        // переименование пишет подсказку, документ её несёт
+        store.group_rename(3, "Hardcore").unwrap();
+        let doc = store.export_sync_doc().unwrap();
+        let hint = doc
+            .tombstones
+            .iter()
+            .find(|t| t.key == "Hard")
+            .unwrap();
+        assert_eq!(hint.renamed_to.as_deref(), Some("Hardcore"));
+    }
+
     /// Сортировка группы: manual — позиции (bookmark_move/drag&drop),
     /// title — по имени без учёта регистра, added — свежие первыми.
     #[test]
@@ -4229,6 +4987,7 @@ mod tests {
                 kind: TOMBSTONE_MEMBER.to_string(),
                 key: member_tombstone_key("Избранное", url),
                 deleted_at: 5,
+                renamed_to: None,
             }],
         };
         let st = store.merge_sync_doc(&doc).unwrap();

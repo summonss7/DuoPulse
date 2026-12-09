@@ -29,7 +29,12 @@
 //! по url, группы — по имени, удаление — надгробием
 //! (history::HistoryStore::merge_sync_doc). Триггеры синка: старт после
 //! восстановления сессии, локальные правки паролей/закладок (дебаунс 3 с,
-//! бэкофф при ошибках 30 с → 10 мин) и кнопка в настройках (aila.sync_now).
+//! бэкофф при ошибках 30 с → 10 мин), кнопка в настройках (aila.sync_now) и
+//! периодический круг (duopulse-258: без правок устройство чужие изменения не
+//! подтягивало — группа, созданная на другом устройстве, не появлялась, пока
+//! локально не тронешь закладки). Круги паролей и закладок не зависят друг
+//! от друга (duopulse-258: ошибка парольного хранилища обрывала и закладки).
+//! Изменившее закладки слияние сообщает UI событием history:changed.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -54,6 +59,9 @@ const KEY_BOOKMARKS: &str = "bookmarks";
 const PBKDF2_ITERS: u32 = 600_000;
 /// Дебаунс авто-синка после локальных правок.
 const SYNC_DEBOUNCE: Duration = Duration::from_secs(3);
+/// Периодический круг синка (duopulse-258): подтянуть правки других
+/// устройств, когда локальных правок нет.
+const SYNC_PERIOD: Duration = Duration::from_secs(300);
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -178,6 +186,8 @@ pub struct AilaAccount {
     profile_dir: PathBuf,
     session: Mutex<Option<Session>>,
     ctl_pair: (Mutex<WorkerCtl>, Condvar),
+    /// Ручка приложения (set_app на старте): эмит событий UI из воркера.
+    app: Mutex<Option<tauri::AppHandle>>,
 }
 
 fn http_agent() -> ureq::Agent {
@@ -269,6 +279,30 @@ impl AilaAccount {
             profile_dir: profile_dir.to_path_buf(),
             session: Mutex::new(None),
             ctl_pair: (Mutex::new(WorkerCtl::default()), Condvar::new()),
+            app: Mutex::new(None),
+        }
+    }
+
+    /// Ручка приложения для событий UI (задаётся на старте, до воркера).
+    pub fn set_app(&self, app: tauri::AppHandle) {
+        *self.app.lock().unwrap() = Some(app);
+    }
+
+    /// Сообщить UI о фоновом изменении закладок (duopulse-258): слияние
+    /// принесло/убрало группы, закладки или членства — строка закладок,
+    /// страница управления, панель папки и экран телефона перечитывают
+    /// данные (прежде узнавали лишь при локальной правке или смене вкладки).
+    fn notify_history_changed(&self, stats: &crate::history::BookmarkMergeStats) {
+        let app = self.app.lock().unwrap().clone();
+        if let Some(app) = app {
+            use tauri::Emitter;
+            let _ = app.emit(
+                crate::history::HISTORY_CHANGED_EVENT,
+                &crate::history::HistoryChanged {
+                    applied: stats.applied,
+                    removed: stats.removed,
+                },
+            );
         }
     }
 
@@ -326,8 +360,9 @@ impl AilaAccount {
     }
 
     /// Воркер авто-синка: ждёт «грязно» (правки паролей/закладок/вход/повтор
-    /// ошибки), дебаунсит, синкает оба хранилища; при ошибке — бэкофф 30с →
-    /// 2м → 10м (правка за это время будит воркер сразу).
+    /// ошибки) или истечения периода SYNC_PERIOD, дебаунсит, синкает оба
+    /// хранилища; при ошибке — бэкофф 30с → 2м → 10м (правка за это время
+    /// будит воркер сразу).
     pub fn start_worker(
         self: &Arc<Self>,
         passwords: Arc<PasswordStore>,
@@ -339,7 +374,14 @@ impl AilaAccount {
             loop {
                 let mut ctl = lock.lock().unwrap();
                 while !ctl.dirty {
-                    ctl = cvar.wait(ctl).unwrap();
+                    // без правок — периодический круг (duopulse-258): чужие
+                    // изменения подтягиваются сами, а не при первой же
+                    // локальной правке
+                    let (c2, timeout) = cvar.wait_timeout(ctl, SYNC_PERIOD).unwrap();
+                    ctl = c2;
+                    if timeout.timed_out() {
+                        ctl.dirty = true;
+                    }
                 }
                 ctl.dirty = false;
                 drop(ctl);
@@ -489,8 +531,9 @@ impl AilaAccount {
     /// `normalize` — необязательная нормализация локального документа под
     /// состав удалённого перед сравнением (duopulse-238: без неё смешанные
     /// версии — поле, которого старая сторона не знает — перезаливали бы
-    /// документ каждый круг без изменения данных). Ответ — (записей было в
-    /// облаке, push?, revision после круга).
+    /// документ каждый круг без изменения данных); `same` — сравнение
+    /// «по смыслу» нормализованного локального с удалённым (нет — дословный
+    /// JSON). Ответ — (записей было в облаке, push?, revision после круга).
     fn appdata_round<D, F>(
         agent: &ureq::Agent,
         server: &str,
@@ -499,6 +542,7 @@ impl AilaAccount {
         sync_key: &[u8; 32],
         count_of: impl Fn(&D) -> u64,
         normalize: Option<&dyn Fn(&D, &D) -> D>,
+        same: Option<&dyn Fn(&D, &D) -> bool>,
         mut merge: F,
     ) -> Result<(u64, bool, u64), String>
     where
@@ -529,7 +573,14 @@ impl AilaAccount {
         let same_as_remote = match (&remote_doc, normalize) {
             (Some(r), Some(norm)) => {
                 let local_norm = norm(r, &local_doc);
-                serde_json::to_value(r).ok() == serde_json::to_value(&local_norm).ok()
+                match same {
+                    // «по смыслу» в каноническом порядке (duopulse-258):
+                    // порядок групп/членств — локальные позиции машин
+                    Some(eq) => eq(r, &local_norm),
+                    None => {
+                        serde_json::to_value(r).ok() == serde_json::to_value(&local_norm).ok()
+                    }
+                }
             }
             (Some(r), None) => {
                 serde_json::to_value(r).ok() == serde_json::to_value(&local_doc).ok()
@@ -601,8 +652,9 @@ impl AilaAccount {
     }
 
     /// Один круг синхронизации обоих хранилищ: пароли, затем закладки.
-    /// Ошибка первого прерывает круг (бэкофф повторит оба; слияния
-    /// идемпотентны). Возвращает статистику паролей (в облаке, применено,
+    /// Ошибка любого прерывает круг (бэкофф повторит оба; слияния
+    /// идемпотентны), но закладки синкаются и при ошибке паролей. Возвращает
+    /// статистику паролей (в облаке, применено,
     /// конфликтов, push?, revision) и закладок (в облаке, применено, push?).
     fn sync_round(
         self: &Arc<Self>,
@@ -622,13 +674,14 @@ impl AilaAccount {
         let agent = http_agent();
         // --- пароли (ключ "passwords") ---
         let mut pw_stats = crate::passwords::MergeStats::default();
-        let (pw_pulled, pw_pushed, revision) = Self::appdata_round::<VaultDoc, _>(
+        let passwords_round = Self::appdata_round::<VaultDoc, _>(
             &agent,
             &server,
             &token,
             KEY_PASSWORDS,
             &sync_key,
             |d: &VaultDoc| d.logins.len() as u64,
+            None,
             None,
             |remote| {
                 if let Some(d) = remote {
@@ -640,10 +693,13 @@ impl AilaAccount {
                     never_save: passwords.never_save_origins()?,
                 })
             },
-        )?;
+        );
         // --- закладки (ключ "bookmarks", этап 5 duopulse-111) ---
+        // Круг закладок идёт и при ошибке круга паролей (duopulse-258): прежде
+        // любая ошибка парольного хранилища (битый ключ, сеть) обрывала круг,
+        // и закладки устройства не уезжали в облако вовсе.
         let mut bm_stats = crate::history::BookmarkMergeStats::default();
-        let (bm_pulled, bm_pushed, _bm_revision) = Self::appdata_round::<BookmarkSyncDoc, _>(
+        let bookmarks_round = Self::appdata_round::<BookmarkSyncDoc, _>(
             &agent,
             &server,
             &token,
@@ -653,17 +709,36 @@ impl AilaAccount {
             // сравнение «по смыслу» (duopulse-238): документ старой версии
             // не несёт members/надгробий member, время дефолтной группы —
             // локальная справка машины; локальный нормализуется под состав
-            // удалённого, чтобы не перезаливать облако каждый круг
+            // удалённого, чтобы не перезаливать облако каждый круг;
+            // duopulse-258 — обе стороны в каноническом порядке (позиции
+            // групп/членств и режим сортировки — локальный выбор машины)
             Some(&|r: &BookmarkSyncDoc, l: &BookmarkSyncDoc| {
                 history.normalize_sync_doc_for_compare(r, l)
             }),
+            Some(&|r: &BookmarkSyncDoc, l: &BookmarkSyncDoc| {
+                crate::history::sync_docs_equal(r, l)
+            }),
             |remote| {
                 if let Some(d) = remote {
-                    bm_stats = history.merge_sync_doc(d)?;
+                    // статистика суммируется: в конфликте (409) слияние идёт
+                    // дважды — событие UI должно увидеть оба изменения
+                    let st = history.merge_sync_doc(d)?;
+                    bm_stats.applied += st.applied;
+                    bm_stats.removed += st.removed;
                 }
                 history.export_sync_doc()
             },
-        )?;
+        );
+        // слияние изменило закладки — UI перечитывает (даже если push затем
+        // не удался: локально изменения уже применены)
+        if bm_stats.applied > 0 || bm_stats.removed > 0 {
+            self.notify_history_changed(&bm_stats);
+        }
+        let ((pw_pulled, pw_pushed, revision), (bm_pulled, bm_pushed, _bm_revision)) =
+            match (passwords_round, bookmarks_round) {
+                (Ok(pw), Ok(bm)) => (pw, bm),
+                (Err(e), _) | (_, Err(e)) => return Err(e),
+            };
         let mut guard = self.session.lock().unwrap();
         eprintln!(
             "[aila] круг: пароли pulled={pw_pulled} applied={} conflicts={} pushed={pw_pushed} rev={revision}; \
@@ -862,11 +937,13 @@ mod tests {
                 sort_by: "manual".into(),
                 created_at: 1,
                 parent: None,
+                parent_at: 0,
             }],
             tombstones: vec![SyncTombstone {
                 kind: "bookmark".into(),
                 key: "https://gone.example/".into(),
                 deleted_at: 3,
+                renamed_to: None,
             }],
         };
         let bm_key = bookmarks_key_of(&key(1));

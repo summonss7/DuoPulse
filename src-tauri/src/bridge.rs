@@ -1156,6 +1156,20 @@ impl BridgeEvent for UiLangChangedEvent {
     type Payload = UiLangChanged;
 }
 
+/// history:changed (duopulse-258): фоновое слияние закладок аккаунта Aila
+/// изменило локальное хранилище (пришли/ушли группы, закладки, членства) —
+/// строка закладок, страница управления, панель папки и экран телефона
+/// перечитывают данные. Эмитит воркер синка (aila.rs) по ручке приложения;
+/// груз и имя — общие с мобильной веткой crate::history.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct HistoryChangedEvent;
+
+impl BridgeEvent for HistoryChangedEvent {
+    const NAME: &'static str = crate::history::HISTORY_CHANGED_EVENT;
+    type Payload = crate::history::HistoryChanged;
+}
+
 /// tabs:updated: снапшот списка вкладок после любого изменения (открытие/
 /// закрытие/переключение/переход/заголовок) — таб-бар перерисовывается им
 /// (задача 1.2).
@@ -1473,6 +1487,7 @@ pub fn contract_json() -> serde_json::Value {
             "subtitles:asr_progress": { "payload": schema!(crate::asr::pipeline::SubtitlesAsrProgress) },
             "updater:check_done": { "payload": schema!(crate::updater::UpdaterCheckResult) },
             "settings:ui_lang_changed": { "payload": schema!(UiLangChanged) },
+            "history:changed": { "payload": schema!(crate::history::HistoryChanged) },
             "passwords:save_prompt": { "payload": schema!(PasswordsSavePrompt) },
             "auth:challenge": { "payload": schema!(crate::auth::AuthChallengeView) },
             "download:progress": { "payload": schema!(crate::download::DownloadProgress) },
@@ -1613,6 +1628,10 @@ fn event_names_match_registry() {
             (
                 <UiLangChangedEvent as BridgeEvent>::NAME,
                 schema!(UiLangChanged),
+            ),
+            (
+                <HistoryChangedEvent as BridgeEvent>::NAME,
+                schema!(crate::history::HistoryChanged),
             ),
         ]
         .into_iter()
