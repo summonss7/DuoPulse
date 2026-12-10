@@ -1578,6 +1578,98 @@ fn parse_set_state(value: &serde_json::Value) -> subtitles::service::TabSubtitle
     st
 }
 
+/// Чистая Chrome-идентичность вкладки (duopulse-259, жалоба «Електронний суд
+/// через Дію — DB_ERROR»): дефолтный UA WebView2 несёт токен «Edg/<v>», а
+/// client hints sec-ch-ua — бренды «Microsoft Edge»/«Microsoft Edge
+/// WebView2». Хосты с анти-бот-защитой (хаб Дії id.gov.ua) отвергают такой
+/// фингерпринт заглушкой «DB ERROR» — в Chrome тот же флоу работает; смена
+/// одной UA-строки не помогает (WAF смотрит на связку UA + sec-ch-ua —
+/// замер зондом dp259: чистый UA с брендами WebView2 всё ещё DB_ERROR,
+/// чистые Chrome-бренды принимаются). SetUserAgent чистит UA-строку, но
+/// ЗАМЕТНО не трогает client hints — потому вторым шагом override DevTools-
+/// протоколом (Emulation.setUserAgentOverride: UA + бренды одним пакетом).
+/// Версии — из дефолтного UA рантайма (движок WebView2 свой, номер не
+/// завышен). Первый запрос новой вкладки успевает уйти до применения
+/// (стартовый URL грузится с созданием) — флоу авторизации это не задевает:
+/// критичные переходы (id.court.gov.ua → id.gov.ua) идут тем же документом.
+/// Выключатель стендов (A/B): DUOPULSE_CHROME_IDENTITY=0.
+/// duopulse-259: разбор дефолтного UA WebView2 для Chrome-идентичности
+/// (чистая функция ради тестов): (UA без токенов «Edg/<v>», major, full).
+/// None — маркера Chrome нет, подменять нечего.
+#[cfg(windows)]
+fn chrome_identity_from_ua(ua: &str) -> Option<(String, String, String)> {
+    let cleaned: String = ua
+        .split(' ')
+        .filter(|t| !t.starts_with("Edg/"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (_, rest) = cleaned.split_once("Chrome/")?;
+    let ver: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let major = ver.split('.').next()?.to_string();
+    let full = if ver.is_empty() { format!("{major}.0.0.0") } else { ver };
+    Some((cleaned, major, full))
+}
+
+#[cfg(windows)]
+unsafe fn apply_chrome_identity(core: &ICoreWebView2) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
+    use windows_core::{HSTRING, Interface, PWSTR};
+
+    if std::env::var("DUOPULSE_CHROME_IDENTITY")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let Ok(settings) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) else {
+        return;
+    };
+    let mut ua_pw = PWSTR::null();
+    if settings.UserAgent(&mut ua_pw).is_err() {
+        return;
+    }
+    let ua = webview2_com::CoTaskMemPWSTR::from(ua_pw).to_string();
+    let Some((cleaned, major, full)) = chrome_identity_from_ua(&ua) else {
+        return;
+    };
+    if cleaned != ua && settings.SetUserAgent(&HSTRING::from(cleaned.as_str())).is_err() {
+        return;
+    }
+    let params = serde_json::json!({
+        "userAgent": cleaned,
+        "userAgentMetadata": {
+            "brands": [
+                { "brand": "Chromium", "version": major },
+                { "brand": "Google Chrome", "version": major },
+                { "brand": "Not.A/Brand", "version": "24" },
+            ],
+            "fullVersionList": [
+                { "brand": "Chromium", "version": full },
+                { "brand": "Google Chrome", "version": full },
+                { "brand": "Not.A/Brand", "version": "24.0.0.0" },
+            ],
+            "fullVersion": full,
+            "platform": "Windows",
+            "platformVersion": "19.0.0",
+            "architecture": "x86",
+            "model": "",
+            "mobile": false,
+            "bitness": "64",
+            "wow64": false,
+        },
+    });
+    if let Err(e) = core.CallDevToolsProtocolMethod(
+        &HSTRING::from("Emulation.setUserAgentOverride"),
+        &HSTRING::from(params.to_string()),
+        &webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+    ) {
+        eprintln!("chrome-identity: setUserAgentOverride: {e}");
+    }
+}
+
 /// Полный набор COM-обработчиков для каждой вкладки: сетевой перехват M0 +
 /// блокировщик (задача 2.1), аутентификация прокси (1.8), сообщения content
 /// (горячие клавиши, 1.2), разогрев косметики (карточка 044). tab_id — вкладка-
@@ -1593,6 +1685,7 @@ pub(crate) unsafe fn install_content_handlers(
     let controller = wv.controller();
     let core: ICoreWebView2 = controller.CoreWebView2().expect("CoreWebView2 вкладки");
     let env: ICoreWebView2Environment = wv.environment();
+    apply_chrome_identity(&core);
     install_request_blocker(&core, &env, app, tab_id);
     install_frame_scriptlets(&core, app);
     install_content_messaging(&core, app, tab_id);
@@ -2255,7 +2348,7 @@ fn window_title(version: &str, build_unix: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_unix_stamp, shell_arg_candidate, shell_arg_url, window_title};
+    use super::{build_unix_stamp, chrome_identity_from_ua, shell_arg_candidate, shell_arg_url, window_title};
     use chrono::TimeZone;
 
     #[test]
@@ -2339,5 +2432,36 @@ mod tests {
     fn build_stamp_parses_env() {
         // build.rs всегда кладёт число — парсинг не должен молча давать 0
         assert!(build_unix_stamp() > 0);
+    }
+
+    // duopulse-259: разбор UA для Chrome-идентичности (чистка «Edg/<v>» +
+    // версии для client hints — см. apply_chrome_identity)
+    #[test]
+    fn chrome_identity_strips_edge_token() {
+        let (cleaned, major, full) = chrome_identity_from_ua(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+        )
+        .expect("UA WebView2 разбирается");
+        assert_eq!(
+            cleaned,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        );
+        assert_eq!(major, "158");
+        assert_eq!(full, "158.0.0.0");
+    }
+
+    #[test]
+    fn chrome_identity_plain_ua_unchanged() {
+        // уже чистая Chrome-строка: cleaned == ua (вызывающий всё равно
+        // применит override — client hints могли остаться WebView)
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let (cleaned, major, _) = chrome_identity_from_ua(ua).expect("Chrome/ есть");
+        assert_eq!(cleaned, ua);
+        assert_eq!(major, "131");
+        // без маркера Chrome — подменять нечего
+        assert!(chrome_identity_from_ua("curl/8.9.1").is_none());
     }
 }

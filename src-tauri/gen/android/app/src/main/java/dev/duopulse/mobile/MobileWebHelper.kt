@@ -431,6 +431,20 @@ object MobileWebHelper {
       "(KHTML, like Gecko) Chrome/$ver.0.0.0 Safari/537.36"
   }
 
+  /** Чистый мобильный Chrome UA из дефолтного WebView (duopulse-259, жалоба
+   *  «мобильная версия YouTube, вход в аккаунт: браузер не поддерживается и
+   *  опасный»): маркеры «Version/4.0» и «wv» выдают ВСТАВЛЕННЫЙ браузер —
+   *  Google на страницах входа (accounts.google.com) отвечает
+   *  интерстишлом «Этот браузер или приложение могут быть небезопасными».
+   *  Маркеры убраны — весь мобильный профиль (YouTube в мобильном режиме и
+   *  страницы входа Google) ходит одним чистым фингерпринтом Chrome
+   *  (duopulse-247: выдача и использование кук в одинаковой «одежде»);
+   *  номер Chrome — свой из дефолтной строки. */
+  private fun cleanWebViewUa(base: String): String =
+    base
+      .replace(" Version/4.0", "")
+      .replace("; wv", "")
+
   /** Целевой UA для адреса (duopulse-192): YouTube в «расширенном» режиме —
    *  десктопный (вис 191 был у пары «десктопный Polymer + мобильный UA»),
    *  всё прочее — дефолтный мобильный. duopulse-247 (жалоба «постоянно
@@ -1680,8 +1694,13 @@ object MobileWebHelper {
     // первой отрисовки сайта, как старт приложения
     wv.setBackgroundColor(Color.parseColor("#0a0e17"))
     // дефолтный (мобильный) UA WebView (duopulse-192): база переключения
-    // на десктопный для «расширенного» YouTube и обратно
-    defaultUa = wv.settings.userAgentString
+    // на десктопный для «расширенного» YouTube и обратно. duopulse-259:
+    // маркеры встроенного браузера («Version/4.0»/«wv») чистим ДО первого
+    // запроса — Google-вход в мобильном режиме не должен видеть WebView
+    // (интерстишл «браузер не поддерживается / может быть небезопасным»);
+    // ставим очищенный сразу, чтобы стартовая навигация уже шла с ним.
+    defaultUa = cleanWebViewUa(wv.settings.userAgentString)
+    wv.settings.userAgentString = defaultUa
     wv.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         // всё открываем в оверлее (youtube/m.youtube/music.youtube — их
