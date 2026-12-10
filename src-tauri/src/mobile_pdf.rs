@@ -13,9 +13,12 @@
 
 use serde::Serialize;
 
-/// Размер куска mobile_pdf_chunk: 512 КБ → ~700 КБ base64 на вызов IPC —
-/// десятки вызовов на документ без пиков памяти JNI.
-pub const CHUNK_LEN: u64 = 512 * 1024;
+/// Размер куска mobile_pdf_chunk: 512 КБ без двух байт — кратен трём:
+/// промежуточные куски кодируются БЕЗ padding, «=» бывает только у
+/// последнего (склейка кусков остаётся валидным base64 — страховка
+/// формата, duopulse-260); ~700 КБ base64 на вызов IPC — десятки вызовов
+/// на документ без пиков памяти JNI.
+pub const CHUNK_LEN: u64 = 512 * 1024 - 2;
 
 /// Разрешённый путь mobile_pdf_chunk: файл *.pdf непосредственно в папке
 /// «pdf» внутри «cache» (внутренний /data/user/0/<pkg>/cache/pdf или
@@ -70,20 +73,36 @@ pub fn mobile_pdf_take() -> Result<Option<PdfPending>, String> {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub fn mobile_pdf_chunk(path: String, offset: u64) -> Result<PdfChunk, String> {
+    use std::io::{Read, Seek, SeekFrom};
     if !is_pdf_cache_path(&path) {
         return Err(format!("путь вне cache/pdf: {path}"));
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("прочитать {path}: {e}"))?;
-    let total = bytes.len() as u64;
+    // duopulse-260: читаем СВОЙ кусок позиционно — прежний fs::read брал
+    // весь файл на каждый кусок (квадрат от размера: 20 МБ → 40 перечитываний).
+    let mut f = std::fs::File::open(&path).map_err(|e| format!("прочитать {path}: {e}"))?;
+    let total = f
+        .metadata()
+        .map_err(|e| format!("прочитать {path}: {e}"))?
+        .len();
     if offset >= total {
         return Err(format!("offset {offset} за концом файла ({total})"));
     }
-    let start = offset as usize;
-    let end = (start + CHUNK_LEN as usize).min(bytes.len());
-    let data = crate::subtitles::fonts::base64(&bytes[start..end]);
+    f.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("прочитать {path}: {e}"))?;
+    let want = CHUNK_LEN.min(total - offset) as usize;
+    let mut buf = vec![0u8; want];
+    let mut got = 0;
+    while got < want {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) => return Err(format!("прочитать {path}: {e}")),
+        }
+    }
+    let data = crate::subtitles::fonts::base64(&buf[..got]);
     Ok(PdfChunk {
         data,
-        next: end as u64,
+        next: offset + got as u64,
         total,
     })
 }

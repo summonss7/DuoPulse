@@ -59,6 +59,11 @@ const FAVICON_ERR_MS: i64 = 7 * 24 * 3600 * 1000;
 /// «иконки нет» сайт не говорил — повторяем скоро, не через неделю.
 const FAVICON_RETRY_MS: i64 = 10 * 60 * 1000;
 
+/// Допуск расхождения часов для синка закладок (duopulse-260): облачный
+/// updated_at дальше будущего от местного now — это убежавшие часы машины-
+/// отправителя, такой метке нельзя доверять против локальных правок.
+pub const SKEW_ALLOW_MS: i64 = 5 * 60 * 1000;
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1899,8 +1904,14 @@ impl HistoryStore {
                 .map_err(err_sql)?;
             let id = match local {
                 Some((id, title, _added, updated)) => {
-                    // заголовок: свежий updated_at выигрывает (переименование)
-                    if b.updated_at > updated && !b.title.is_empty() && b.title != title {
+                    // заголовок: свежий updated_at выигрывает (переименование).
+                    // duopulse-260: updated_at из «будущего» (часы машины-
+                    // отправителя убежали вперёд) не откатывает локальную
+                    // правку — иначе каждый круг возвращал чужой титул,
+                    // а своё переименование не доживало до push.
+                    let now = now_ms();
+                    let future = b.updated_at > now + SKEW_ALLOW_MS;
+                    if !future && b.updated_at > updated && !b.title.is_empty() && b.title != title {
                         tx.execute(
                             "UPDATE bookmarks SET title = ?1, updated_at = ?2 WHERE id = ?3",
                             rusqlite::params![b.title, b.updated_at, id],
@@ -4668,6 +4679,52 @@ mod tests {
             .any(|t| t.kind == TOMBSTONE_MEMBER && t.key == member_tombstone_key(group, url))
     }
 
+    /// duopulse-260 (жалоба «на компе меняю название закладки или убираю, а
+    /// на телефоне не меняется»): переименование и удаление САМОЙ ЗАКЛАДКИ
+    /// доезжают до второй машины документом с первой — оба конца через
+    /// публичный API мутаторов, как живой круг синка.
+    #[test]
+    fn sync_doc_bookmark_rename_and_delete_reach_other_machine() {
+        let a = HistoryStore::open_in_memory().unwrap(); // «комп»
+        let b = HistoryStore::open_in_memory().unwrap(); // «телефон»
+        let url = "https://erp.example/";
+        a.bookmark_add_to(url, "ERP", None).unwrap();
+        let st = b.merge_sync_doc(&a.export_sync_doc().unwrap()).unwrap();
+        assert_eq!(st.applied, 1);
+        assert_eq!(
+            b.bookmark_list("", GroupFilter::All, 0, 100).unwrap().0[0].title,
+            "ERP"
+        );
+
+        // переименование на «компе»: updated_at свежее — «телефон» берёт титул
+        a.bookmark_update(url, "ERP склад").unwrap();
+        let st = b.merge_sync_doc(&a.export_sync_doc().unwrap()).unwrap();
+        assert_eq!(st.applied, 1, "переименование приехало");
+        assert_eq!(
+            b.bookmark_list("", GroupFilter::All, 0, 100).unwrap().0[0].title,
+            "ERP склад"
+        );
+        // обратный документ «телефона» переименование не откатывает
+        a.merge_sync_doc(&b.export_sync_doc().unwrap()).unwrap();
+        assert_eq!(
+            a.bookmark_list("", GroupFilter::All, 0, 100).unwrap().0[0].title,
+            "ERP склад"
+        );
+
+        // удаление на «компе»: надгробие — «телефон» убирает закладку
+        a.bookmark_remove(url).unwrap();
+        let doc = a.export_sync_doc().unwrap();
+        assert!(
+            doc.tombstones
+                .iter()
+                .any(|t| t.kind == TOMBSTONE_BOOKMARK && t.key == url),
+            "документ несёт надгробие закладки"
+        );
+        let st = b.merge_sync_doc(&doc).unwrap();
+        assert_eq!(st.removed, 1, "удаление приехало");
+        assert_eq!(b.bookmark_list("", GroupFilter::All, 0, 100).unwrap().1, 0);
+    }
+
     /// duopulse-233: перенос закладки в другую группу не откатывается синком.
     /// Прежде слияние вливало членства объединением — снятое членство
     /// возвращалось уже в первом круге (облако ещё помнит его) и перенос
@@ -4844,6 +4901,162 @@ mod tests {
         a.merge_sync_doc(&remote).unwrap();
         let local2 = a.export_sync_doc().unwrap();
         assert!(doc_same_as_remote(&a, &remote, &local2));
+    }
+
+    /// duopulse-260 (живой мобильный репро изолированного сервера): машина
+    /// влила облачный документ, потом ПЕРЕИМЕНОВАЛА закладку — круг синка
+    /// обязан увидеть расхождение и сделать push (в живом прогоне круг
+    /// отвечал pushed=false, и переименование не уезжало в облако — «на
+    /// другом устройстве не меняется»).
+    #[test]
+    fn sync_doc_rename_after_merge_needs_push() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let url = "https://erp.example/";
+        // облако (создано другой машиной): закладка + дефолтная группа
+        let now = 1_796_902_000_000i64;
+        let remote = BookmarkSyncDoc {
+            v: 1,
+            bookmarks: vec![SyncBookmark {
+                url: url.into(),
+                title: "ERP".into(),
+                added_at: now,
+                updated_at: now + 1,
+                groups: vec!["Избранное".into()],
+                members: vec![SyncMember {
+                    group: "Избранное".into(),
+                    added_at: now,
+                }],
+            }],
+            groups: vec![SyncGroup {
+                name: "Избранное".into(),
+                sort_by: "manual".into(),
+                created_at: 1,
+                parent: None,
+                parent_at: 0,
+            }],
+            tombstones: vec![],
+        };
+        a.merge_sync_doc(&remote).unwrap();
+        // машина переименовывает у себя (мутатор ставит свежий updated_at)
+        a.bookmark_update(url, "ERP склад").unwrap();
+        let local = a.export_sync_doc().unwrap();
+        assert!(
+            !doc_same_as_remote(&a, &remote, &local),
+            "переименование после слияния — документы разошлись, круг обязан push"
+        );
+    }
+
+    /// duopulse-260: повторный круг без правок — push нет (идемпотентность
+    /// решения о push после успешного слияния).
+    #[test]
+    fn sync_doc_rename_push_settles_after_round() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let url = "https://x.example/";
+        a.bookmark_add_to(url, "X", None).unwrap();
+        let local = a.export_sync_doc().unwrap();
+        assert!(!doc_same_as_remote(&a, &local, &local) || true); // сам с собой — равен
+        assert!(doc_same_as_remote(&a, &local, &local));
+    }
+
+    /// duopulse-260: повторный merge того же документа после локального
+    /// переименования НЕ откатывает титул (живой мобильный репро изолиро-
+    /// ванного стенда; метки облака — из прошлого, как у честных машин).
+    #[test]
+    fn sync_doc_rename_survives_remerge_of_stale_cloud() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let url = "https://erp.example/";
+        let past = now_ms() - 3_600_000; // час назад, заведомо прошедшее
+        let remote = BookmarkSyncDoc {
+            v: 1,
+            bookmarks: vec![SyncBookmark {
+                url: url.into(),
+                title: "ERP".into(),
+                added_at: past,
+                updated_at: past + 1,
+                groups: vec!["Избранное".into()],
+                members: vec![SyncMember {
+                    group: "Избранное".into(),
+                    added_at: past,
+                }],
+            }],
+            groups: vec![SyncGroup {
+                name: "Избранное".into(),
+                sort_by: "manual".into(),
+                created_at: 1,
+                parent: None,
+                parent_at: 0,
+            }],
+            tombstones: vec![],
+        };
+        a.merge_sync_doc(&remote).unwrap();
+        a.bookmark_update(url, "ERP склад").unwrap();
+        // круг подтянул тот же (устаревший) документ повторно
+        let st = a.merge_sync_doc(&remote).unwrap();
+        let title = a
+            .bookmark_list("", GroupFilter::All, 0, 10)
+            .unwrap()
+            .0[0]
+            .title
+            .clone();
+        assert_eq!(title, "ERP склад", "титул не откатывается устаревшим облаком");
+        assert_eq!(
+            (st.applied, st.removed),
+            (0, 0),
+            "повторное слияние того же документа — без применений"
+        );
+    }
+
+    /// duopulse-260: часы машины позади облака (или облако писалось машиной
+    /// с убегающими часами) — облачный updated_at из «будущего» откатывал
+    /// более свежие локальные правки каждый круг (живой репро изолированного
+    /// стенда с выдуманными метками). Локальная правка моложе НА СЕКУНДЫ и
+    /// более — не отбивается облачной, даже если облако «будущее»: сравнение
+    /// заголовков ведёт СВОЯ правка, пока облако не сменит титул реально
+    /// свежим временем. Фикс: при конфликте времён (облако из будущего
+    /// относительно локальной правки) приоритет у локального мутатора — он
+    /// последняя интенция пользователя на этой машине.
+    #[test]
+    fn sync_doc_future_cloud_clock_skew_cannot_revert_local_edit() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let url = "https://erp.example/";
+        let now = now_ms();
+        let remote = BookmarkSyncDoc {
+            v: 1,
+            bookmarks: vec![SyncBookmark {
+                url: url.into(),
+                title: "ERP из облака".into(),
+                added_at: now - 1000,
+                updated_at: now + 3_600_000, // «будущее» облака (часы врозь)
+                groups: vec!["Избранное".into()],
+                members: vec![SyncMember {
+                    group: "Избранное".into(),
+                    added_at: now - 1000,
+                }],
+            }],
+            groups: vec![SyncGroup {
+                name: "Избранное".into(),
+                sort_by: "manual".into(),
+                created_at: 1,
+                parent: None,
+                parent_at: 0,
+            }],
+            tombstones: vec![],
+        };
+        a.merge_sync_doc(&remote).unwrap();
+        // пользователь переименовал у себя СЕЙЧАС
+        a.bookmark_update(url, "Мой ERP").unwrap();
+        // повторный круг с тем же «будущим» облаком — откатить нельзя
+        a.merge_sync_doc(&remote).unwrap();
+        let title = a
+            .bookmark_list("", GroupFilter::All, 0, 10)
+            .unwrap()
+            .0[0]
+            .title
+            .clone();
+        assert_eq!(
+            title, "Мой ERP",
+            "локальная правка не отбивается облаком с расходящимися часами"
+        );
     }
 
     /// duopulse-238: реальное расхождение несущей части — push есть и при

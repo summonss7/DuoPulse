@@ -32,11 +32,28 @@ export function turnPage(page: number, count: number, delta: number): number {
   return Math.min(count, Math.max(1, page + delta));
 }
 
-/** Сборка байтов документа из base64-кусков mobile_pdf_chunk. */
-export function assembleBytes(chunks: readonly string[]): Uint8Array {
-  const raw = atob(chunks.join(""));
+/** Декодирование одного base64-куска в байты. */
+function decodeBase64(s: string): Uint8Array {
+  const raw = atob(s);
   const out = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+/** Сборка байтов документа из base64-кусков mobile_pdf_chunk. Куски
+ *  декодируются ПО-ОТДЕЛЬНОСТИ: канал кодирует каждый кусок со своим
+ *  padding, и на документе больше одного куска (от ~512 КБ) склейка
+ *  оставляет «=» в середине строки — atob целиком падал
+ *  InvalidCharacterError, PDF не открывался вовсе (duopulse-260). */
+export function assembleBytes(chunks: readonly string[]): Uint8Array {
+  const parts = chunks.map(decodeBase64);
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
   return out;
 }
 

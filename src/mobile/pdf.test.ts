@@ -26,6 +26,30 @@ describe("assembleBytes", () => {
   it("пустой список — пустой документ", () => {
     expect(assembleBytes([]).length).toBe(0);
   });
+
+  it("склеивает куски с СОБСТВЕННЫМ padding у каждого (duopulse-260)", () => {
+    // мобильный канал кодирует каждый кусок независимо: 512 КБ не кратны
+    // трём — у промежуточных кусков свой «=». Прежняя склейка одним atob
+    // падала InvalidCharacterError на любом PDF больше одного куска —
+    // репро формы данных: кусок длиной % 3 = 1 (два «=») и % 3 = 2.
+    const bytes = new Uint8Array(500);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i & 0xff;
+    const pieces: number[] = [97, 173, 230]; // % 3 = 1, % 3 = 2, % 3 = 2
+    const chunks: string[] = [];
+    let at = 0;
+    for (const len of pieces) {
+      const b64 = btoa(String.fromCharCode(...bytes.subarray(at, at + len)));
+      chunks.push(b64);
+      at += len;
+    }
+    // каждый кусок сам по себе валиден, но склейка содержит «=» в середине
+    expect(chunks[0]).toMatch(/==$/);
+    expect(chunks[1]).toMatch(/=$/);
+    expect(() => atob(chunks.join(""))).toThrow(); // форма данных бага
+    const out = assembleBytes(chunks);
+    expect(out.length).toBe(bytes.length);
+    expect(out).toEqual(bytes);
+  });
 });
 
 describe("turnPage", () => {
