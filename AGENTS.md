@@ -24,8 +24,10 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
 
 1. Получив задание — прочитай карточку целиком; поставь status: in_progress и обнови
    updated (поля id и session не менять).
-2. Выполни задачу полностью; существенные шаги кратко фиксируй в «Журнале»; перед завершением
-   проверь КАЖДЫЙ критерий готовности по факту и отметь [x]; все отмечены — status: done;
+2. Выполни задачу полностью; существенные шаги кратко фиксируй в «Журнале»; каждый
+   выполненный критерий готовности отмечай [x] сразу по факту — по чек-листу
+   диспетчер и Aila показывают процент выполнения задания (scheduler-101);
+   перед завершением перепроверь КАЖДЫЙ критерий по факту; все отмечены — status: done;
    упёрся в блокер — status: blocked с причиной в журнале.
 3. Других больших задач вне карточки не начинай; выявленные работы — отдельными карточками
    в CARDS/ (status: todo, с конкретными критериями готовности). Номер и id новой карточки
@@ -528,6 +530,38 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   тексту/дескрипшену в дампе. Результат —
   e2e/mobile/webapps-install-smoke-last-run.json (gitignore,
   рантайм-артефакт). Скриншоты — %TEMP%/duopulse-250-*.png.
+
+- `e2e/mobile/applink-smoke.mjs` — стенд DEEP LINK'ов web-оверлея
+  (карточка 261, жалоба «суд: жму QR-код Дія.Підпис — предлагают установить
+  Дію, хотя она стоит и в Chrome работает»): id.gov.ua завернуть QR в
+  https://diia.app/… — VERIFIED App Link Дії; WebView не умеет App Links,
+  грузил страницу diia.app, чей JS по Android-UA редиректил на play.google.com
+  «установите Дію». Фикс (MobileWebHelper): openAppLink — клик по https-домену,
+  VERIFIED/SELECTED за другим приложением (API 31+, DomainVerificationManager,
+  только hasGesture — редиректы не выкидывают из оверлея), Google/YouTube —
+  рабочие поверхности DuoPulse (duoSurface); deepLink — intent://android-app://
+  через Intent.parseUri (BROWSABLE, component/selector обнулены,
+  browser_fallback_url декодер → loadWithUa, рынок пакета), незнакомые схемы —
+  ACTION_VIEW по resolveActivity (прежде белый список глотал их молча, сайт
+  доставал свой фолбэк «установите приложение»); vnd.youtube:VIDEO — встроенный
+  плеер, не приложение YouTube. Баннер установки ««null» можно установить…»
+  (org.json optString на null-поле манифеста) — optStr-санитайз
+  (MobileWebappsHelper). Смоук: debug-APK + CDP 9223 + локальная страница
+  (8896) с БОЛЬШИМИ ссылками под РЕАЛЬНЫЕ adb-тапы (App Link гейтится
+  hasGesture — JS-клик не жест; тап по CSS×dpr границам WebView из
+  uiautomator-дампа, паттерн 236), 9 проверок: http-сёрфинг жив (регресс),
+  google.com-клик не улетает в Chrome-приложение, intent://-фолбэк в оверлее,
+  intent://→market поднимает Play Store (topResumedActivity, cold-start
+  небыстрый — до 45 с; BACK возвращает), custom-схема без приложения —
+  тишина, vnd.youtube:ID — хук __duopulseOpenVideo + омнибокс watch?v= +
+  оверлей спрятан, манифест {"name": null} — баннер с именем из <title> (pm
+  clear на старте: память webapps-suggest.json одноразовая по хосту),
+  diia.app без Дії — остаётся в оверлее (модель жалобы: с Дієй клик уходит в
+  приложение — positive-ветка проверена SDK-сигнатурами javap android-37 и
+  телефоном Артёма). Ловушка: цель CDP переживает навигацию — адрес diia.app
+  читай ЖИВЫМ соединением (overlayPage по ?r= цель теряет), мёртвые цели
+  висят в /json. Результат — e2e/mobile/applink-smoke-last-run.json (gitignore,
+  рантайм-артефакт). Скриншоты — %TEMP%/duopulse-261-*.png.
 
 - `e2e/webapps/install-smoke.mjs` — стенд УСТАНОВКИ САЙТОВ ПРИЛОЖЕНИЯМИ,
   этап 2 (карточка 249; фазы 255 — иконка сайта и меню управления): debug-exe
