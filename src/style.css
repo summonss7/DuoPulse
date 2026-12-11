@@ -326,6 +326,13 @@ body {
   /* display:flex перебивает UA-стиль [hidden] — возвращаем (грабля 227) */
   display: none;
 }
+.webapp-install > * {
+  /* панель — flex-колонка в фиксированном окне: без запрета сжатия flex
+   * сплющивает статусы до невидимых полос, когда контент выше окна
+   * (жалоба duopulse-257 — «дальше не видно»); не влезающее скроллится
+   * (html[data-panel] .webapp-install выше) */
+  flex-shrink: 0;
+}
 .webapp-install-title {
   font-size: var(--text-md);
   font-weight: 600;

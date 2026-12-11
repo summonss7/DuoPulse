@@ -965,8 +965,8 @@ export const dict: Record<string, string> = {
   "Опрашиваю страницу…": "Interoghez pagina…",
   "Активной вкладки нет": "Nu există o filă activă",
   "Страница не ответила — откройте вкладку сайта": "Pagina nu a răspuns — deschide fila site-ului",
-  "Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»":
-    "Pagină internă — deschide site-ul, apoi „⋮” → „Instalează ca aplicație…”",
+  "Внутренняя страница — установите из вкладки сайта":
+    "Pagină internă — instalează din fila site-ului",
   "Уже установлено — повторная установка обновит ярлыки": "Deja instalat — o reinstalare actualizează comenzile rapide",
   "Устанавливаю…": "Instalez…",
   "Записано без ярлыков (корни не выбраны)": "Salvat fără comenzi rapide (nicio locație aleasă)",

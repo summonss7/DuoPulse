@@ -90,7 +90,7 @@ export function openWebappInstallPanel(): void {
       // внутренняя страница (duopulse://…) — probe молчит всегда; показываем
       // подсказку сразу, кнопка остаётся выключенной
       siteEl.textContent = "";
-      setStatus(t("Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»"), "error");
+      setStatus(t("Внутренняя страница — установите из вкладки сайта"), "error");
       return;
     }
     if (!unlisten) void probeMeta();

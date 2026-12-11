@@ -965,8 +965,8 @@ export const dict: Record<string, string> = {
   "Опрашиваю страницу…": "Dopytujem stránku…",
   "Активной вкладки нет": "Žiadna aktívna karta",
   "Страница не ответила — откройте вкладку сайта": "Stránka neodpovedala — otvorte kartu webu",
-  "Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»":
-    "Interná stránka — otvorte web, potom „⋮“ → „Nainštalovať ako aplikáciu…“",
+  "Внутренняя страница — установите из вкладки сайта":
+    "Interná stránka — nainštalujte z karty webu",
   "Уже установлено — повторная установка обновит ярлыки": "Už nainštalované — preinštalovanie aktualizuje odkazy",
   "Устанавливаю…": "Inštalujem…",
   "Записано без ярлыков (корни не выбраны)": "Uložené bez odkazov (neboli vybrané umiestnenia)",

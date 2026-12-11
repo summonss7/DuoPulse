@@ -979,8 +979,8 @@ export const dict: Record<string, string> = {
   "Опрашиваю страницу…": "Querying the page…",
   "Активной вкладки нет": "No active tab",
   "Страница не ответила — откройте вкладку сайта": "The page did not respond — open the site in a tab",
-  "Внутренняя страница — откройте сайт, «⋮» → «Установить как приложение…»":
-    "This is an internal page — open the site, then “⋮” → “Install as app…”",
+  "Внутренняя страница — установите из вкладки сайта":
+    "Internal page — install from the site’s tab",
   "Уже установлено — повторная установка обновит ярлыки": "Already installed — installing again updates the shortcuts",
   "Устанавливаю…": "Installing…",
   "Записано без ярлыков (корни не выбраны)": "Saved without shortcuts (no locations selected)",
