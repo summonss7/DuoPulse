@@ -12,7 +12,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.content.pm.PackageManager
+import android.content.pm.verify.domain.DomainVerificationManager
+import android.content.pm.verify.domain.DomainVerificationUserState
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -217,13 +221,147 @@ object MobileWebHelper {
       "for(var i=0;i<a.length;i++){var m=a[i];" +
       "if(!m.paused&&!m.ended&&m.currentTime>0)return true}return false})()"
 
-  /** Внешние схемы, которые отдаём системе (duopulse-191): карточка
+  /** Внешние схемы, которые отдаём системе безусловно (duopulse-191): карточка
    *  приложения в выдаче Google — market:// (Play Store), mailto:/tel: —
    *  почта/звонилка, мессенджеры. Остальные (javascript:, file:, blob:,
-   *  data:, about:) не грузим и не отдаём — как прежде. */
+   *  data:, about:) не грузим и не отдаём — как прежде. duopulse-261
+   *  расширил смысл: незнакомые схемы больше НЕ молча глотаются —
+   *  deepLink() спрашивает систему, см. ниже. */
   private val EXTERNAL_SCHEMES = setOf(
     "market", "mailto", "tel", "sms", "geo", "tg", "whatsapp", "viber"
   )
+
+  /** Схемы самого WebView (duopulse-261): их не грузим и НЕ отдаём системе —
+   *  внутренние протоколы рендерера, посторонним приложениям не место. */
+  private val WEBVIEW_SCHEMES = setOf(
+    "about", "data", "blob", "javascript", "file", "filesystem",
+    "content", "ws", "wss", "chrome", "view-source"
+  )
+
+  /** Кэш host→пакет (duopulse-261): положительный результат живёт в
+   *  процессе, сброс — если приложение снесли (ActivityNotFoundException). */
+  private val appLinkHosts = HashMap<String, String>()
+
+  /** Рабочие поверхности DuoPulse (duopulse-261): Google и YouTube браузер
+   *  ведёт сам — выдача SERP (google.com/url-редиректор и региональные
+   *  google.tld), страницы YouTube и его короткие адреса, Google-логин
+   *  (accounts.google.com, чистый UA duopulse-259). Chrome-приложение
+   *  держит эти домены VERIFIED, и без исключения любой тап по результату
+   *  поиска улетал бы из оверлея в чужой браузер — DuoPulse должен
+   *  открывать их сам, как и прежде. Прочие верифицированные домены
+   *  (diia.app, госпорталы, соцсети) — Chrome-паритет, их забирают
+   *  приложения. */
+  private fun duoSurface(host: String): Boolean =
+    host == "youtu.be" || host.endsWith(".youtube.com") || host == "youtube.com" ||
+      host == "google.com" || host.endsWith(".google.com") ||
+      host.endsWith(".googlevideo.com") ||
+      Regex("^google\\.[a-z]{2,3}(\\.[a-z]{2})?$").containsMatchIn(host)
+
+  /** App Link по https-адресу (duopulse-261): есть ли за хостом
+   *  верифицированное приложением право открытия, и запуск его. Вызов —
+   *  только main-frame переход КЛИКОМ (hasGesture — редирект-цепочки и
+   *  программные переходы DuoPulse не выкидывает из оверлея). true —
+   *  перехвачено, WebView адрес не грузит. */
+  private fun openAppLink(act: MainActivity, url: Uri, gesture: Boolean): Boolean {
+    if (!gesture || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    val host = url.host?.lowercase() ?: return false
+    // стенды/локальные страницы — не applicants
+    if (host == "localhost" || host.endsWith(".localhost")) return false
+    if (duoSurface(host)) return false
+    val cached = appLinkHosts[host]
+    if (cached != null) {
+      try {
+        act.startActivity(Intent(Intent.ACTION_VIEW, url)
+          .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(cached))
+        return true
+      } catch (e: Exception) {
+        appLinkHosts.remove(host) // приложение снесли — кэш устарел
+        Log.d(TAG, "app-link: $host пакет $cached не открыт (${e.message})")
+      }
+    }
+    val dvm = act.getSystemService(DomainVerificationManager::class.java) ?: return false
+    val probe = Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)
+    for (ri in act.packageManager.queryIntentActivities(probe, 0)) {
+      val pkg = ri.activityInfo?.packageName ?: continue
+      if (pkg == act.packageName) continue // сам DuoPulse — не цель
+      val state = try {
+        dvm.getDomainVerificationUserState(pkg) ?: continue
+      } catch (e: PackageManager.NameNotFoundException) {
+        continue
+      }
+      if (!state.isLinkHandlingAllowed) continue // «Открывать по умолчанию» выключено
+      val st = state.hostToStateMap[host] ?: continue
+      if (st != DomainVerificationUserState.DOMAIN_STATE_VERIFIED &&
+          st != DomainVerificationUserState.DOMAIN_STATE_SELECTED) continue
+      try {
+        act.startActivity(Intent(Intent.ACTION_VIEW, url)
+          .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg))
+        appLinkHosts[host] = pkg
+        Log.d(TAG, "app-link: $host → $pkg (verified) — приложение открыто")
+        return true
+      } catch (e: Exception) {
+        Log.d(TAG, "app-link: $host пакет $pkg не открыт (${e.message})")
+      }
+    }
+    return false
+  }
+
+  /** Deep link не-http схемы (duopulse-261): прежний белый список глотал
+   *  «незнакомые» схемы приложений молча — тап выглядел мёртвым, сайт
+   *  доставал свой фолбэк «установите приложение». Теперь:
+   *   - intent://android-app:// парсится Intent.parseUri (браузерная
+   *     безопасность: BROWSABLE, component/selector обнулены — страница не
+   *     запускает произвольные активити); установлен — запуск, нет —
+   *     browser_fallback_url, нет его — маркет пакета;
+   *   - знакомые схемы (market/mailto/tel/…) — системный ACTION_VIEW, как
+   *     прежде (duopulse-191);
+   *   - прочие схемы (в т.ч. чужих приложений): системный ACTION_VIEW, если
+   *     хоть одно приложение заявляет их browsable; нет приложения — тихо
+   *     глотаем, сайт покажет свой фолбэк сам;
+   *   - внутренние схемы WebView (about/data/blob/…) — глотаем без системы. */
+  private fun deepLink(act: MainActivity, url: Uri) {
+    val scheme = url.scheme?.lowercase() ?: return
+    if (scheme in WEBVIEW_SCHEMES) return
+    if (scheme == "intent" || scheme == "android-app") {
+      try {
+        val i = Intent.parseUri(url.toString(), Intent.URI_INTENT_SCHEME)
+        i.addCategory(Intent.CATEGORY_BROWSABLE)
+        i.component = null
+        i.selector = null
+        if (i.resolveActivity(act.packageManager) != null) {
+          act.startActivity(i)
+          return
+        }
+        // приложение не установлено: фолбэк браузера, затем маркет пакета
+        val fb = i.getStringExtra("browser_fallback_url")
+        if (fb != null && (fb.startsWith("http://") || fb.startsWith("https://"))) {
+          loadWithUa(fb)
+          return
+        }
+        val pkg = i.`package`
+        if (pkg != null) {
+          val store = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+          if (store.resolveActivity(act.packageManager) != null) act.startActivity(store)
+        }
+      } catch (e: Exception) {
+        Log.d(TAG, "deep-link: intent:// не открыт (${e.message})")
+      }
+      return
+    }
+    if (scheme in EXTERNAL_SCHEMES) {
+      try { act.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+      catch (e: Exception) { Log.d(TAG, "deep-link: $scheme не открыт (${e.message})") }
+      return
+    }
+    val i = Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)
+    try {
+      if (i.resolveActivity(act.packageManager) != null) act.startActivity(i)
+      else Log.d(TAG, "deep-link: $scheme нет приложения — сайт увидит свой фолбэк")
+    } catch (e: Exception) {
+      Log.d(TAG, "deep-link: $scheme не открыт (${e.message})")
+    }
+  }
 
   private var overlay: FrameLayout? = null
   private var webView: WebView? = null
@@ -1707,16 +1845,23 @@ object MobileWebHelper {
         // мобильные страницы); внешние протоколы не грузим
         val scheme = request.url.scheme?.lowercase() ?: return false
         if (scheme != "http" && scheme != "https") {
-          // duopulse-191: знакомые приложению схемы (карточка приложения в
-          // выдаче — market://, mailto:, tel:…) отдаём системе — прежде тап
-          // молча пропадал и выглядел зависанием; отказ — тишина
-          if (scheme in EXTERNAL_SCHEMES) {
-            try {
-              act.startActivity(Intent(Intent.ACTION_VIEW, request.url))
-            } catch (e: Exception) {
-              Log.d(TAG, "external-scheme: $scheme не открыт (${e.message})")
+          // vnd.youtube://VIDEO (duopulse-261): это видео — DuoPulse играет
+          // сам (встроенный плеер), а не отдаёт приложению YouTube; формат
+          // opaque (vnd.youtube:ID?t=) и иерархический (vnd.youtube://ID)
+          if (scheme == "vnd.youtube" || scheme == "vnd.youtube.launch") {
+            val vid = request.url.host ?: request.url.schemeSpecificPart
+            val m = Regex("^($ID_RE)([:?#].*)?$").find(vid ?: "")
+            if (m != null) {
+              openVideoInPlayer(m.groupValues[1])
+              return true
             }
           }
+          // duopulse-191: знакомые приложению схемы (карточка приложения в
+          // выдаче — market://, mailto:, tel:…) отдаём системе — прежде тап
+          // молча пропадал и выглядел зависанием; отказ — тишина.
+          // duopulse-261: и intent://, и незнакомые схемы приложений тоже —
+          // deepLink() (см. выше), а не белый список
+          deepLink(act, request.url)
           return true
         }
         if (request.isForMainFrame) {
@@ -1733,6 +1878,13 @@ object MobileWebHelper {
             openVideoInPlayer(id)
             return true
           }
+          // App Link чужого приложения (duopulse-261): VERIFIED домен — Дія
+          // из QR id.gov.ua и подобные; СВОЙ YouTube-перехват выше уже
+          // забрал свои адреса, сюда доходит только то, что DuoPulse не
+          // обрабатывает сам. Должен стоять РАНЬШЕ uaMismatched — тот
+          // перезапускает адрес loadWithUa минуя shouldOverride, и чужое
+          // приложение больше не получило бы свой запуск
+          if (openAppLink(act, request.url, request.hasGesture())) return true
           // UA под цель до запроса (duopulse-192): youtube↔прочие сайты.
           // duopulse-210: смена UA гасит эту навигацию — забираем адрес себе
           // и перезапускаем уже с устоявшимся UA (loadWithUa)

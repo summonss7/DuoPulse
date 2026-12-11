@@ -209,12 +209,13 @@ object MobileWebappsHelper {
       try {
         val meta = JSONObject(r)
         val m = meta.optJSONObject("manifest")
-        val name = m?.optString("name")?.takeIf { it.isNotEmpty() }
-          ?: m?.optString("shortName")?.takeIf { it.isNotEmpty() }
-          ?: meta.optString("title").takeIf { it.isNotEmpty() }
+        // optStr (duopulse-261): null-поля манифеста не должны попадать в имя
+        val name = optStr(m, "name").takeIf { it.isNotEmpty() }
+          ?: optStr(m, "shortName").takeIf { it.isNotEmpty() }
+          ?: optStr(meta, "title").takeIf { it.isNotEmpty() }
           ?: return@evaluateJavascript
         // не перетирать имя свежего probe именем опоздавшего поллинга
-        if (probedUrl == meta.optString("url", "") || lastName == null) lastName = name
+        if (optStr(meta, "url") == probedUrl || lastName == null) lastName = name
         // подсказка установки (duopulse-256, жалоба «не писала мне уведомление
         // установить как приложение хотя на хроме пишет»): сайт с манифестом
         // и иконками — однократный баннер, как мини-инфобар Chrome
@@ -229,6 +230,15 @@ object MobileWebappsHelper {
     if ((manifest.optJSONArray("icons")?.length() ?: 0) > 0) return true
     return (meta.optJSONArray("iconLinks")?.length() ?: 0) > 0
   }
+
+  /** optString без ловушки JSON-null (duopulse-261): org.json на null-поле
+   *  возвращает СТРОКУ "null" — манифест Play Store (а webapp-meta.js на
+   *  фейле фетча кладёт name: null) рисовал баннер ««null» можно
+   *  установить как приложение» (скриншот жалобы). "" — фолбэки имени
+   *  (title → хост) работают как прежде. */
+  private fun optStr(o: JSONObject?, key: String): String = try {
+    o?.optString(key)?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: ""
+  } catch (e: Exception) { "" }
 
   /** Показан ли уже баннер в этом процессе (duopulse-256) — хосты. */
   private val suggested = mutableSetOf<String>()
@@ -329,18 +339,19 @@ object MobileWebappsHelper {
     if (rawMeta != null) {
       try {
         val meta = JSONObject(rawMeta)
-        if (meta.optString("url").isNotEmpty()) url = meta.getString("url")
-        if (meta.optString("title").isNotEmpty()) title = meta.getString("title")
+        // optStr (duopulse-261): null-поля манифеста не должны попадать в имя
+        if (optStr(meta, "url").isNotEmpty()) url = optStr(meta, "url")
+        if (optStr(meta, "title").isNotEmpty()) title = optStr(meta, "title")
         val manifest = meta.optJSONObject("manifest")
         if (manifest != null) {
-          if (manifest.optString("name").isNotEmpty())
-            manifestName = manifest.getString("name")
-          if (manifest.optString("shortName").isNotEmpty())
-            manifestShort = manifest.getString("shortName")
+          if (optStr(manifest, "name").isNotEmpty())
+            manifestName = optStr(manifest, "name")
+          if (optStr(manifest, "shortName").isNotEmpty())
+            manifestShort = optStr(manifest, "shortName")
           val icons = manifest.optJSONArray("icons")
           if (icons != null) {
             for (i in 0 until icons.length()) {
-              val u = icons.optJSONObject(i)?.optString("url") ?: continue
+              val u = optStr(icons.optJSONObject(i), "url")
               if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
             }
           }
@@ -348,7 +359,7 @@ object MobileWebappsHelper {
         val links = meta.optJSONArray("iconLinks")
         if (links != null) {
           for (i in 0 until links.length()) {
-            val u = links.optJSONObject(i)?.optString("url") ?: continue
+            val u = optStr(links.optJSONObject(i), "url")
             if (u.isNotEmpty() && !candidates.contains(u)) candidates.add(u)
           }
         }

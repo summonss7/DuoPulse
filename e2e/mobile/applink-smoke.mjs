@@ -1,0 +1,516 @@
+// E2E-смоук DEEP LINK'ов web-оверлея (карточка duopulse-261, жалоба «суд:
+// жму QR-код Дія.Підпис — предлагают установить Дію, хотя она стоит и в
+// Chrome работает»): id.gov.ua заворачивает QR в https://diia.app/… — это
+// VERIFIED App Link приложения Дії; Chrome открывает приложение ДО загрузки
+// адреса, а WebView DuoPulse грузил страницу diia.app, чей JS по Android-UA
+// редиректил на play.google.com «установите Дию». Фикс — Chrome-паритет в
+// shouldOverrideUrlLoading (MobileWebHelper):
+//   - openAppLink: клик (hasGesture) по https-домену, VERIFIED/SELECTED за
+//     другим приложением (API 31+, DomainVerificationManager) — системный
+//     ACTION_VIEW в приложение; Google/YouTube — рабочие поверхности DuoPulse
+//     (duoSurface), их DuoPulse ведёт сам;
+//   - deepLink: intent://android-app:// через Intent.parseUri (BROWSABLE,
+//     component/selector обнулены, фолбэк browser_fallback_url → маркет),
+//     прочие схемы — ACTION_VIEW, если заявлены browsable;
+//   - vnd.youtube:VIDEO — видео, DuoPulse играет сам (встроенный плеер).
+// Тот же фикс чистит баннер «установить как приложение»: org.json optString
+// на null-поле манифеста возвращает строку «null» — banner ««null» можно
+// установить…» (скриншот жалобы). Регресс установки — webapps-install-smoke.
+// Эмулятор без приложения Дії: positive-ветка App Link (реальный запуск Дії
+// по VERIFIED-домену) проверена SDK-сигнатурами (javap android-37) и на
+// телефоне Артёма (Дія стоит); детерминированно проверяется всё остальное:
+//   1) http-ссылка — обычный сёрфинг в оверлее жив (регресс openAppLink);
+//   2) google.com (клик, gesture) — НЕ улетает в Chrome-приложение:
+//      рабочая поверхность поиска DuoPulse (duoSurface);
+//   3) intent:// незнакомой схемы с browser_fallback_url — приложения нет,
+//      фолбэк грузится В ОВЕРЛЕЕ (прежде тап умирал молча);
+//   4) intent:// → market:// (Play Store заявляет browsable) — приложение
+//      открывается системно (topResumedActivity = com.android.vending);
+//   5) custom-схема diiadigitalapp:// без приложения — тишина: страница
+//      остаётся, DuoPulse жив (сайт покажет свой фолбэк сам);
+//   6) vnd.youtube:ID — встроенный плеер (хук __duopulseOpenVideo + омнибокс
+//      watch?v= + оверлей спрятан), НЕ приложение YouTube;
+//   7) манифест {"name": null} + иконки — баннер установки с именем из
+//      <title>, НЕ «null» (нативный TextView, uiautomator);
+//   8) diia.app (клик) без Дії — остаётся в оверлее: JS diia.app ведёт на
+//      play.google.com, как в Chrome без приложения (модель жалобы).
+// Запуск (APK debug установлен, эмулятор поднят): node e2e/mobile/applink-smoke.mjs
+// Результат — e2e/mobile/applink-smoke-last-run.json (gitignore, рантайм-
+// артефакт). Скриншоты — %TEMP%/duopulse-261-*.png.
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
+
+const PKG = "dev.duopulse.mobile";
+const PORT = Number(process.env.CDP_PORT || 9223);
+// 8896 — вне Windows excluded-диапазонов (память e2e-windows-excluded-ports)
+const HTTP_PORT = Number(process.env.DP261_HTTP_PORT || 8896);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUT = join(HERE, "applink-smoke-last-run.json");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const SERIAL = process.env.ANDROID_SERIAL ||
+  execFileSync("adb", ["devices"], { encoding: "utf8" })
+    .split(/\r?\n/).slice(1).find((l) => l.trim().endsWith("device"))?.split("\t")[0].trim() || "";
+if (!SERIAL) throw new Error("эмулятор не найден (adb devices)");
+const adb = (...args) =>
+  execFileSync("adb", ["-s", SERIAL, ...args], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+  });
+const adbBuf = (...args) =>
+  execFileSync("adb", ["-s", SERIAL, ...args], { stdio: ["ignore", "pipe", "ignore"] });
+const shot = (name) => {
+  const p = join(tmpdir(), `duopulse-261-${name}.png`);
+  writeFileSync(p, adbBuf("exec-out", "screencap", "-p"));
+  console.log(`скриншот: ${p}`);
+};
+
+const results = [];
+const check = (name, ok, extra = "") => {
+  results.push({ name, ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
+};
+
+// --- локальный стенд ----------------------------------------------------------
+// PNG 1×1 программно (сигнатура+IHDR+IDAT+IEND+crc32, паттерн 250): баннеру
+// важен факт иконки (hasIcons), не её размер.
+const png1x1 = (() => {
+  const table = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8; ihdr[9] = 2;
+  const idat = zlib.deflateSync(Buffer.from([0, 0x00, 0xfe, 0x00]));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0)),
+  ]);
+})();
+
+const SITE_NAME = "DP261 Сайт-Имя";
+const uniq = () => Math.random().toString(36).slice(2, 8);
+
+/** Главная страница: БОЛЬШИЕ ссылки под реальные adb-тапы (App Link гейтится
+ *  hasGesture — JS-клик не считается жестом). Манифеста НЕТ: баннер
+ *  установки проверяется отдельной страницей, не здесь. */
+const mainPage = (r) => `<!doctype html><meta charset="utf-8"><title>dp261</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>a{display:block;padding:40px 16px;margin:8px;font-size:20px;border:1px solid #888;border-radius:8px;text-decoration:none;color:#eee;background:#18222b}a:visited{color:#eee}</style>
+<body><h3>duopulse-261 deep-link stand r=${r}</h3>
+<a id="l-http" href="/page2?r=${r}">HTTP-ССЫЛКА (регресс сёрфинга)</a>
+<a id="l-google" href="https://google.com/duo261-probe">GOOGLE.COM (рабочая поверхность)</a>
+<a id="l-fallback" href="intent://scan/#Intent;scheme=dp261nosuch;package=dev.duopulse.nope;S.browser_fallback_url=http%3A%2F%2F10.0.2.2%3A${HTTP_PORT}%2Ffallback%3Fr%3D${r};end">INTENT-C-FALLBACK</a>
+<a id="l-market" href="intent://details?id=dev.duopulse.nope#Intent;scheme=market;end">INTENT-БЕЗ-FALLBACK (маркет)</a>
+<a id="l-diia-scheme" href="diiadigitalapp://dp261/test">CUSTOM-СХЕМА БЕЗ ПРИЛОЖЕНИЯ</a>
+<a id="l-yt" href="vnd.youtube:dQw4w9WgXcQ">VND.YOUTUBE ВИДЕО (встроенный плеер)</a>
+<a id="l-null" href="/nullbanner?r=${r}">СТРАНИЦА МАНИФЕСТА NAME:NULL (баннер)</a>
+<a id="l-diia" href="https://diia.app/duo261">DIIA.APP APP LINK (без Дії)</a>
+</body>`;
+const nullPage = (r) => `<!doctype html><meta charset="utf-8"><title>${SITE_NAME}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest-null.json?r=${r}">
+<link rel="icon" type="image/png" href="/icon.png" sizes="192x192">
+<body><h3>null-manifest banner stand r=${r}</h3></body>`;
+const server = createServer((req, res) => {
+  const u = new URL(req.url, "http://x");
+  if (u.pathname === "/icon.png") {
+    res.writeHead(200, { "content-type": "image/png" }).end(png1x1);
+  } else if (u.pathname === "/manifest-null.json") {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      name: null, short_name: null, start_url: "/", display: "standalone",
+      icons: [{ src: "/icon.png", sizes: "192x192" }],
+    }));
+  } else if (u.pathname === "/nullbanner") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(nullPage(u.searchParams.get("r")));
+  } else if (u.pathname === "/fallback") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<title>dp261-fb</title><h3>browser_fallback_url r=${u.searchParams.get("r")}</h3>`);
+  } else {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(mainPage(u.searchParams.get("r") || "0"));
+  }
+});
+await new Promise((r) => server.listen(HTTP_PORT, "127.0.0.1", r));
+const STAND = `http://10.0.2.2:${HTTP_PORT}/`;
+
+// --- CDP ----------------------------------------------------------------------
+const forwardCdp = () => {
+  const p = adb("shell", "pidof", PKG).trim();
+  adb("forward", `tcp:${PORT}`, `localabstract:webview_devtools_remote_${p}`);
+};
+// гонка первого опроса: сокет webview_devtools_remote поднимается позже
+// старта приложения — fetch падает, это НЕ фатал (safeTargets, duopulse-245)
+const targets = async () => {
+  try {
+    return (await (await fetch(`http://localhost:${PORT}/json`)).json())
+      .filter((t) => t.type === "page");
+  } catch {
+    return [];
+  }
+};
+
+async function connect(t) {
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let i = 0;
+  const pending = new Map();
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) {
+      pending.get(m.id)(m);
+      pending.delete(m.id);
+    }
+  };
+  const evalJs = (expr) => new Promise((res, rej) => {
+    const id = ++i;
+    pending.set(id, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result.result.value)));
+    ws.send(JSON.stringify({
+      id, method: "Runtime.evaluate",
+      params: { expression: expr, returnByValue: true, awaitPromise: true },
+    }));
+  });
+  const invoke = (cmd, args) =>
+    evalJs(`window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+  return { url: t.url, evalJs, invoke, close: () => ws.close() };
+}
+
+/** UI-webview DuoPulse (хук плеера есть только в ветке). */
+async function uiPage() {
+  for (let a = 0; a < 40; a++) {
+    for (const t of await targets()) {
+      const c = await connect(t).catch(() => null);
+      if (!c) continue;
+      const ok = await c.evalJs("typeof window.__duopulseOpenVideo").catch(() => "");
+      if (ok === "function") return c;
+      c.close();
+    }
+    await sleep(500);
+  }
+  throw new Error("UI-webview мобильной ветки не найден");
+}
+
+/** Живая CDP-цель страницы стенда с данным ?r= (мёртвые цели висят в /json —
+ *  отсекаются пробой коннекта). */
+async function overlayPage(r, ms = 15000) {
+  for (let a = 0; a < ms / 500; a++) {
+    for (const t of await targets()) {
+      if (!t.url.includes(`r=${r}`)) continue;
+      const c = await connect(t).catch(() => null);
+      if (!c) continue;
+      const alive = await c.evalJs("1+1").catch(() => 0);
+      if (alive === 2) return c;
+      c.close();
+    }
+    await sleep(500);
+  }
+  return null;
+}
+
+/** Omnibox старта + Enter — полный UI-путь навигации (как пользователь). */
+const omniboxGo = (ui, url) =>
+  ui.evalJs(`(function(){
+    var ob = document.getElementById("mOmnibox");
+    ob.value = ${JSON.stringify(url)};
+    ob.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    return true;
+  })()`);
+
+const topActivity = () =>
+  adb("shell", "dumpsys", "activity", "activities")
+    .match(/topResumedActivity=ActivityRecord\{[^}]* ([\w.]+\/[\w.$]+)/)?.[1] || "";
+
+// --- нативный UI: uiautomator dump --------------------------------------------
+const uidump = () => {
+  const out = adb("shell", "uiautomator", "dump", "/sdcard/uidump.xml");
+  if (!/dumped to/.test(out)) return "";
+  return adb("shell", "cat", "/sdcard/uidump.xml").replace(/\r/g, "");
+};
+async function webViews() {
+  for (let a = 0; a < 6; a++) {
+    try {
+      const xml = uidump();
+      const wvs = [...xml.matchAll(/<node[^>]*class="android\.webkit\.WebView"[^>]*>/g)]
+        .map((m) => m[0].match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number));
+      if (wvs.length) return wvs;
+    } catch { /* dump гонится за анимацией — повтор */ }
+    await sleep(400);
+  }
+  return [];
+}
+/** WebView оверлея (шапка нативная — верх ниже 200 px; спрятанный оверлей =
+ *  на экране один UI-webview) либо null. */
+async function overlayWv() {
+  return (await webViews()).filter((b) => b[1] > 200 && b[3] - b[1] > 800)
+    .sort((a, b) => (b[2] - b[0]) * (b[3] - b[1]) - (a[2] - a[0]) * (a[3] - a[1]))[0] || null;
+}
+
+/** Настоящий тап adb по <a id> страницы оверлея: CSS-прямоугольник → экран
+ *  границами WebView (dpr), паттерн duopulse-236 (hasGesture — только
+ *  физический тап). */
+async function tapLink(ov, sel) {
+  try {
+    await ov.evalJs(`(() => { const a = document.querySelector(${JSON.stringify(sel)}); if (a) a.scrollIntoView({ block: 'center' }) })()`);
+    await sleep(700);
+    const raw = await ov.evalJs(`(() => {
+      const a = document.querySelector(${JSON.stringify(sel)});
+      if (!a) return 'null';
+      const r = a.getBoundingClientRect();
+      return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height, dpr: devicePixelRatio });
+    })()`);
+    const r = JSON.parse(raw);
+    const wv = await overlayWv();
+    if (!r || !wv) return false;
+    const sx = Math.round(wv[0] + (r.x + r.w / 2) * r.dpr);
+    const sy = Math.round(wv[1] + (r.y + Math.min(r.h, 200) / 2) * r.dpr);
+    adb("shell", "input", "tap", String(sx), String(sy));
+    console.log(`  тап ${sx},${sy} ← ${sel}`);
+    return true;
+  } catch (e) {
+    console.error(`  тап ${sel} не вышел: ${e.message}`);
+    return false;
+  }
+}
+
+/** Текущий адрес оверлея ЖИВЫМ соединением (цель переживает навигацию:
+ *  overlayPage по ?r= не видит цели после ухода со стенда — diia.app и
+ *  фолбэки теряют r=). */
+const where = (ov, prev = "") =>
+  ov.evalJs("location.href").catch(() => prev);
+
+// --- прогон -------------------------------------------------------------------
+let exit = 0;
+try {
+  adb("shell", "am", "force-stop", PKG);
+  // pm clear: память подсказок webapps-suggest.json — по хосту, повторный
+  // прогон должен снова получить баннер (проверка 7)
+  adb("shell", "pm", "clear", PKG);
+  adb("shell", "logcat", "-c");
+  await sleep(800);
+  adb("shell", "am", "start", "-n", `${PKG}/dev.duopulse.mobile.MainActivity`);
+  await sleep(3000);
+  forwardCdp();
+  const ui = await uiPage();
+  console.log("UI-webview:", ui.url);
+
+  // хук вызовов встроенного плеера (проверка vnd.youtube)
+  await ui.evalJs("(function(){var o = window.__duopulseOpenVideo; window.__duopulseOpenVideo = (id) => { window.__dp261 = window.__dp261 || []; window.__dp261.push(id); return o(id); }; return 'hooked'})()");
+  const playerCalls = async () => {
+    try { return JSON.parse(await ui.evalJs("JSON.stringify(window.__dp261 || [])")); } catch { return []; }
+  };
+  const omni = () => ui.evalJs("(document.querySelector('#mOmnibox') || {value:''}).value").catch(() => "");
+
+  const r1 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r1}`);
+  const ov = await overlayPage(r1);
+  check("оверлей открыт, страница стенда жива", !!ov, `r=${r1}`);
+  if (!ov) throw new Error("оверлей не открылся");
+  shot("main");
+
+  // 1) http-ссылка — обычный сёрфинг (регресс openAppLink: false-путь)
+  if (!await tapLink(ov, "#l-http")) throw new Error("тап http-ссылки не вышел");
+  {
+    let url = "";
+    for (let a = 0; a < 12 && !url.includes("/page2"); a++) {
+      await sleep(1000);
+      url = await where(ov, url);
+    }
+    const act = topActivity();
+    check("1 http-ссылка открылась в оверлее (сёрфинг жив)",
+      url.includes("/page2") && act.includes("duopulse"), `${url.slice(0, 60)} top=${act.split("/").pop()}`);
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 2) google.com — рабочая поверхность DuoPulse: не улетает в Chrome-приложение
+  const r2 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r2}`);
+  const ov2 = await overlayPage(r2);
+  if (!ov2) throw new Error("оверлей проверки 2 не открылся");
+  if (!await tapLink(ov2, "#l-google")) throw new Error("тап google-ссылки не вышел");
+  {
+    let stayed = true, act = "";
+    for (let a = 0; a < 25; a++) {
+      await sleep(1000);
+      act = topActivity();
+      if (act && !act.includes("duopulse")) { stayed = false; break; }
+    }
+    check("2 google.com (клик) — в оверлее DuoPulse, не в Chrome-приложении",
+      stayed, `top=${act || "?"}`);
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 3) intent:// с browser_fallback_url: приложения нет — фолбэк в оверлее
+  const r3 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r3}`);
+  const ov3 = await overlayPage(r3);
+  if (!ov3) throw new Error("оверлей проверки 3 не открылся");
+  if (!await tapLink(ov3, "#l-fallback")) throw new Error("тап intent-ссылки не вышел");
+  {
+    let url = "";
+    for (let a = 0; a < 15 && !url.includes("/fallback"); a++) {
+      await sleep(1000);
+      url = await where(ov3, url);
+    }
+    const t = url.includes("/fallback") ? await ov3.evalJs("document.title").catch(() => "") : "";
+    check("3 intent:// фолбэк открыт в оверлее",
+      t === "dp261-fb", `title=«${t}» url=${url.slice(0, 70)}`);
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 4) intent:// → market:// — Play Store открывается системно
+  const r4 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r4}`);
+  const ov4 = await overlayPage(r4);
+  if (!ov4) throw new Error("оверлей проверки 4 не открылся");
+  if (!await tapLink(ov4, "#l-market")) throw new Error("тап market-ссылки не вышел");
+  {
+    let act = "";
+    for (let a = 0; a < 45; a++) { // cold-start Vending на свежем AVD небыстрый
+      await sleep(1000);
+      act = topActivity();
+      if (act.startsWith("com.android.vending")) break;
+    }
+    check("4 intent:// market — Play Store открыт (topResumedActivity)",
+      act.startsWith("com.android.vending"), act || "не открылся");
+    shot("market");
+    adb("shell", "input", "keyevent", "4"); // BACK — закрыть Vending
+    let back = "";
+    for (let a = 0; a < 15; a++) {
+      await sleep(1000);
+      back = topActivity();
+      if (back.includes("duopulse")) break;
+    }
+    check("4b BACK вернул DuoPulse", back.includes("duopulse"), back);
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 5) custom-схема diiadigitalapp:// без приложения — тишина (страница жива)
+  const r5 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r5}`);
+  const ov5 = await overlayPage(r5);
+  if (!ov5) throw new Error("оверлей проверки 5 не открылся");
+  if (!await tapLink(ov5, "#l-diia-scheme")) throw new Error("тап custom-схемы не вышел");
+  {
+    let url = "";
+    for (let a = 0; a < 6; a++) {
+      await sleep(1000);
+      url = await where(ov5, url);
+    }
+    const act = topActivity();
+    check("5 custom-схема без приложения — страница на месте, DuoPulse жив",
+      url.includes(`r=${r5}`) && act.includes("duopulse"), `${url.slice(0, 55)} top=${act.split("/").pop()}`);
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 6) vnd.youtube:ID — встроенный плеер, не приложение YouTube
+  const r6 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r6}`);
+  const ov6 = await overlayPage(r6);
+  if (!ov6) throw new Error("оверлей проверки 6 не открылся");
+  if (!await tapLink(ov6, "#l-yt")) throw new Error("тап vnd.youtube не вышел");
+  {
+    let calls = [], o = "", hid = false;
+    for (let a = 0; a < 15; a++) {
+      await sleep(1200);
+      calls = await playerCalls();
+      o = await omni();
+      hid = (await overlayWv()) === null;
+      if (calls.length && o.includes("dQw4w9WgXcQ") && hid) break;
+    }
+    const act = topActivity();
+    check("6 vnd.youtube:ID — встроенный плеер (хук + омнибокс + оверлей спрятан)",
+      calls.includes("dQw4w9WgXcQ") && o.includes("dQw4w9WgXcQ") && hid && act.includes("duopulse"),
+      `calls=${JSON.stringify(calls)} omni=${o.slice(0, 40)} top=${act.split("/").pop()}`);
+    shot("player");
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 7) манифест {"name": null} — баннер с именем из <title>, не «null»
+  const r7 = uniq();
+  omniboxGo(ui, `${STAND}nullbanner?r=${r7}`);
+  const ov7 = await overlayPage(r7);
+  if (!ov7) throw new Error("оверлей проверки 7 не открылся");
+  {
+    let xml = "";
+    for (let a = 0; a < 16; a++) {
+      await sleep(1000); // pollName до ~4,5 с + рендер баннера
+      xml = uidump();
+      if (xml.includes("можно установить как приложение")) break;
+    }
+    const hasBanner = xml.includes("можно установить как приложение");
+    const good = xml.includes(SITE_NAME);
+    const bad = /«null»/.test(xml.replace(/null-manifest banner/g, ""));
+    check("7 баннер установки: имя из <title>, не «null»",
+      hasBanner && good && !bad,
+      hasBanner ? (good ? `«${SITE_NAME}»` : "имя не то") : "баннер не появился");
+    shot("banner");
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 8) diia.app (клик) без приложения Дії — остаётся в оверлее (модель жалобы:
+  //    JS diia.app по Android-UA ведёт на play.google.com «установите Дію»;
+  //    с установленной Дієй этот же клик уходит в приложение — openAppLink,
+  //    телефон Артёма). Без Дії итог тот же, что в Chrome без Дії.
+  const r8 = uniq();
+  omniboxGo(ui, `${STAND}?r=${r8}`);
+  const ov8 = await overlayPage(r8);
+  if (!ov8) throw new Error("оверлей проверки 8 не открылся");
+  if (!await tapLink(ov8, "#l-diia")) throw new Error("тап diia.app не вышел");
+  {
+    let url = "";
+    for (let a = 0; a < 20; a++) {
+      await sleep(1500);
+      url = await where(ov8, url);
+      if (url.includes("play.google.com") || url.includes("diia.app/duo261")) break;
+    }
+    const act = topActivity();
+    check("8 diia.app без Дії — в оверлее (редирект diia на Play как в Chrome)",
+      (url.includes("diia.app/") || url.includes("play.google.com")) && act.includes("duopulse"),
+      `${url.slice(0, 70)} top=${act.split("/").pop()}`);
+    shot("diia");
+  }
+} catch (e) {
+  console.error("ОШИБКА прогона:", e.message);
+  results.push({ name: "прогон", ok: false, why: e.message });
+  exit = 1;
+} finally {
+  server.close();
+  const okN = results.filter((r) => r.ok).length;
+  const fail = results.filter((r) => !r.ok);
+  writeFileSync(OUT, JSON.stringify({
+    at: new Date().toISOString(),
+    serial: SERIAL,
+    total: results.length,
+    passed: okN,
+    failed: fail.length,
+    results,
+  }, null, 2));
+  console.log(`\n${okN}/${results.length} passed → ${OUT}`);
+  if (fail.length) { console.log("FAILED:", fail.map((f) => f.name).join(" | ")); exit = 1; }
+}
+process.exit(exit);
