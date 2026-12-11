@@ -117,3 +117,7 @@ e2e/mobile/webapps-install-smoke-last-run.json
 
 # Рантайм-артефакт стенда установки сайтов приложениями (e2e/webapps/install-smoke.mjs, duopulse-249)
 e2e/webapps/install-smoke-last-run.json
+
+# Рантайм-артефакты стендов просмотрщика документов Word (этап 1 duopulse-264)
+e2e/page/docs-last-run.json
+e2e/mobile/docs-smoke-last-run.json

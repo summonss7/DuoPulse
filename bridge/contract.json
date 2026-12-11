@@ -913,6 +913,102 @@
         "type": "object"
       }
     },
+    "docs.context": {
+      "handler": "docs_context",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры docs.context: контекст вкладки-просмотрщика duopulse://docs (duopulse-264) — метка webview (== id вкладки).",
+        "properties": {
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "DocsContextParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DocsContextResult"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "DocsContextResult": {
+            "description": "Ответ docs.context: путь к файлу на диске и его имя (заголовок/бейдж). Путь хранится в каноническом URL вкладки — документ переживает рестарт сессии. None — вкладка docs без файла (адрес набран руками).",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "title": "Nullable_DocsContextResult"
+      }
+    },
+    "docs.read_chunk": {
+      "handler": "docs_read_chunk",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры docs.read_chunk.",
+        "properties": {
+          "offset": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "offset",
+          "path"
+        ],
+        "title": "DocsReadChunkParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Ответ docs.read_chunk/mobile_docx_chunk: base64-кусок, следующий offset и полный размер.",
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "next": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "next",
+          "total"
+        ],
+        "title": "DocsChunkResult",
+        "type": "object"
+      }
+    },
     "download.begin": {
       "handler": "download_begin",
       "params": {

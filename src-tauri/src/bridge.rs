@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use tauri::{AppHandle, Emitter, Manager, Url};
 
+use crate::docs::DocsChunkResult;
 use crate::proxy;
 
 /// Версия контракта. Несовместимое изменение схем/имён (удаление команды,
@@ -766,6 +767,32 @@ pub struct WebappsEntry {
     pub created_at: i64,
 }
 
+/// Параметры docs.context: контекст вкладки-просмотрщика duopulse://docs
+/// (duopulse-264) — метка webview (== id вкладки).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsContextParams {
+    pub label: String,
+}
+
+/// Ответ docs.context: путь к файлу на диске и его имя (заголовок/бейдж).
+/// Путь хранится в каноническом URL вкладки — документ переживает рестарт
+/// сессии. None — вкладка docs без файла (адрес набран руками).
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsContextResult {
+    pub path: String,
+    pub name: String,
+}
+
+/// Параметры docs.read_chunk.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsReadChunkParams {
+    pub path: String,
+    pub offset: u64,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WebappsListResult {
@@ -1211,6 +1238,11 @@ pub fn contract_json() -> serde_json::Value {
                                 "result": schema!(BridgeVersionResult) },
             "app.build_info": { "handler": "app_build_info", "params": null,
                                 "result": schema!(AppBuildInfoResult) },
+            "docs.context": { "handler": "docs_context", "params": schema!(DocsContextParams),
+                              "result": schema!(Option<DocsContextResult>) },
+            "docs.read_chunk": { "handler": "docs_read_chunk",
+                                 "params": schema!(DocsReadChunkParams),
+                                 "result": schema!(DocsChunkResult) },
             "tabs.list": { "handler": "tabs_list", "params": null,
                            "result": schema!(TabsListResult) },
             "tabs.open": { "handler": "tabs_open", "params": schema!(TabsOpenParams),
@@ -3632,6 +3664,50 @@ fn webapps_remove(
     crate::webapps::remove_app_everywhere(&app, &params.id, &row.name, &row.icon)
 }
 
+/// docs.context: контекст вкладки-просмотрщика duopulse://docs (duopulse-264)
+/// по метке webview — путь файла хранится в каноническом URL вкладки
+/// (duopulse://docs?src=…), документ переживает рестарт сессии. None —
+/// вкладка docs без файла (пользователь набрал адрес руками).
+#[tauri::command]
+fn docs_context(
+    manager: tauri::State<'_, crate::tabs::TabManager>,
+    params: DocsContextParams,
+) -> Result<Option<DocsContextResult>, String> {
+    let Some(url) = manager.tab_url(&params.label) else {
+        return Ok(None);
+    };
+    let parsed =
+        tauri::Url::parse(&url).map_err(|e| format!("адрес вкладки «{url}»: {e}"))?;
+    let Some(path) = crate::docs::src_of_docs_url(&parsed) else {
+        return Ok(None);
+    };
+    if !crate::docs::is_word_path(&path) {
+        return Ok(None);
+    }
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    Ok(Some(DocsContextResult { path, name }))
+}
+
+/// docs.read_chunk: кусок файла документа base64 (паттерн mobile_pdf_chunk)
+/// — фронтенд страницы duopulse://docs собирает байты для docx-preview
+/// последовательными вызовами до next == total. Только .docx/.doc.
+#[tauri::command]
+fn docs_read_chunk(params: DocsReadChunkParams) -> Result<DocsChunkResult, String> {
+    if !crate::docs::is_word_path(&params.path) {
+        return Err(format!("не документ Word: {}", params.path));
+    }
+    crate::docs::read_chunk(&params.path, params.offset).map(|(data, next, total)| {
+        DocsChunkResult {
+            data,
+            next,
+            total,
+        }
+    })
+}
+
 /// webapps.open (этап 2 duopulse-249): открыть окно приложения по строке
 /// стора — кнопка «Открыть» на duopulse://apps. Окно того же id уже открыто —
 /// фокус; сам механизм — webapps::window::AppWindows::open (холодный старт
@@ -3913,6 +3989,8 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     builder.invoke_handler(tauri::generate_handler![
         bridge_version,
         app_build_info,
+        docs_context,
+        docs_read_chunk,
         tabs_list,
         tabs_open,
         tabs_set_chrome_height,

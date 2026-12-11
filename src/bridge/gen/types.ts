@@ -10,6 +10,7 @@ export type LocalModelSize = ("base" | "small") | "tiny";
  */
 export type AsrProviderId = "local" | "openai";
 export type Nullable_AuthChallengeView = AuthChallengeView | null;
+export type Nullable_DocsContextResult = DocsContextResult | null;
 /**
  * Откуда подсказка: посещение из истории или закладка.
  */
@@ -71,6 +72,11 @@ export interface DuoPulseBridgeContract {
   AuthChallengeView: AuthChallengeView;
   AuthRespondParams: AuthRespondParams;
   BridgeVersionResult: BridgeVersionResult;
+  DocsContextParams: DocsContextParams;
+  Nullable_DocsContextResult: Nullable_DocsContextResult;
+  DocsContextResult: DocsContextResult;
+  DocsReadChunkParams: DocsReadChunkParams;
+  DocsChunkResult: DocsChunkResult;
   DownloadBeginParams: DownloadBeginParams;
   DownloadBeginResult: DownloadBeginResult;
   DownloadCancelParams: DownloadCancelParams;
@@ -503,6 +509,34 @@ export interface AuthRespondParams {
  */
 export interface BridgeVersionResult {
   version: number;
+}
+/**
+ * Параметры docs.context: контекст вкладки-просмотрщика duopulse://docs (duopulse-264) — метка webview (== id вкладки).
+ */
+export interface DocsContextParams {
+  label: string;
+}
+/**
+ * Ответ docs.context: путь к файлу на диске и его имя (заголовок/бейдж). Путь хранится в каноническом URL вкладки — документ переживает рестарт сессии. None — вкладка docs без файла (адрес набран руками).
+ */
+export interface DocsContextResult {
+  name: string;
+  path: string;
+}
+/**
+ * Параметры docs.read_chunk.
+ */
+export interface DocsReadChunkParams {
+  offset: number;
+  path: string;
+}
+/**
+ * Ответ docs.read_chunk/mobile_docx_chunk: base64-кусок, следующий offset и полный размер.
+ */
+export interface DocsChunkResult {
+  data: string;
+  next: number;
+  total: number;
 }
 /**
  * download.begin: что и как скачать с активной/указанной страницы.

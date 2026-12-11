@@ -25,6 +25,10 @@ import type {
   DownloadBeginResult,
   DownloadCancelParams,
   DownloadStatusResult,
+  DocsChunkResult,
+  DocsContextParams,
+  DocsReadChunkParams,
+  DocsContextResult,
   FileDlRevealParams,
   FileDlStatusResult,
   HistoryBmbarReorderParams,
@@ -420,6 +424,17 @@ export const bridge = {
     /** webapps.open (этап 2 duopulse-249): открыть окно приложения без хрома
      *  (окно того же id уже открыто — фокус). */
     open: (params: WebappsOpenParams) => invoke<void>("webapps_open", { params }),
+  },
+  docs: {
+    /** docs.context (duopulse-264): контекст вкладки-просмотрщика
+     *  duopulse://docs по метке webview — путь/имя файла из канонического
+     *  URL вкладки (документ переживает рестарт сессии). */
+    context: (params: DocsContextParams) =>
+      invoke<DocsContextResult | null>("docs_context", { params }),
+    /** docs.read_chunk (duopulse-264): кусок файла .docx/.doc base64 —
+     *  страница собирает байты для docx-preview до next == total. */
+    readChunk: (params: DocsReadChunkParams) =>
+      invoke<DocsChunkResult>("docs_read_chunk", { params }),
   },
   updater: {
     /** updater.status (задача 5.2): текущая версия, канал/автопроверка,

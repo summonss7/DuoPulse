@@ -259,6 +259,8 @@ const cases: Record<string, { path: string[]; params?: unknown }> = {
   "filedl.reveal": { path: ["filedl", "reveal"], params: { id: 1 } },
   "app.restart": { path: ["app", "restart"] },
   "app.build_info": { path: ["app", "buildInfo"] },
+  "docs.context": { path: ["docs", "context"], params: { label: "page-docs-1" } },
+  "docs.read_chunk": { path: ["docs", "readChunk"], params: { path: "C:\\doc.docx", offset: 0 } },
 };
 
 describe("bridge-клиент соответствует contract.json", () => {

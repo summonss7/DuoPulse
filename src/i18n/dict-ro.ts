@@ -978,4 +978,12 @@ export const dict: Record<string, string> = {
   "установлено": "instalat",
   "Удаляю…": "Șterg…",
   "Имя": "Nume",
+  "Документ — DuoPulse": "Document — DuoPulse",
+  "Документ не выбран: откройте файл .docx из проводника — «Открыть с помощью → DuoPulse» или двойным кликом.": "Niciun document selectat: deschideți un fișier .docx din Explorer — „Deschide cu → DuoPulse” sau prin dublu clic.",
+  "«{name}» — в старом формате Word (.doc). DuoPulse показывает только .docx: откройте документ в Word или Google Docs и пересохраните как .docx.": "„{name}” este în vechiul format Word (.doc). DuoPulse afișează doar .docx: deschideți documentul în Word sau Google Docs și salvați-l din nou ca .docx.",
+  "Загружаю документ…": "Se încarcă documentul…",
+  "страниц: {n}": "pagini: {n}",
+  "Документ не открылся: {error}": "Documentul nu s-a deschis: {error}",
+  "Документ не открыт: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Documentul nu a fost deschis: nu există acces la fișier. Deschideți fișierul din nou din managerul de fișiere.",
+  "Документ «{name}»: страниц {n}.": "Documentul „{name}”: {n} pagini.",
 };

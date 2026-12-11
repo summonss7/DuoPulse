@@ -72,6 +72,14 @@ pub mod mobile_download;
 // MobilePdfHelper + команды mobile_pdf_take/mobile_pdf_chunk (просмотрщик
 // pdf.js во фронтенде); валидатор пути — чистый, тесты на хосте.
 pub mod mobile_pdf;
+// Документы Word (.docx) во встроенном просмотрщике (этап 1 duopulse-264):
+// чистые функции (URL duopulse://docs, куски base64) и команды десктопа
+// docs.context/docs.read_chunk — внутренняя страница src/pages/docs.ts.
+pub mod docs;
+// Приём .docx из «Открыть с помощью» мобильной ветки (этап 1 duopulse-264):
+// Kotlin-хелпер MobileDocxHelper (паттерн MobilePdfHelper) + команды
+// mobile_docx_take/mobile_docx_chunk для оверлея-просмотрщика src/mobile/docs.ts.
+pub mod mobile_docx;
 // Приём видео из «Открыть с помощью» (карточка duopulse-179): Kotlin-хелпер
 // MobileVideoHelper + команда mobile_video_take и протокол mobilevideo
 // (Range/206-куски cache/video для <video> во фронтенде).
@@ -289,6 +297,8 @@ fn mobile_run() {
             mobile_download::cmd::duo_download_subtitle,
             mobile_pdf::mobile_pdf_take,
             mobile_pdf::mobile_pdf_chunk,
+            mobile_docx::mobile_docx_take,
+            mobile_docx::mobile_docx_chunk,
             mobile_video::mobile_video_take,
             mobile_diag::diag_snapshot,
             // Тоннель WireGuard (duopulse-169, паритет 6/8): ядро без UI —

@@ -1,6 +1,6 @@
 [package]
 name = "duopulse"
-version = "1.1.14"
+version = "1.1.15"
 description = "DuoPulse M0 spike: Tauri 2 + WebView2 против YouTube"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -66,6 +66,10 @@ socket2 = "0.6"
 # (proxy::ProxyState, зеркала Vpn*-типов bridge в mobile_vpn.rs) держат
 # JsonSchema-derive — контракт vpn.* остаётся единым для TS-клиента веток.
 schemars = "0.8"
+# Куски base64 документов Word (duopulse-264): docs.read_chunk десктопа и
+# mobile_docx_chunk мобильной либы — общие [dependencies] (крейт уже в дереве
+# транзитивно, ureq; отдельной загрузки не несёт).
+base64 = "0.22"
 
 # Десктоп-только (duopulse-081): вся логика бина main.rs — Windows/десктоп.
 # На Android/iOS бин не собирается вовсе (tauri android build → --lib), а
@@ -153,9 +157,6 @@ ureq = { version = "2", features = ["tls", "socks-proxy", "gzip"], default-featu
 # Регексы $replace-правил перезаписи ответов (карточка duopulse-050);
 # уже в дереве транзитивно (adblock full-regex-handling).
 regex = "1"
-# Ключ os_crypt в Local State Chrome — base64 (импорт паролей, duopulse-183).
-# Уже в дереве транзитивно (ureq), отдельной загрузки не несёт.
-base64 = "0.22"
 # Многослойные .ico ярлыков приложений (duopulse-255): decode PNG/GIF/JPEG/
 # ICO/WEBP-иконок сайтов → ресайз в 16…256 → BMP+PNG-записи в ICO-контейнере
 # (однослойный PNG-in-ICO мелкие виды (16–32px «Пуска»/таскбара) на части

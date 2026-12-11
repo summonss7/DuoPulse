@@ -1,0 +1,383 @@
+// e2e/page/docs-smoke.mjs — стенд ПРОСМОТРЩИКА ДОКУМЕНТОВ WORD (этап 1
+// duopulse-264): .docx, открытый из проводника (duopulse.exe "<файл>" в argv —
+// путь ассоциации Windows, main.rs shell-open), показывается внутренней
+// страницей duopulse://docs?src=… с рендером docx-preview. Старый формат .doc
+// — страница-подсказка «пересохраните в .docx» (ассоциацию у Word не
+// отбираем, сюда файл попадает ручным «Открыть с помощью»).
+//
+// Запуск: node e2e/page/docs-smoke.mjs [путь-к-duopulse.exe]
+// (до запуска: npm run build не нужен — UI-бандл debug-exe живёт на vite
+// 5173; cargo build обязателен — маршрут duopulse://docs в Core).
+//
+// Проверки (9): вкладка docs поднялась по argv (вкладка не file://);
+// канонический адрес вкладки — duopulse://docs?src=… (docs.context по метке
+// webview); имя файла в шапке страницы; текст документа отрендерен
+// docx-preview (заголовок и абзац читаются, страниц ≥ 1); большой документ
+// собран из НЕСКОЛЬКИХ кусков base64 (провокация duopulse-260: >512 КБ);
+// .doc — подсказка о старом формате без падения; второй экземпляр при живом
+// окне — single-instance форвард argv (SKIP, если чужой duopulse.exe держит
+// мьютекс — duopulse-163).
+//
+// Результат — e2e/page/docs-last-run.json (gitignore, рантайм-артефакт).
+// Чистка — деревом: taskkill /T на vite и exe (грабли карточки 239).
+
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+
+const ROOT = path.resolve(import.meta.dirname, "..", "..");
+const EXE = process.argv[2] || path.join(ROOT, "src-tauri", "target", "debug", "duopulse.exe");
+const CDP_PORT = Number(process.env.DUOPULSE_CDP_PORT || 9240);
+const LAST_RUN = path.join(ROOT, "e2e", "page", "docs-last-run.json");
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const run = (cmd, args) =>
+  new Promise((r) => {
+    const p = spawn(cmd, args, { stdio: "ignore" });
+    p.on("exit", () => r());
+  });
+
+const results = [];
+const check = (name, ok, extra = "") => {
+  results.push({ name, ok: !!ok, extra });
+  console.log(`${ok ? "OK" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
+};
+
+function connect(url) {
+  const ws = new WebSocket(url);
+  let id = 0;
+  const pending = new Map();
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) {
+      const p = pending.get(m.id);
+      pending.delete(m.id);
+      m.error ? p.rej(new Error(JSON.stringify(m.error))) : p.res(m.result);
+    }
+  };
+  const open = new Promise((res, rej) => {
+    ws.onopen = res;
+    ws.onerror = rej;
+  });
+  open.catch(() => {});
+  const send = (method, params = {}) =>
+    open.then(
+      () =>
+        new Promise((res, rej) => {
+          const i = ++id;
+          pending.set(i, { res, rej });
+          ws.send(JSON.stringify({ id: i, method, params }));
+        }),
+    );
+  const evalIn = (expr, awaitPromise = true) =>
+    send("Runtime.evaluate", { expression: expr, awaitPromise, returnByValue: true }).then(
+      (r) => {
+        if (r?.exceptionDetails) {
+          const d = r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? "?";
+          return "EXC: " + String(d).slice(0, 300);
+        }
+        return r?.result?.value;
+      },
+    );
+  return { ws, send, evalIn };
+}
+
+const waitFor = async (fn, ms, stepMs = 400) => {
+  for (let end = Date.now() + ms; Date.now() < end; ) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(stepMs);
+  }
+  return null;
+};
+
+/** Настоящий .docx библиотекой docx (пакет проекта): заголовок + абзацы;
+ *  big=true — несжимаемый контент (случайный hex: deflate пакует повторяющийся
+ *  текст в разы — провокация нескольких кусков base64 требует >512 КБ
+ *  ПОСЛЕ zip-сжатия, duopulse-260). */
+async function makeDocx(file, { big = false } = {}) {
+  const { Document, Packer, Paragraph, TextRun, HeadingLevel } = await import("docx");
+  const { randomBytes } = await import("node:crypto");
+  const paras = [
+    new Paragraph({ text: "DuoPulse Docs Smoke", heading: HeadingLevel.HEADING_1 }),
+    new Paragraph({
+      children: [new TextRun("Заява до суду про перегляд документів періоду 264.")],
+    }),
+  ];
+  if (big) {
+    // ~1.2 МБ случайного hex по абзацам — deflate почти не сжимает
+    for (let i = 0; i < 240; i++) {
+      const hex = randomBytes(2500).toString("hex");
+      paras.push(new Paragraph({ children: [new TextRun(`${i}. ${hex}`)] }));
+    }
+  }
+  const doc = new Document({ sections: [{ children: paras }] });
+  const buf = await Packer.toBuffer(doc);
+  fs.writeFileSync(file, buf);
+  return buf.length;
+}
+
+// чистка прошлых прогонов: только НАШ exe (Артём может держать свой DuoPulse)
+const EXE_PS = EXE.replace(/\\/g, "\\");
+try {
+  await run("powershell", [
+    "-NoProfile",
+    "-Command",
+    `Get-CimInstance Win32_Process -Filter "Name='duopulse.exe'" | Where-Object { $_.ExecutablePath -eq '${EXE_PS}' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F }`,
+  ]);
+} catch {
+  /* уже мертвы — ок */
+}
+
+// Чужой DuoPulse держит мьютекс single-instance → форвард ушёл бы в него
+// (duopulse-163): фаза форварда тогда выключается (SKIP).
+const foreign = (
+  await (async () => {
+    const p = spawn("powershell", [
+      "-NoProfile",
+      "-Command",
+      `Get-CimInstance Win32_Process -Filter "Name='duopulse.exe'" | Where-Object { $_.ExecutablePath -ne '${EXE_PS}' } | Measure-Object | Select-Object -ExpandProperty Count`,
+    ]);
+    return await new Promise((r) => {
+      let out = "";
+      p.stdout.on("data", (d) => (out += d));
+      p.on("exit", () => r(out));
+    });
+  })()
+).trim();
+const singleInstanceFree = foreign === "0";
+
+const vite = spawn("npm", ["run", "dev"], { cwd: ROOT, shell: true, stdio: "ignore" });
+const tmp = fs.mkdtempSync(path.join(process.env.TEMP || "/tmp", "duopulse-264-"));
+const docxPath = path.join(tmp, "заява до суду.docx"); // кириллица+пробелы — как из shell
+const bigPath = path.join(tmp, "великий документ.docx");
+const legacyPath = path.join(tmp, "старий формат.doc");
+const smallBytes = await makeDocx(docxPath);
+const bigBytes = await makeDocx(bigPath, { big: true });
+fs.writeFileSync(legacyPath, Buffer.from([0xd0, 0xcf, 0x11, 0xe0])); // OLE2-магия .doc
+
+const appEnv = {
+  ...process.env,
+  APPDATA: tmp,
+  DUOPULSE_ADBLOCK_LISTS: "",
+  DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
+  // CDP-порт — DUOPULSE_CDP_PORT (Core сам прокидывает remote-debugging-port
+  // через API: elevated-процессам WebView2 режет WEBVIEW2_* env, задача 6.6)
+  DUOPULSE_CDP_PORT: String(CDP_PORT),
+  WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
+};
+const envLive = { ...appEnv };
+if (singleInstanceFree) delete envLive.DUOPULSE_E2E_NO_SINGLE_INSTANCE;
+const app = spawn(EXE, [docxPath], { stdio: "ignore", env: appEnv });
+
+/** Цель-страница docs: цель localhost:5173 с хуком __duopulseDocs (у живого
+ *  экземпляра таких целей НЕСКОЛЬКО — хром «main» и вкладка page-docs-N;
+ *  проверяем хуком, а не порядком в /json). */
+async function findDocsTargets() {
+  let list = [];
+  try {
+    list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const t of list) {
+    if (t.type !== "page" || !/localhost:5173/.test(t.url) || /panel=/.test(t.url)) continue;
+    const w = connect(t.webSocketDebuggerUrl);
+    const has = await w
+      .send("Runtime.evaluate", {
+        expression: `typeof window.__duopulseDocs === "function"`,
+        returnByValue: true,
+      })
+      .then((r) => r?.result?.value === true)
+      .catch(() => false);
+    if (has) out.push({ t, ws: w });
+    else w.ws.close();
+  }
+  return out;
+}
+
+try {
+  let docs = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+  check("первая вкладка docs поднялась по argv (CDP-цель)", !!docs, docs?.[0]?.t?.url ?? "не дождались");
+  if (!docs) throw new Error("нет CDP-цели");
+  let ws = docs[0].ws;
+  await ws.send("Runtime.enable").catch(() => {});
+
+  // --- 1. это страница docs, не file:// ------------------------------------
+  let snap = await waitFor(
+    () => ws.evalIn(`typeof window.__duopulseDocs === "function" ? window.__duopulseDocs() : null`),
+    30000,
+  );
+  const snap1 = typeof snap === "object" && snap !== null ? snap : {};
+  check("страница docs живёт (снапшот __duopulseDocs)", snap1.status !== undefined, JSON.stringify(snap1).slice(0, 200));
+
+  // --- 2. канонический адрес вкладки — duopulse://docs?src=… ---------------
+  // контекст читаем через __TAURI_INTERNALS__ (как Core держит URL вкладки):
+  // docs.context обязан отозваться по метке webview и отдать путь/имя
+  const ctx = await ws.evalIn(
+    `(async () => {
+      const i = window.__TAURI_INTERNALS__;
+      const label = i?.metadata?.currentWebview?.label;
+      return await i.invoke("docs_context", { params: { label } });
+    })()`,
+  );
+  const ctx1 = typeof ctx === "object" && ctx !== null ? ctx : {};
+  check(
+    "docs.context отдаёт путь/имя по каноническому URL вкладки",
+    ctx1.name === "заява до суду.docx" && String(ctx1.path).endsWith("заява до суду.docx"),
+    JSON.stringify(ctx1).slice(0, 200),
+  );
+
+  // --- 3. рендер docx-preview: заголовок и абзац ----------------------------
+  const rendered = await waitFor(
+    () =>
+      ws.evalIn(
+        `(() => {
+          const s = document.querySelector("section.docx");
+          if (!s) return null;
+          const h = s.querySelector("h1,h2,h3,p");
+          return { head: h?.textContent ?? "", snap: window.__duopulseDocs() };
+        })()`,
+      ),
+    30000,
+  );
+  const r1 = typeof rendered === "object" && rendered !== null ? rendered : {};
+  check(
+    "документ отрендерен (заголовок в section.docx)",
+    String(r1.head).includes("DuoPulse Docs Smoke"),
+    String(r1.head).slice(0, 120),
+  );
+  check(
+    "статус shown, имя и страницы в снапшоте",
+    r1.snap?.status === "shown" && r1.snap?.name === "заява до суду.docx" && r1.snap?.sections >= 1,
+    JSON.stringify(r1.snap ?? {}).slice(0, 200),
+  );
+  check("малый документ прочитан целиком", smallBytes > 0 && r1.snap?.status === "shown", `${smallBytes} байт`);
+
+  // --- 4. большой документ: несколько кусков base64 --------------------------
+  // отдельная WEBVIEW2-песочница и полная смерть прошлого экземпляра:
+  // шквал запусков на одной папке ложно валит старт (грабли ERROR_BUSY)
+  await run("taskkill", ["/PID", String(app.pid), "/T", "/F"]).catch(() => {});
+  await waitFor(async () => (app.exitCode !== null ? app.exitCode : null), 30000, 300);
+  const env2 = { ...appEnv, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-2") };
+  const app2 = spawn(EXE, [bigPath], { stdio: "ignore", env: env2 });
+  let docs2 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+  ws = docs2?.[0]?.ws ?? null;
+  if (ws) {
+    await ws.send("Runtime.enable").catch(() => {});
+    const bigRender = await waitFor(
+      () =>
+        ws.evalIn(
+          `(() => {
+            const s = window.__duopulseDocs?.();
+            if (!s || s.status !== "shown") return null;
+            const sec = document.querySelectorAll("section.docx").length;
+            return { snap: s, sections: sec };
+          })()`,
+        ),
+      60000,
+    );
+    const b = typeof bigRender === "object" && bigRender !== null ? bigRender : {};
+    check(
+      "большой документ (>512 КБ, несколько кусков duopulse-260) отрендерен",
+      b.snap?.status === "shown" && bigBytes > 512 * 1024 && b.sections >= 1,
+      `${bigBytes} байт, секций: ${b.sections ?? 0}`,
+    );
+  } else {
+    check("большой документ: цель не поднялась", false, "не дождались");
+  }
+  if (!app2.killed) await run("taskkill", ["/PID", String(app2.pid), "/T", "/F"]).catch(() => {});
+  await waitFor(async () => (app2.exitCode !== null ? app2.exitCode : null), 30000, 300);
+
+  // --- 5. старый формат .doc — подсказка --------------------------------------
+  const env3 = { ...appEnv, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-3") };
+  const app3 = spawn(EXE, [legacyPath], { stdio: "ignore", env: env3 });
+  let docs3 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+  ws = docs3?.[0]?.ws ?? null;
+  if (ws) {
+    await ws.send("Runtime.enable").catch(() => {});
+    const legacy = await waitFor(() => ws.evalIn(`window.__duopulseDocs?.()`), 30000);
+    const l = typeof legacy === "object" && legacy !== null ? legacy : {};
+    const legacyText = await ws.evalIn(`document.querySelector(".docs-hint")?.textContent ?? ""`);
+    check(
+      ".doc — подсказка о старом формате (страница не падает)",
+      l.status === "legacy" && String(legacyText).includes(".docx"),
+      `${l.status ?? "?"}: ${String(legacyText).slice(0, 80)}`,
+    );
+  } else {
+    check(".doc: цель не поднялась", false, "не дождались");
+  }
+  if (!app3.killed) await run("taskkill", ["/PID", String(app3.pid), "/T", "/F"]).catch(() => {});
+  await waitFor(async () => (app3.exitCode !== null ? app3.exitCode : null), 30000, 300);
+
+  // --- 6. single-instance форвард при живом окне (duopulse-163) --------------
+  // Мьютекс свободен → поднимаем живой экземпляр с single-instance ВКЛЮЧЁН,
+  // второй процесс с .docx форвардит argv и гаснет (exit 0), в живом
+  // открывается ВТОРАЯ docs-вкладка. Чужой DuoPulse — SKIP.
+  if (singleInstanceFree) {
+    const env4 = { ...envLive, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-4") };
+    const app4 = spawn(EXE, [docxPath], { stdio: "ignore", env: env4 });
+    const docs4 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+    if (docs4) {
+      for (const d of docs4) d.ws.ws.close();
+      const appLive = spawn(EXE, [docxPath], { stdio: "ignore", env: env4 });
+      // exitCode 0 фальшив в булевом контексте — ждём событие exit, не опрос
+      const exited = await new Promise((res) => {
+        const timer = setTimeout(() => res(null), 30000);
+        appLive.once("exit", (code) => {
+          clearTimeout(timer);
+          res(code);
+        });
+      });
+      const docsAfter = exited !== null
+        ? await waitFor(
+            () => findDocsTargets().then((a) => (a.length >= 2 ? a : null)),
+            30000,
+          )
+        : [];
+      for (const d of docsAfter) d.ws.ws.close();
+      check(
+        "второй экземпляр с .docx гаснет (форвард argv), в живом — вторая docs-вкладка",
+        exited === 0 && docsAfter.length === 2,
+        `exit=${exited}, docs-вкладок: ${docs4.length} → ${docsAfter.length}`,
+      );
+    } else {
+      check("single-instance: живой экземпляр не поднялся", false, "не дождались");
+    }
+    if (!app4.killed) await run("taskkill", ["/PID", String(app4.pid), "/T", "/F"]).catch(() => {});
+    await waitFor(async () => (app4.exitCode !== null ? app4.exitCode : null), 30000, 300);
+  } else {
+    check(
+      "single-instance форвард (SKIP)",
+      true,
+      `чужой duopulse.exe держит мьютекс (${foreign}) — duopulse-163`,
+    );
+  }
+} catch (e) {
+  check("стенд завершился без исключения", false, String(e).slice(0, 200));
+} finally {
+  const passed = results.filter((r) => r.ok).length;
+  fs.mkdirSync(path.dirname(LAST_RUN), { recursive: true });
+  fs.writeFileSync(
+    LAST_RUN,
+    JSON.stringify({ when: new Date().toISOString(), exe: EXE, passed, total: results.length, results }, null, 2),
+  );
+  // чистка ДЕРЕВОМ (грабли 239: vite.kill() оставляет сироту на 5173) + наш exe
+  try { app.kill(); } catch {}
+  try { vite.kill(); } catch {}
+  await run("taskkill", ["/PID", String(app.pid), "/T", "/F"]).catch(() => {});
+  await run("taskkill", ["/PID", String(vite.pid), "/T", "/F"]).catch(() => {});
+  try {
+    await run("powershell", [
+      "-NoProfile",
+      "-Command",
+      `Get-CimInstance Win32_Process -Filter "Name='duopulse.exe'" | Where-Object { $_.ExecutablePath -eq '${EXE_PS}' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F }`,
+    ]);
+  } catch {
+    /* уже мертвы — ок */
+  }
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+  console.log(`\n${passed}/${results.length} проверок прошло; артефакт: ${LAST_RUN}`);
+  process.exit(passed === results.length ? 0 : 1);
+}

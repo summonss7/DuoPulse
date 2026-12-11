@@ -290,6 +290,38 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   (его ставит и сам обработчик Google). Результат —
   e2e/mobile/google-video-smoke-last-run.json (gitignore, рантайм-артефакт).
 
+- `e2e/page/docs-smoke.mjs` — стенд ПРОСМОТРЩИКА ДОКУМЕНТОВ WORD десктопа
+  (этап 1 duopulse-264): debug-exe + CDP (порт 9240) + настоящий .docx
+  (генерит библиотека docx из package.json; большой — несжимаемый hex
+  ~700 КБ, провокация нескольких base64-кусков duopulse-260). 9 проверок:
+  вкладка docs поднялась по argv (duopulse.exe "<файл>" — путь ассоциации
+  Windows); docs.context отдаёт путь/имя по каноническому URL вкладки
+  (duopulse://docs?src=… переживает рестарт сессии; инvoke через
+  __TAURI_INTERNALS__); рендер docx-preview (заголовок в section.docx,
+  снапшот __duopulseDocs); большой документ; .doc — legacy-подсказка
+  «пересохраните в .docx» (ассоциацию .doc у Word не отбираем);
+  single-instance форвард argv при живом окне — вторая docs-вкладка (SKIP
+  по чужому мьютексу duopulse-163). Ловушки: CDP-порт — DUOPULSE_CDP_PORT
+  (Core прокидывает аргументом через API, WEBVIEW2_* env не работает);
+  страницы docs имеют ДВЕ CDP-цели (хром main + page-docs-N) — цель ищем
+  хуком __duopulseDocs, не порядком; waitFor exitCode===0 фальшив в
+  булевом контексте — второй экземпляр ждём событием exit. Результат —
+  e2e/page/docs-last-run.json (gitignore, рантайм-артефакт). Чистка —
+  деревом (taskkill /T, грабли 239).
+
+- `e2e/mobile/docs-smoke.mjs` — стенд ПРОСМОТРЩИКА .docx мобильной ветки
+  (этап 1 duopulse-264): debug-APK + CDP 9223 (env APK — свежий
+  debug-артефакт, стенд ставит сам: релиз подписан другим ключом);
+  DuoPulse в обработчиках docx-минета (pm query-activities), VIEW-интент
+  с content-URI MediaStore + грантом (паттерн video-release-smoke 179)
+  открывает оверлей docx-preview (снапшот __duopulseMobileDocs: имя/
+  статус/секции; текст в DOM, скриншот), «✕» закрывает, повторный VIEW
+  при живом приложении (onNewIntent → poll) снова открывает, logcat без
+  падений хелпера. Большой документ (~1.2 МБ) — busy-ретраи take и
+  несколько кусков base64. Результат —
+  e2e/mobile/docs-smoke-last-run.json (gitignore, рантайм-артефакт).
+  Скриншоты — %TEMP%/duopulse-264-*.png.
+
 - `e2e/mobile/header-live-smoke.mjs` — стенд ЖИВОГО ОБНОВЛЕНИЯ ШАПКИ
   web-оверлея (карточка 212): debug-APK + CDP 9223 + wg-stand; состав ряда 1
   (бейдж вкладок/«⬇»/щит VPN — нативные Kotlin-вьюхи, читаются uiautomator-

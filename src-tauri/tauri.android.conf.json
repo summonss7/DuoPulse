@@ -14,6 +14,15 @@
       },
       {
         "ext": [
+          "docx"
+        ],
+        "name": "DuoPulse Document",
+        "description": "Документ Word",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
           "mp4",
           "m4v"
         ],

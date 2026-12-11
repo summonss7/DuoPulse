@@ -225,6 +225,16 @@ impl TabManager {
             state: Mutex::new(TabsState::default()),
         }
     }
+    /// Канонический URL вкладки по её id (метке webview): docs.context
+    /// (duopulse-264) читает так duopulse://docs?src=… вкладки-просмотрщика.
+    /// None — вкладка не найдена.
+    pub fn tab_url(&self, id: &str) -> Option<String> {
+        let st = self.state.lock().expect("tabs: лок не отравлен");
+        st.tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.url.clone())
+    }
     /// Снапшот списка вкладок для tabs.list / события tabs.updated.
     pub fn snapshot(&self) -> TabsListResult {
         let st = self.state.lock().expect("tabs: лок не отравлен");
@@ -1496,6 +1506,7 @@ fn internal_page_name(url: &Url) -> Option<&'static str> {
         "settings" => Some("settings"), // «Настройки», задача 5.1
         "passwords" => Some("passwords"), // «Пароли», этап 1 duopulse-106
         "apps" => Some("apps"), // «Приложения» (установленные сайты), 243
+        "docs" => Some("docs"), // просмотрщик документов Word (.docx), 264
         "error" => Some("error"),   // страница ошибки загрузки, карточка 048
         "incognito" => Some("incognito"), // стартовая страница инкогнито, 096
         _ => None,
@@ -1696,6 +1707,11 @@ mod tests {
             internal_page_name(&Url::parse("duopulse://error?url=https://x").unwrap()),
             Some("error"),
             "страница ошибки (карточка 048) — внутренняя"
+        );
+        assert_eq!(
+            internal_page_name(&Url::parse("duopulse://docs?src=C%3A%5Cdoc.docx").unwrap()),
+            Some("docs"),
+            "просмотрщик документов Word с путём в src (duopulse-264) — внутренняя"
         );
         assert_eq!(
             internal_page_name(&Url::parse("duopulse://incognito").unwrap()),

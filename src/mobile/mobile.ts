@@ -49,6 +49,7 @@ import {
   installMobileSelectionTranslate,
 } from "./selection-translate";
 import { createMobilePdf } from "./pdf";
+import { createMobileDocs } from "./docs";
 import { createMobileVideo } from "./video";
 
 const chromeRoot = document.getElementById("app");
@@ -694,6 +695,9 @@ const selectionTranslate = installMobileSelectionTranslate(
 // ветки не касается: там PDF показывает WebView2, видео открывает вкладкой
 // file:// (duopulse-176).
 let videoView: ReturnType<typeof createMobileVideo> | null = null;
+// docx-просмотрщик объявлен до PDF: hideContent PDF гасит и его (два
+// системных файла, открытых подряд, не живут в оверлеях одновременно)
+let docsView: ReturnType<typeof createMobileDocs> | null = null;
 const pdfView = createMobilePdf({
   note,
   host: content,
@@ -701,6 +705,7 @@ const pdfView = createMobilePdf({
     start.hidden = true;
     tabs.setVisible(false);
     videoView?.close();
+    docsView?.close();
   },
   restoreContent: () => {
     tabs.setVisible(true);
@@ -717,7 +722,10 @@ const pdfView = createMobilePdf({
 const video = createMobileVideo({
   note,
   host: content,
-  closeOthers: () => pdfView.close(),
+  closeOthers: () => {
+    pdfView.close();
+    docsView?.close();
+  },
   hideContent: () => {
     start.hidden = true;
     tabs.setVisible(false);
@@ -735,9 +743,36 @@ const video = createMobileVideo({
   },
 });
 videoView = video;
+// Просмотрщик .docx из «Открыть с помощью» (этап 1 duopulse-264): intent-
+// filter docx-документов, хелпер копирует файл в cache/docx, документ
+// рисуется docx-preview (общее ядро src/docs/viewer.ts) — как PDF, но
+// оверлей без пагинации (документ скроллится целиком)
+const docxView = createMobileDocs({
+  note,
+  host: content,
+  hideContent: () => {
+    start.hidden = true;
+    tabs.setVisible(false);
+    videoView?.close();
+    pdfView.close();
+  },
+  restoreContent: () => {
+    tabs.setVisible(true);
+    start.hidden = tabs.active !== null;
+  },
+  showInOmnibox: (text) => {
+    omnibox.value = text;
+  },
+  setVideoButtons: (visible) => {
+    duoBtn.hidden = !visible;
+    musicBtn.hidden = !visible;
+  },
+});
+docsView = docxView;
 const pollFiles = () => {
   void pdfView.poll();
   void video.poll();
+  void docxView.poll();
 };
 pollFiles();
 window.addEventListener("focus", pollFiles);
@@ -749,6 +784,8 @@ document.addEventListener("visibilitychange", () => {
   pdfView.snapshot();
 (window as { __duopulseMobileVideo?: () => unknown }).__duopulseMobileVideo = () =>
   video.snapshot();
+(window as { __duopulseMobileDocs?: () => unknown }).__duopulseMobileDocs = () =>
+  docxView.snapshot();
 // диагностика стендов (e2e/selection/mobile.mjs)
 (window as { __duopulseMobileTranslate?: () => unknown }).__duopulseMobileTranslate = () =>
   selectionTranslate.stateSnapshot();
@@ -892,6 +929,7 @@ async function navigate(input: string, newTab = false): Promise<void> {
   const videoId = res.kind === "url" ? videoIdOfEmbed(res.url) : null;
   if (videoId) {
     pdfView.close();
+    docxView?.close();
     video.close();
     tabs.open(videoId, "", newTab); // доводку хрома делает onTabActive
     return;
@@ -908,6 +946,7 @@ async function navigate(input: string, newTab = false): Promise<void> {
 (window as { __duopulseOpenVideo?: (id: string) => void }).__duopulseOpenVideo = (id: string) => {
   if (!/^[\w-]{6,20}$/.test(id)) return; // id из evaluateJavascript — проверяем
   pdfView.close();
+  docxView?.close();
   video.close();
   tabs.open(id, "", true);
 };
@@ -929,6 +968,7 @@ async function navigate(input: string, newTab = false): Promise<void> {
 ) => {
   if (!/^[\w-]{6,20}$/.test(id)) return; // id из evaluateJavascript — проверяем
   pdfView.close();
+  docxView?.close();
   video.close();
   tabs.open(id, "", true);
   const started = Date.now();
@@ -971,6 +1011,7 @@ function goFromOmnibox(): void {
 function goHome(): void {
   setMenu(false);
   pdfView.close();
+  docxView?.close();
   video.close();
   // web-оверлей тоже закрываем: «домой» — стартовый экран, не страница
   void invoke<string>("mobile_web_close").catch(() => {});

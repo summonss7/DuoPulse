@@ -2154,3 +2154,74 @@ body.m-bm-dragging {
 .m-vpn-rules-box[hidden] {
   display: none;
 }
+
+/* ── Просмотрщик документов Word (.docx, этап 1 duopulse-264) ───────────
+   Оверлей как у PDF (m-pdf): тулбар (закрыть/имя) + прокручиваемый
+   документ docx-preview (контейнер получает .docx-wrapper от библиотеки,
+   страницы — белые «листы»; zoom-вписывание — src/docs/viewer.ts). */
+.m-docs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-base);
+}
+
+.m-docs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-soft, transparent);
+  flex: none;
+}
+
+.m-docs-bar .m-docs-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.m-docs-bar button {
+  flex: none;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 17px;
+  line-height: 1;
+}
+
+.m-docs-bar button:active {
+  background: var(--bg-base);
+}
+
+.m-docs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-base);
+}
+
+.m-docs-body.docx-wrapper {
+  background: var(--bg-base);
+  padding: 0 0 32px;
+  display: flex;
+  flex-flow: column;
+  align-items: center;
+}
+
+.m-docs-body.docx-wrapper > section.docx {
+  background: #fff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  margin-bottom: 20px;
+  color: #000;
+}

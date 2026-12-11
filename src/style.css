@@ -2391,6 +2391,68 @@ body.internal-page {
   box-shadow: var(--focus-ring-soft);
 }
 
+/* --- Внутренняя страница «Документ» (.docx, duopulse://docs, этап 1
+   duopulse-264) -----------------------------------------------------------
+   Просмотрщик файлов Word: шапка (имя + число страниц) и прокручиваемые
+   страницы docx-preview (контейнер получает класс .docx-wrapper от
+   библиотеки, её серый фон перекрашен в базу DuoPulse, страницы — белые
+   «листы» с тенью). zoom-вписывание в окно — src/docs/viewer.ts. */
+.docs-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 14px 22px 10px;
+  flex: none;
+}
+.docs-name {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60%;
+}
+.docs-note {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.docs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-base);
+}
+.docs-body.docx-wrapper {
+  background: var(--bg-base);
+  padding: 0 0 48px;
+  display: flex;
+  flex-flow: column;
+  align-items: center;
+}
+.docs-body.docx-wrapper > section.docx {
+  background: #fff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  margin-bottom: 24px;
+  color: #000;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.docs-hint {
+  margin: 18vh auto 0;
+  max-width: 560px;
+  padding: 28px 32px;
+  text-align: center;
+  border: 1px solid var(--border-soft, transparent);
+  border-radius: 14px;
+  background: var(--bg-elevated, var(--bg-base));
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.docs-hint-icon {
+  font-size: 34px;
+  margin-bottom: 10px;
+}
 /* --- Внутренняя страница «Диагностика» (задача 2.5, duopulse://diagnostics) ---
    Живой срез сеанса (perf.snapshot) и история прогонов P-01..P-08: карточки
    на --bg-surface, спарклайны — неон-линия, выход за бюджет — сигнальный

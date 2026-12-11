@@ -26,6 +26,9 @@ class MainActivity : TauriActivity() {
     MobileMediaHelper.start()
     // duopulse-119: PDF из «Открыть с помощью» (ACTION_VIEW) — холодный старт
     MobilePdfHelper.handle(this, intent)
+    // duopulse-264: документы Word (.docx) из «Открыть с помощью» (ACTION_VIEW
+    // application/vnd…wordprocessingml.document) — холодный старт
+    MobileDocxHelper.handle(this, intent)
     // duopulse-179: видео из «Открыть с помощью» (ACTION_VIEW video/*)
     MobileVideoHelper.handle(this, intent)
     // duopulse-250: ярлык «сайт как приложение» с главного экрана (explicit
@@ -134,6 +137,8 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
     // duopulse-119: launchMode=singleTask — файл при живом приложении
     MobilePdfHelper.handle(this, intent)
+    // duopulse-264: документы Word при живом приложении — так же
+    MobileDocxHelper.handle(this, intent)
     // duopulse-179: видео при живом приложении — так же
     MobileVideoHelper.handle(this, intent)
     // duopulse-250: ярлык «сайт как приложение» при живом приложении —

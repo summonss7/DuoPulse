@@ -46,6 +46,10 @@ mod chrome_panel;
 /// Загрузка видео/аудио/субтитров (карточка duopulse-118): yt-dlp + ffmpeg
 /// по требованию, субтитры — контент-адаптером активной вкладки.
 mod download;
+/// Документы Word (.docx) во встроенном просмотрщике (этап 1 duopulse-264):
+/// чистые функции (URL duopulse://docs, куски base64) — общие с мобильной
+/// либой; команды контракта docs.* — в bridge.rs.
+mod docs;
 /// Фавиконы сайтов (карточка duopulse-161): фетч `<link rel=icon>` + фолбэки
 /// для строки закладок, кэш — таблица favicons профиля (history).
 mod favicon;
@@ -2290,7 +2294,7 @@ fn build_unix_stamp() -> u64 {
 /// Расширения ассоциированных файлов (duopulse-119 — PDF; duopulse-176 —
 /// видео, играющее встроенным плеером WebView2: mp4/m4v/mkv/webm; avi
 /// движок не открывает — в ассоциации не даём).
-const SHELL_OPEN_EXTENSIONS: &[&str] = &["pdf", "mp4", "m4v", "mkv", "webm"];
+const SHELL_OPEN_EXTENSIONS: &[&str] = &["pdf", "mp4", "m4v", "mkv", "webm", "docx", "doc"];
 
 /// Ассоциации файлов (карточка duopulse-119 — PDF, duopulse-176 — видео):
 /// вытащить из argv путь к ассоциированному файлу — так Windows shell
@@ -2312,8 +2316,14 @@ fn shell_arg_candidate<I: IntoIterator<Item = String>>(args: I) -> Option<std::p
         })
 }
 
-/// Кандидат из argv → file://-URL существующего файла (относительный путь
+/// Кандидат из argv → адрес вкладки существующего файла (относительный путь
 /// достраивается от cwd — argv второго экземпляра приходит с cwd плагина).
+/// PDF/видео — file://-URL (WebView2 рендерит сам); документы Word
+/// (.docx/.doc, duopulse-264) — внутренняя страница-просмотрщик
+/// duopulse://docs?src=…: WebView2 docx не показывает, байты отдаёт Core
+/// кусками (docs.read_chunk), рендерит docx-preview; .doc страница честно
+/// отклоняет подсказкой «старый формат» (ассоциацию у Word не отбираем,
+/// сюда файл попадает только ручным «Открыть с помощью»).
 fn shell_arg_url(args: &[String], cwd: &str) -> Option<tauri::Url> {
     let mut path = shell_arg_candidate(args.iter().cloned())?;
     if path.is_relative() && !cwd.is_empty() {
@@ -2322,7 +2332,11 @@ fn shell_arg_url(args: &[String], cwd: &str) -> Option<tauri::Url> {
     if !path.is_file() {
         return None;
     }
-    tauri::Url::from_file_path(path.canonicalize().ok()?).ok()
+    let canon = path.canonicalize().ok()?;
+    if let Some(url) = crate::docs::docs_url(&canon.to_string_lossy()) {
+        return tauri::Url::parse(&url).ok();
+    }
+    tauri::Url::from_file_path(canon).ok()
 }
 
 /// Заголовок главного окна: «DuoPulse 0.1.6 · 07.11.2026 14:32» — версия
@@ -2405,6 +2419,20 @@ mod tests {
         let argv = vec!["duopulse.exe".to_string(), clip.to_string_lossy().into_owned()];
         let url = shell_arg_url(&argv, "").expect("существующий .mkv — URL");
         assert_eq!(url.scheme(), "file");
+        // документы Word — внутренняя страница-просмотрщик (duopulse-264),
+        // не file:// (WebView2 docx не рендерит); .doc адресуется туда же —
+        // страница покажет подсказку о старом формате
+        for name in ["заява.docx", "old.doc", "Upper.DOCX"] {
+            let doc = dir.join(name);
+            std::fs::write(&doc, b"PK").unwrap();
+            let argv = vec!["duopulse.exe".to_string(), doc.to_string_lossy().into_owned()];
+            let url = shell_arg_url(&argv, "")
+                .unwrap_or_else(|| panic!("существующий {name} — URL"));
+            assert_eq!(url.scheme(), "duopulse", "{name}");
+            assert_eq!(url.host_str(), Some("docs"), "{name}");
+            assert!(url.query().unwrap_or_default().contains("src="), "{name}");
+            let _ = std::fs::remove_file(&doc);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
