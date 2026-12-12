@@ -1,7 +1,7 @@
 ---
 id: duopulse-265
 title: Docx-файлы в DuoPulse — этап 2/2: правка и сохранение (Windows + Android)
-status: in_progress
+status: done
 priority: 1
 created: 2026-12-11
 updated: 2026-12-12
@@ -27,8 +27,8 @@ build: true
 - [x] Смоуки e2e обеих платформ зелёные (артефакты в .gitignore), регресс смоука этапа 1 не сломан
 - [x] npm run typecheck, npm run test, cargo test — без падений и warnings
 - [x] Десктоп-релиз и мобильный релиз в том же сеансе, версия поднята
-- [ ] CHANGELOG.md — запись этапа; финальный отчёт Артёму по всей цепочке в «Хаб ИИ» (закрывает duopulse-262)
-- [ ] Коммит и push; карточки 265 и 262 закрыты (done), журнал 262 отражает закрытие цепочки
+- [x] CHANGELOG.md — запись этапа; финальный отчёт Артёму по всей цепочке в «Хаб ИИ» (закрывает duopulse-262)
+- [x] Коммит и push; карточки 265 и 262 закрыты (done), журнал 262 отражает закрытие цепочки
 
 ## Журнал
 - 11.12.2026: карточка создана как этап 2/2 цепочки duopulse-262 (разбивка по aila-339).
@@ -36,3 +36,4 @@ build: true
 
 - 12.12.2026, 03:09:22: диспетчер: нет активности в проекте более 6 ч — переведено в blocked (через 20м 00с при наличии квоты попробую снова сам).
 - 12.12.2026, 03:11: сеанс возобновлён после сбоя (blocked диспетчера снят, карточка снова in_progress). ЭТАП 2/2 ВЫПОЛНЕН по коду: общее ядро src/docs/editor.ts — docx→HTML (mammoth-браузерный бандл) и HTML→docx (конвертер на библиотеке docx поверх подмножества mammoth-разметки: p/h1–h6, ul/ol/li, b-strong/i-em/u/s, a, br, таблицы; Packer.toBlob — toBuffer Node-only, «nodebuffer is not supported», поймано смоуком); десктоп-страница duopulse://docs — «✎» → contentEditable, «💾» → docs_write_file (валидация: только .docx, PK-магия), после сохранения страница перечитывает файл, «✕» — отмена правки; Android — mobile_docx_save/pick_save/take_save_result (MobileDocxHelper: content-URI grant VIEW только читает → честный «noperm» → SAF CreateDocument «Сохранить как…» с итогом «saved\t<имя>»); i18n +11 строк во все 5 словарей. Проверено: vitest 937/937 (editor.test.ts 5 тестов на реальных байтах: круг docx→HTML→правка→docx→HTML), typecheck; смоук e2e/page/docs-smoke.mjs 15/15 (правка заголовка, байты на диске изменились, страница перечитала, повторное открытие — сохранённый текст; single-instance SKIP по чужому мьютексу duopulse-163), смоук e2e/mobile/docs-smoke.mjs 14/14 (правка, SAF-сохранение в Download — файл виден провайдеру/менеджеру, logcat без FATAL; деградация noperm→SAF проверена живым циклом); регресс всех проверок этапа 1 в обоих смоухах зелёный.
+- 12.12.2026, 03:30: ЭТАП 2/2 ЗАВЕРШЁН, карточка закрыта. Тесты: vitest 937/937, cargo 41+526 без warnings, typecheck чист (грабля сессии: windres вне PATH в чистом Git Bash роняла тauri-winres — cargo только с PATH D:/tools/mingw64/bin, известная память проекта). Релиз 1.1.16 в том же сеансе: npm run release (GitHub Pages stable+canary, канал Aila, хаб, C:\DuoPulse обновлён), scripts/android-build.sh release (APK подписан, канал — ОБЪЕДИНЕНИЕ платформ, 5 ассетов, манифест проверен curl: versionName 1.1.16), node scripts/release.mjs --publish-only — закрывающая перепубликация. CHANGELOG — запись этапа 2; коммит 502a4dd запушен (хеш — правкой после коммита, паттерн этапа 1). Грабли, пойманные по пути: heredoc-схлопывание обратных слэшей портило «saved\t» в CHANGELOG (TAB вместо \t — починено через chr(92)). Зонтичная duopulse-262 закрыта; финальный отчёт по цепочке отправлен Артёму в «Хаб ИИ» Aila.
