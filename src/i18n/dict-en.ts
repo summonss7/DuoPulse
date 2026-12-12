@@ -485,6 +485,9 @@ export const dict: Record<string, string> = {
   "скачивается: {n}": "downloading: {n}",
   "показать в папке": "show in folder",
   "загрузка прервана": "download interrupted",
+  // живой индикатор загрузок (duopulse-266)
+  "Скачано: {name}": "Downloaded: {name}",
+  "Загрузка прервана: {name}": "Download interrupted: {name}",
   "Метка среза (необязательно)": "Snapshot label (optional)",
   "Метрики P-01..P-08 — история прогонов": "Metrics P-01..P-08 — run history",
   "МиБ": "MiB",

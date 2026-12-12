@@ -471,6 +471,9 @@ export const dict: Record<string, string> = {
   "скачивается: {n}": "sťahuje sa: {n}",
   "показать в папке": "zobraziť v priečinku",
   "загрузка прервана": "sťahovanie prerušené",
+  // živý indikátor sťahovania (duopulse-266)
+  "Скачано: {name}": "Stiahnuté: {name}",
+  "Загрузка прервана: {name}": "Sťahovanie prerušené: {name}",
   "Метка среза (необязательно)": "Štítok snímky (nepovinné)",
   "Метрики P-01..P-08 — история прогонов": "Metriky P-01..P-08 — história behov",
   "МиБ": "MiB",

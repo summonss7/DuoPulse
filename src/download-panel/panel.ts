@@ -4,10 +4,12 @@
 // (yt-dlp поддерживает не только YouTube); панель — child-webview «download»
 // (паттерн duo-панели 090: initDownloadButton в хроме открывает окно,
 // openDownloadPanelContent наполняет его в панельном режиме).
-// Индикатор загрузок (карточка duopulse-158) живёт НА ЭТОЙ ЖЕ кнопке с
-// duopulse-222: пульс-точка и «скачивается: N», пока качаются файлы страниц
-// и медиа-задания; прежняя вторая кнопка-«домик» справа открывала ту же
-// панель и путала («две кнопки делают одно и то же»).
+// Индикатор загрузок (карточка duopulse-158, слит в эту кнопку в 222) с
+// duopulse-266 ЖИВОЙ: кольцо-прогресс вокруг кнопки, чип с байтами/процентом/
+// скоростью слева от неё, старт — неоновая стрелка «летит» по навбару к
+// кнопке (как тулбар Chrome), итог — чип «Скачано: имя» с показом в папке;
+// прежняя 6-пиксельная пульс-точка была незаметна (жалоба «во время
+// скачивания не видно, что процесс пошёл»).
 //
 // Данные: download.status (инструменты/каталог/задания), tabs.list (адрес
 // активной вкладки), subtitles.list_tracks (языки для выгрузки; обновление —
@@ -33,16 +35,20 @@ import type {
 import { anchorPanel, closePanel as closePanelWindow, currentPanel, openPanel } from "../chrome/panel-window";
 import { onTabsChanged } from "../chrome/tabbar";
 import {
+  chipParts,
   dlButtonVisible,
   emptyDlIndicatorState,
   indicatorActive,
   indicatorTitle,
+  ringMode,
+  ringPercent,
 } from "../chrome/dl-indicator-model";
 import {
   AUDIO_FORMAT_OPTIONS,
   QUALITY_OPTIONS,
   fileDlStatusText,
   fmtBytes,
+  fmtSpeed,
   modeLabel,
   parseTimeInput,
   phaseLabel,
@@ -83,24 +89,196 @@ const $ = <T extends HTMLElement>(id: string): T => {
 // --- хром: кнопка --------------------------------------------------------------
 
 /** Кнопка «⬇» в навбаре (режим хрома): видна на http(s)-вкладках и пока
- *  что-то качается (индикатор duopulse-158 слит сюда в duopulse-222 —
- *  отдельной кнопки-«домика» больше нет), клик — панель-окно (паттерн duo).
- *  Идемпотентна. */
+ *  что-то качается; клик — панель-окно (паттерн duo). Идемпотентна.
+ *  duopulse-266: индикатор ЖИВОЙ — кольцо-прогресс вокруг кнопки (медиа —
+ *  процент, файлы без Content-Length — спин-дуга), чип-подпись слева от
+ *  кнопки («14,2 МБ · 3,1 МБ/с» / «42%» / «подготовка…»), старт закачки —
+ *  неоновая стрелка «летит» по навбару к кнопке и кнопка вспыхивает
+ *  (как тулбар Chrome), итог — чип «Скачано: имя» (клик — Проводник).
+ *  Прежняя 6-пиксельная пульс-точка была незаметна — жалоба duopulse-266. */
 export function initDownloadButton(): void {
   const btn = $("dlBtn") as HTMLButtonElement | null;
   if (!btn || btn.dataset.dlInit === "1") return;
   btn.dataset.dlInit = "1";
-  // видимость решают двое: тип активной вкладки + живые загрузки; точка
-  // пульсирует (data-active), подсказка дополняется «скачивается: N»
+  // видимость решают двое: тип активной вкладки + живые загрузки; кольцо,
+  // чип и подсказка живут в apply()
   const ind = emptyDlIndicatorState();
   let httpTab = false;
   const DL_BASE_TITLE = "Скачать с этой страницы: видео, музыку, субтитры или фрагмент";
+  // живые байты/скорость файловых загрузок (filedl:progress ~500 мс на файл)
+  // и процент единственного активного медиа-задания — кормят кольцо и чип
+  const fileLive = new Map<number, { received: number; speed: number }>();
+  let mediaPct: { percent: number; speed: string } | null = null;
+  const syncLive = (): void => {
+    let bytes = 0;
+    let speed = 0;
+    for (const v of fileLive.values()) {
+      bytes += v.received;
+      speed += v.speed;
+    }
+    ind.bytes = bytes;
+    ind.speed = speed;
+    ind.percent = mediaPct ? mediaPct.percent : null;
+  };
+  // кольцо: дуга в SVG, dasharray 44 = 2π·7 (синхронизировано с CSS)
+  const ringFill = btn.querySelector<SVGCircleElement>(".dl-ring-fill");
+  const RING_LEN = 44;
   const apply = (): void => {
-    btn.hidden = !dlButtonVisible(httpTab, ind);
     const active = indicatorActive(ind);
+    btn.hidden = !dlButtonVisible(httpTab, ind);
     btn.dataset.active = active > 0 ? "1" : "0";
     btn.title = indicatorTitle(t(DL_BASE_TITLE), ind);
+    const mode = ringMode(ind);
+    btn.dataset.ring = mode;
+    if (ringFill) {
+      if (mode === "percent") {
+        ringFill.style.strokeDasharray = `${RING_LEN}`;
+        ringFill.style.strokeDashoffset = `${RING_LEN * (1 - ringPercent(ind) / 100)}`;
+      } else {
+        ringFill.style.strokeDasharray = "";
+        ringFill.style.strokeDashoffset = "";
+      }
+    }
+    renderChip();
   };
+
+  // --- чип-подпись у кнопки (duopulse-266) --------------------------------
+
+  let chip: HTMLSpanElement | null = null;
+  let chipTimer: number | undefined;
+  /** Действие итог-чипа («Скачано: …» — показать в Проводнике). */
+  let chipOutcome: (() => void) | null = null;
+
+  const ensureChip = (): HTMLSpanElement => {
+    if (chip) return chip;
+    chip = document.createElement("span");
+    chip.id = "dlChip";
+    chip.className = "dl-chip";
+    chip.hidden = true;
+    chip.setAttribute("role", "status");
+    // клик: живой чип и итог-«прервана» — панель «Скачать», «Скачано» —
+    // Проводник; stopPropagation — клик не должен дотекать до кнопки дублем
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (chipOutcome) {
+        chipOutcome();
+        return;
+      }
+      btn.click();
+    });
+    btn.append(chip);
+    return chip;
+  };
+
+  /** Живое содержимое чипа: «2× · 14,2 МБ · 3,1 МБ/с» / «42% · 3.1MiB/s» /
+   *  «подготовка…». Активная закачка перебивает висящий итог-чип; всё
+   *  кончилось — чип гаснет, если его не держит итог-таймер. */
+  const renderChip = (): void => {
+    const c = ensureChip();
+    const active = indicatorActive(ind);
+    if (active === 0) {
+      if (chipTimer !== undefined) return; // итог-чип ещё живёт таймером
+      c.hidden = true;
+      return;
+    }
+    clearTimeout(chipTimer);
+    chipTimer = undefined;
+    chipOutcome = null;
+    const p = chipParts(ind);
+    const bits: string[] = [];
+    if (p.count > 1) bits.push(`${p.count}×`);
+    if (p.percent !== null) {
+      bits.push(`${p.percent}%`);
+      if (mediaPct?.speed) bits.push(mediaPct.speed);
+    } else if (p.bytes > 0) {
+      bits.push(fmtBytes(p.bytes));
+      if (p.speed > 0) bits.push(fmtSpeed(p.speed));
+    } else {
+      bits.push(t("подготовка…"));
+    }
+    c.className = "dl-chip";
+    c.textContent = bits.join(" · ");
+    c.title = indicatorTitle(t(DL_BASE_TITLE), ind);
+    c.hidden = false;
+  };
+
+  /** Итог-чип: «Скачано: имя» зелёным (клик — Проводник) либо красное
+   *  «Загрузка прервана: имя». Живёт 6 с; не показывается, пока другие
+   *  закачки ещё качаются (не глушить живой чип). */
+  const showOutcome = (name: string, ok: boolean, outcome: (() => void) | null): void => {
+    if (indicatorActive(ind) > 0) return;
+    const c = ensureChip();
+    chipOutcome = ok ? outcome : null;
+    c.className = `dl-chip ${ok ? "done" : "error"}`;
+    c.textContent = ok
+      ? t("Скачано: {name}", { name })
+      : t("Загрузка прервана: {name}", { name });
+    c.title = ok ? t("показать в папке") : c.textContent;
+    c.hidden = false;
+    clearTimeout(chipTimer);
+    chipTimer = window.setTimeout(() => {
+      chipOutcome = null;
+      chipTimer = undefined;
+      c.hidden = true;
+    }, 6000);
+  };
+
+  // --- «летящая стрелка» старта закачки (duopulse-266) ---------------------
+
+  let flying = false;
+
+  /** Неоновая стрелка пробегает по навбару от адресной строки к кнопке
+   *  «⬇» — старт видно сразу, как тулбар Chrome; прибытие — вспышка.
+   *  Геометрия — Web Animations API (динамические координаты), облик —
+   *  CSS .dl-fly. По одной стрелке за раз. */
+  const flyToButton = (): void => {
+    if (flying || btn.hidden) return;
+    const nav = document.getElementById("navbar");
+    const omni = document.getElementById("omnibox");
+    if (!nav || !omni) return;
+    const n = nav.getBoundingClientRect();
+    const a = omni.getBoundingClientRect();
+    const b = btn.getBoundingClientRect();
+    const el = document.createElement("span");
+    el.className = "dl-fly";
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML =
+      '<svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7"/><path d="M5 7l3 3 3-3"/></svg>';
+    el.style.left = `${a.left + a.width / 2 - n.left}px`;
+    el.style.top = `${a.top + a.height / 2 - n.top}px`;
+    nav.append(el);
+    flying = true;
+    const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+    const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+    const anim = el.animate(
+      [
+        { transform: "translate(-50%,-50%) scale(0.4)", opacity: 0 },
+        {
+          transform: `translate(calc(-50% + ${(dx * 0.55).toFixed(1)}px), calc(-50% + ${(dy * 0.55).toFixed(1)}px)) scale(1.2)`,
+          opacity: 1,
+          offset: 0.55,
+        },
+        {
+          transform: `translate(calc(-50% + ${dx.toFixed(1)}px), calc(-50% + ${dy.toFixed(1)}px)) scale(0.5)`,
+          opacity: 0,
+        },
+      ],
+      { duration: 700, easing: "cubic-bezier(0.45, 0, 0.75, 0.6)" },
+    );
+    anim.onfinish = () => {
+      el.remove();
+      flying = false;
+      btn.classList.add("dl-flash");
+      btn.addEventListener("animationend", () => btn.classList.remove("dl-flash"), {
+        once: true,
+      });
+    };
+    anim.oncancel = () => {
+      el.remove();
+      flying = false;
+    };
+  };
+
   // адрес активной вкладки — на сетевых страницах кнопка видна всегда
   onTabsChanged((tabs) => {
     const active = tabs.find((t) => t.active);
@@ -108,38 +286,78 @@ export function initDownloadButton(): void {
     apply();
   });
   // стартовое состояние: живые файловые загрузки (перезагрузка UI-webview при
-  // смене языка) и активные медиа-задания ядра
+  // смене языка) и активные медиа-задания ядра — счётчики + живые байты
   void (async () => {
     try {
       const [files, status] = await Promise.all([bridge.filedl.status(), bridge.download.status()]);
       const ACTIVE = new Set(["prepare", "tools", "download", "convert", "subs"]);
-      ind.activeFiles = files.files.filter((f) => f.state === "active").length;
-      ind.activeMedia = status.jobs.filter((j) => ACTIVE.has(j.phase)).length;
+      fileLive.clear();
+      for (const f of files.files) {
+        if (f.state === "active") fileLive.set(f.id, { received: f.received, speed: f.speed });
+      }
+      ind.activeFiles = fileLive.size;
+      const activeJobs = status.jobs.filter((j) => ACTIVE.has(j.phase));
+      ind.activeMedia = activeJobs.length;
+      mediaPct = activeJobs.length === 1 ? { percent: activeJobs[0].percent, speed: activeJobs[0].speed } : null;
+      syncLive();
       apply();
     } catch (e) {
       console.error("dl-indicator:", e);
     }
   })();
-  // файловые загрузки: старт/итог двигают счётчики, прогресс — нет
-  void listen<FileDlStarted>(bridge.events.filedlStarted, () => {
-    ind.activeFiles += 1;
+  // файловые загрузки: старт — стрелка + счётчик; прогресс — байты в чипе;
+  // итог — «Скачано»/«прервана» с действием
+  void listen<FileDlStarted>(bridge.events.filedlStarted, (ev) => {
+    fileLive.set(ev.payload.id, { received: 0, speed: 0 });
+    ind.activeFiles = fileLive.size;
+    syncLive();
+    apply();
+    flyToButton();
+  });
+  void listen<FileDlFinished>(bridge.events.filedlFinished, (ev) => {
+    fileLive.delete(ev.payload.id);
+    ind.activeFiles = fileLive.size;
+    syncLive();
+    apply();
+    showOutcome(
+      ev.payload.fileName,
+      ev.payload.ok,
+      ev.payload.ok
+        ? () => {
+            void bridge.filedl.reveal({ id: ev.payload.id }).catch(err);
+          }
+        : null,
+    );
+  });
+  void listen<FileDlProgress>(bridge.events.filedlProgress, (ev) => {
+    const f = fileLive.get(ev.payload.id);
+    if (!f) return;
+    f.received = ev.payload.received;
+    f.speed = ev.payload.speed;
+    syncLive();
     apply();
   });
-  void listen<FileDlFinished>(bridge.events.filedlFinished, () => {
-    ind.activeFiles = Math.max(0, ind.activeFiles - 1);
-    apply();
-  });
-  // медиа-задания: прогресс держит id в множестве активных, итог снимает
+  // медиа-задания: прогресс держит id в множестве активных (первый —
+  // «летящая стрелка», процента у события нет), итог снимает; процент
+  // единственного задания кормит кольцо, скорость — чип
   const mediaActive = new Set<number>();
   void listen<DownloadProgress>(bridge.events.downloadProgress, (ev) => {
+    if (!mediaActive.has(ev.payload.jobId)) flyToButton();
     mediaActive.add(ev.payload.jobId);
     ind.activeMedia = mediaActive.size;
+    mediaPct = mediaActive.size === 1 ? { percent: ev.payload.percent, speed: ev.payload.speed } : null;
+    syncLive();
     apply();
   });
   void listen<DownloadFinished>(bridge.events.downloadFinished, (ev) => {
     mediaActive.delete(ev.payload.jobId);
     ind.activeMedia = mediaActive.size;
+    syncLive();
     apply();
+    if (ev.payload.ok && ev.payload.path) {
+      const name = ev.payload.path.split(/[\\/]/).pop() ?? ev.payload.path;
+      showOutcome(name, true, null);
+    }
   });
   btn.addEventListener("click", () => {
     if (currentPanel() === "download") {

@@ -471,6 +471,9 @@ export const dict: Record<string, string> = {
   "скачивается: {n}": "se descarcă: {n}",
   "показать в папке": "arată în folder",
   "загрузка прервана": "descărcare întreruptă",
+  // indicator live de descărcări (duopulse-266)
+  "Скачано: {name}": "Descărcat: {name}",
+  "Загрузка прервана: {name}": "Descărcare întreruptă: {name}",
   "Метка среза (необязательно)": "Etichetă instantaneu (opțional)",
   "Метрики P-01..P-08 — история прогонов": "Metricile P-01..P-08 — istoricul rulărilor",
   "МиБ": "MiB",
