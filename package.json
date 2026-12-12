@@ -1,7 +1,7 @@
 {
   "name": "duopulse",
   "private": true,
-  "version": "1.1.15",
+  "version": "1.1.16",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -22,6 +22,7 @@
     "@tauri-apps/api": "^2",
     "docx": "^9.16.2",
     "docx-preview": "^0.4.1",
+    "mammoth": "^1.13.1",
     "pdfjs-dist": "^4.10.38"
   },
   "devDependencies": {

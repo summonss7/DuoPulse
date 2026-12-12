@@ -12,7 +12,7 @@
 // Переопределения: CDP_PORT, ANDROID_SERIAL, APK (путь к свежему debug-APK —
 // стенд ставит его сам, релиз подписан другим ключом).
 //
-// Проверки (9): DuoPulse в обработчиках docx-минета; VIEW с грантом →
+// Проверки (14): этап 1 (10) + этап 2 duopulse-265 (4 — ✑ editing, contentEditable HTML, SAF «Сохранить как…» с записью, MediaStore видит файл);
 // оверлей открыт (снапшот __duopulseMobileDocs: имя/статус shown, секции ≥ 1);
 // текст документа виден в DOM (заголовок h1); скриншот не пустой (артефакт
 // для глаз); «✕» закрывает оверлей (снапшот open=false, UI жив); повторный
@@ -59,6 +59,15 @@ const results = [];
 const check = (name, ok, extra = "") => {
   results.push({ name, ok, ...(extra ? { extra } : {}) });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
+};
+/** Полл до_truth: fn возвращает значение, пока falsy — повторяем. */
+const waitFor = async (fn, ms, stepMs = 700) => {
+  for (let end = Date.now() + ms; Date.now() < end; ) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(stepMs);
+  }
+  return null;
 };
 const shot = (name) => {
   const p = join(tmpdir(), `duopulse-264-${name}.png`);
@@ -254,7 +263,98 @@ check("повторный VIEW при живом приложении откры
   snap2?.open === true && shown2?.open === true && shown2.sections >= 1,
   JSON.stringify(shown2 ?? snap2 ?? {}).slice(0, 160));
 
-// --- 6. приложение живо, копия в cache/docx (logcat) -----------------------------
+// --- 6. ПРАВКА И СОХРАНЕНИЕ (этап 2 duopulse-265) -----------------------------
+// ✎ → editing + HTML в contentEditable → правка текста → 💾 → прямая запись
+// в MediaStore-URI запрещена (грант VIEW — READ) → деградация «Сохранить
+// как…»: SAF CreateDocument (DocumentsUI, uiautomator-тапы — паттерн
+// vpn-ui-smoke 171) → файл в Download создан, байты наши → savedAs в
+// снапшоте. Имя SAF-файла с суффиксом, чтобы MediaStore не схлопывал.
+{
+  // ✎ — режим правки
+  await ui.evalJs(`document.querySelector(".m-docs-edit")?.click(), "ok"`).catch(() => null);
+  const editing = await waitFor(async () => {
+    const s = await ui.evalJs("window.__duopulseMobileDocs()").catch(() => null);
+    return s?.editing === true ? s : null;
+  }, 30000);
+  check("✎ включает режим правки (editing=true)", editing?.editing === true,
+    JSON.stringify(editing ?? {}).slice(0, 120));
+  const editableHtml = await ui.evalJs(
+    `(() => { const e = document.querySelector(".m-docs-editor"); return e && e.contentEditable === "true" && e.innerHTML.length > 50 ? e.innerHTML.slice(0, 200) : null; })()`,
+  ).catch(() => null);
+  check("contentEditable с HTML документа (mammoth)", typeof editableHtml === "string" && editableHtml.includes("DuoPulse Docs Mobile Smoke"), String(editableHtml).slice(0, 80));
+  // правка текста: заменить заголовок маркером
+  const MARK = "Заява виправлена стендом 265";
+  await ui.evalJs(
+    `(() => { const h = document.querySelector(".m-docs-editor h1"); if (h) h.textContent = "${MARK}"; else document.querySelector(".m-docs-editor").insertAdjacentHTML("beforeend", "<h1>${MARK}</h1>"); return 1; })()`,
+  ).catch(() => null);
+  // 💾 — прямая запись в content-URI запрещена → деградация SAF
+  await ui.evalJs(`document.querySelector(".m-docs-save")?.click(), "ok"`).catch(() => null);
+  // SAF-окно CreateDocument (имя файла подставлено хелпером) — uiautomator
+  // тапы (паттерн vpn-ui-smoke 171); кнопка по локали эмулятора (API 36 EN:
+  // «SAVE» в DocumentsUI — Material-кнопка android:id/button1). Ловушка:
+  // атрибуты node в дампе идут НЕ подряд (index→text→resource-id→class→
+  // package→content-desc→…→clickable→…→bounds) — регекс «text…desc…
+  // clickable…bounds» подряд не матчится; парсим каждую node-строку целиком.
+  const attrOf = (nodeXml, name) => {
+    const m = nodeXml.match(new RegExp(name + '="([^"]*)"'));
+    return m ? m[1] : "";
+  };
+  const tapNode = async (pred, label, tries = 12) => {
+    const dumpPath = `/sdcard/window_dump_${process.pid}.xml`;
+    for (let i = 0; i < tries; i++) {
+      let xml = "";
+      try {
+        adb("shell", "uiautomator", "dump", dumpPath);
+        xml = adb("exec-out", "cat", dumpPath);
+      } catch { xml = ""; }
+      const nodes = [...xml.matchAll(/<node\b[^>]*\/?>/g)]
+        .map((m) => {
+          const nx = m[0];
+          const b = nx.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+          return b ? {
+            text: attrOf(nx, "text"), desc: attrOf(nx, "content-desc"),
+            clickable: attrOf(nx, "clickable") === "true",
+            x1: +b[1], y1: +b[2], x2: +b[3], y2: +b[4],
+          } : null;
+        })
+        .filter(Boolean);
+      const hits = nodes.filter((n) => pred(n));
+      const hit = hits.find((n) => n.clickable) ?? hits[0];
+      if (hit) {
+        adb("shell", "input", "tap", String(Math.round((hit.x1 + hit.x2) / 2)), String(Math.round((hit.y1 + hit.y2) / 2)));
+        console.log(`  тап «${label}» @${Math.round((hit.x1 + hit.x2) / 2)},${Math.round((hit.y1 + hit.y2) / 2)}`);
+        return true;
+      }
+      await sleep(700);
+    }
+    console.log(`  узел «${label}» не найден`);
+    return false;
+  };
+  await tapNode((n) => /^(Зберегти|Сохранить|Save|Зберегти як|Сохранить как)$/i.test(n.text.trim()) || /^(Save|Зберегти)$/i.test(n.desc.trim()), "кнопка сохранения SAF");
+  // итог записи — поллом снапшота (фронт поллит take_save_result)
+  const savedSnap = await waitFor(async () => {
+    const s = await ui.evalJs("window.__duopulseMobileDocs()").catch(() => null);
+    return s && s.savedAs !== null && !s.editing ? s : null;
+  }, 120000);
+  check("SAF «Сохранить как…» записал копию (savedAs в снапшоте)",
+    savedSnap?.savedAs !== null && savedSnap !== null,
+    JSON.stringify(savedSnap ?? {}).slice(0, 160));
+  // файл создан и байты наши: имя видно в Download и размер ненулевой.
+  // Грабля API 36: шелловой content query с --projection _id,_size падает
+  // «Invalid column» — размер читаем ls -l по Download (имя SAF с суффиксом).
+  const lsLine = (() => {
+    try {
+      return adb("shell", "ls", "-l", `/sdcard/Download/`)
+        .split(/\r?\n/)
+        .find((l) => l.includes(String(savedSnap?.savedAs ?? ""))) ?? "";
+    } catch { return ""; }
+  })();
+  const savedSize = Number((lsLine.trim().match(/^\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s/) || [])[1] ?? 0);
+  check("файл после сохранения виден провайдеру (Download, размер > 0)",
+    savedSize > 1000, `«${savedSnap?.savedAs}»: ${lsLine.trim().slice(0, 90)}`);
+}
+
+// --- 7. приложение живо, копия в cache/docx (logcat) -----------------------------
 const alive = adb("shell", "pidof", PKG).trim().length > 0;
 check("приложение живо после цикла", alive);
 const log = adb("shell", "logcat", "-d");

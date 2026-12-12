@@ -77,6 +77,7 @@ export interface DuoPulseBridgeContract {
   DocsContextResult: DocsContextResult;
   DocsReadChunkParams: DocsReadChunkParams;
   DocsChunkResult: DocsChunkResult;
+  DocsWriteFileParams: DocsWriteFileParams;
   DownloadBeginParams: DownloadBeginParams;
   DownloadBeginResult: DownloadBeginResult;
   DownloadCancelParams: DownloadCancelParams;
@@ -537,6 +538,13 @@ export interface DocsChunkResult {
   data: string;
   next: number;
   total: number;
+}
+/**
+ * Параметры docs.write_file (этап 2 duopulse-265): сохранить отредактированный документ в исходный файл — байты одним base64 (документ после правки редко больше пары мегабайт, куски записи не нужны).
+ */
+export interface DocsWriteFileParams {
+  data: string;
+  path: string;
 }
 /**
  * download.begin: что и как скачать с активной/указанной страницы.

@@ -25,6 +25,17 @@ object MobileDocxHelper {
   // поток не положил результат.
   @Volatile private var copying: Boolean = false
 
+  // duopulse-265 (правка и сохранение): исходный адрес открытого документа.
+  // content-URI с grant ЧТЕНИЯ — прямая запись почти всегда SecurityException
+  // (менеджеры дают READ), потому сохранение деградирует в SAF «Сохранить
+  // как…» (ACTION_CREATE_DOCUMENT с байтами на борту). file:// и прямые пути
+  // пишутся сразу.
+  @Volatile private var sourceUri: Uri? = null
+  @Volatile private var sourceName: String = "document.docx"
+  // SAF-цикл: байты, ждущие выбора места (CreateDocument), и итог записи.
+  @Volatile private var pickBytes: ByteArray? = null
+  @Volatile private var pickResult: String = ""
+
   /** Вызывается из MainActivity (onCreate/onNewIntent), копирование — в фоне.
    *  VIEW — «Открыть с помощью» (URI в intent.data); SEND/SEND_MULTIPLE —
    *  «Поделиться» (URI в EXTRA_STREAM, фильтры те же — генерит tauri-CLI
@@ -71,6 +82,84 @@ object MobileDocxHelper {
     return v
   }
 
+  /** Итог SAF «Сохранить как…» для Rust (однократно): «saved\t<имя>» |
+   *  «cancel» | «error: …» | «». */
+  @JvmStatic
+  fun takeSaveResult(): String {
+    val v = pickResult
+    if (v.isNotEmpty()) pickResult = ""
+    return v
+  }
+
+  /** «💾 Сохранить» (duopulse-265): записать байты в ИСХОДНЫЙ документ.
+   *  Возвращает «saved» | «noperm» (нет записи — фронтенд предложит
+   *  «Сохранить как…») | «error: …». file:// и прямые пути пишутся сразу,
+   *  content-URI — через contentResolver (grant VIEW обычно READ-only). */
+  @JvmStatic
+  fun save(context: Context, data: ByteArray): String {
+    try {
+      val uri = sourceUri ?: return "error: нет открытого документа"
+      val out = context.contentResolver.openOutputStream(uri, "wt")
+        ?: return "error: поток записи недоступен"
+      out.use { it.write(data) }
+      return "saved"
+    } catch (e: SecurityException) {
+      return "noperm"
+    } catch (e: Exception) {
+      return "error: ${e.message}"
+    }
+  }
+
+  /** «Сохранить как…»: системный пикер места (SAF CreateDocument) с байтами
+   *  на борту; итог — takeSaveResult() (onActivityResult ниже). Активность —
+   *  companion MainActivity.current (не передаём через JNI). */
+  @JvmStatic
+  fun pickSave(data: ByteArray): String {
+    pickBytes = data
+    pickResult = ""
+    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      putExtra(Intent.EXTRA_TITLE, sourceName)
+    }
+    return try {
+      val activity = MainActivity.current
+        ?: run { pickBytes = null; return "error: приложение не активно" }
+      activity.startActivityForResult(intent, RC_CREATE_DOC)
+      "started"
+    } catch (e: Exception) {
+      pickBytes = null
+      "error: ${e.message}"
+    }
+  }
+
+  /** SAF-ответ (вызывается из MainActivity.onActivityResult). */
+  @JvmStatic
+  fun onActivityResult(context: Context, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+    if (requestCode != RC_CREATE_DOC) return false
+    val bytes = pickBytes
+    pickBytes = null
+    // Activity.RESULT_OK (== -1): в Kotlin object статик Activity резолвится
+    // капризно по сборкам — литеральное значение константы надёжнее
+    if (resultCode != -1) {
+      pickResult = "cancel"
+      return true
+    }
+    val uri = data?.data ?: run {
+      pickResult = "error: адрес не выбран"
+      return true
+    }
+    pickResult = try {
+      val out = context.contentResolver.openOutputStream(uri, "wt")
+        ?: throw IllegalStateException("поток записи недоступен")
+      out.use { it.write(bytes ?: ByteArray(0)) }
+      "saved\t${displayName(context, uri)}"
+    } catch (e: Exception) {
+      "error: ${e.message}"
+    }
+    return true
+  }
+
   private fun copy(context: Context, data: Uri): String {
     val dir = File(context.cacheDir, "docx")
     dir.mkdirs()
@@ -79,6 +168,10 @@ object MobileDocxHelper {
     context.contentResolver.openInputStream(data)?.use { input ->
       out.outputStream().use { input.copyTo(it) }
     } ?: throw IllegalStateException("поток недоступен: $data")
+    // duopulse-265: исходник для «Сохранить» (прямой путь/file:// — пишем
+    // сразу; content-URI держим для попытки записи и имени SAF)
+    sourceUri = data
+    sourceName = name
     return "${out.absolutePath}\t$name"
   }
 
@@ -106,4 +199,6 @@ object MobileDocxHelper {
     val withExt = if (n.endsWith(".docx", true)) n else "$n.docx"
     return withExt.ifEmpty { "document.docx" }
   }
+
+  private const val RC_CREATE_DOC = 4265
 }

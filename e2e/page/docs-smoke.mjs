@@ -9,7 +9,7 @@
 // (до запуска: npm run build не нужен — UI-бандл debug-exe живёт на vite
 // 5173; cargo build обязателен — маршрут duopulse://docs в Core).
 //
-// Проверки (9): вкладка docs поднялась по argv (вкладка не file://);
+// Проверки (14): этап 1 (9) + этап 2 duopulse-265 (5 — ✎ editing, contentEditable HTML, 💾 сохранение в исходный файл, перечитка страницы, cold-start повтор с правкой);
 // канонический адрес вкладки — duopulse://docs?src=… (docs.context по метке
 // webview); имя файла в шапке страницы; текст документа отрендерен
 // docx-preview (заголовок и абзац читаются, страниц ≥ 1); большой документ
@@ -310,6 +310,80 @@ try {
   }
   if (!app3.killed) await run("taskkill", ["/PID", String(app3.pid), "/T", "/F"]).catch(() => {});
   await waitFor(async () => (app3.exitCode !== null ? app3.exitCode : null), 30000, 300);
+
+  // --- 6. ПРАВКА И СОХРАНЕНИЕ (этап 2 duopulse-265) -------------------------
+  // открыть документ → ✎ (editing=true, HTML в contentEditable) → правка
+  // текста → 💾 → байты НА ДИСКЕ изменились → страница перечитала (shown с
+  // новой правкой) → cold-start повторно открывает сохранённый текст
+  {
+    const env5 = { ...appEnv, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-5") };
+    const app5 = spawn(EXE, [docxPath], { stdio: "ignore", env: env5 });
+    let docs5 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+    ws = docs5?.[0]?.ws ?? null;
+    if (ws) {
+      await ws.send("Runtime.enable").catch(() => {});
+      await waitFor(
+        () => ws.evalIn(`window.__duopulseDocs?.()?.status === "shown" ? 1 : 0`, false),
+        30000,
+      );
+      // ✎ — режим правки
+      let s = await ws.evalIn(
+        `document.querySelector(".docs-edit")?.click(), "clicked"`,
+      ).catch(() => null);
+      const editing = await waitFor(
+        () => ws.evalIn(`window.__duopulseDocs?.()?.editing === true ? 1 : 0`, false),
+        30000,
+      );
+      check("✎ включает режим правки (снапшот editing)", editing === 1, `snap: ${JSON.stringify(await ws.evalIn("window.__duopulseDocs?.()", false)).slice(0, 120)}`);
+      const editableHtml = await ws.evalIn(
+        `(() => { const e = document.querySelector(".docs-editor"); return e && e.contentEditable === "true" && e.innerHTML.length > 50 ? e.innerHTML.slice(0, 200) : null; })()`,
+      );
+      check("contentEditable с HTML документа (mammoth)", typeof editableHtml === "string" && editableHtml.includes("DuoPulse Docs Smoke"), String(editableHtml).slice(0, 80));
+      // правка текста как из-под пользователя: заменить заголовок
+      const MARK = "Заява ВИПРАВЛЕНА стендом 265";
+      await ws.evalIn(
+        `(() => { const h = document.querySelector(".docs-editor h1"); if (h) h.textContent = "${MARK}"; else document.querySelector(".docs-editor").insertAdjacentHTML("beforeend", "<h1>${MARK}</h1>"); return 1; })()`,
+        false,
+      );
+      // 💾 — сохранение в исходный файл
+      const bytesBefore = fs.readFileSync(docxPath).length;
+      await ws.evalIn(`document.querySelector(".docs-save")?.click(), "clicked"`, false);
+      const saved = await waitFor(
+        () => ws.evalIn(`window.__duopulseDocs?.()?.edited === true ? 1 : 0`, false),
+        30000,
+      );
+      check("💾 сохраняет в исходный файл (снапшот edited)", saved === 1);
+      const bytesAfter = fs.readFileSync(docxPath).length;
+      check("байты файла на диске изменились", bytesAfter !== bytesBefore, `${bytesBefore} → ${bytesAfter}`);
+      // страница перечитала документ (без перезапуска)
+      const reread = await waitFor(
+        () => ws.evalIn(
+          `(() => { const s = window.__duopulseDocs?.(); const b = document.querySelector(".docs-body section.docx")?.textContent ?? ""; return s && !s.editing && s.status === "shown" && b.includes("${MARK}") ? 1 : 0; })()`,
+          false,
+        ),
+        30000,
+      );
+      check("после сохранения страница перечитала файл (правка видна)", reread === 1);
+      // cold-start повторно: argv открывает сохранённый файл
+      if (!app5.killed) await run("taskkill", ["/PID", String(app5.pid), "/T", "/F"]).catch(() => {});
+      await waitFor(async () => (app5.exitCode !== null ? app5.exitCode : null), 30000, 300);
+      const env6 = { ...appEnv, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-6") };
+      const app6 = spawn(EXE, [docxPath], { stdio: "ignore", env: env6 });
+      const docs6 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+      const w6 = docs6?.[0]?.ws ?? null;
+      const rereadCold = w6
+        ? await w6.evalIn(
+            `(async () => { for (let i = 0; i < 30; i++) { const b = document.querySelector(".docs-body section.docx")?.textContent ?? ""; if (b.includes("${MARK}")) return 1; await new Promise(r => setTimeout(r, 1000)); } return 0; })()`,
+          ).catch(() => 0)
+        : 0;
+      check("повторное открытие файла показывает сохранённый текст", rereadCold === 1);
+      if (w6) w6.ws.close();
+      if (!app6.killed) await run("taskkill", ["/PID", String(app6.pid), "/T", "/F"]).catch(() => {});
+      await waitFor(async () => (app6.exitCode !== null ? app6.exitCode : null), 30000, 300);
+    } else {
+      check("правка/сохранение: цель не поднялась", false, "не дождались");
+    }
+  }
 
   // --- 6. single-instance форвард при живом окне (duopulse-163) --------------
   // Мьютекс свободен → поднимаем живой экземпляр с single-instance ВКЛЮЧЁН,

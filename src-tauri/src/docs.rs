@@ -109,6 +109,15 @@ pub fn is_word_path(path: &str) -> bool {
     is_doc_ext(path)
 }
 
+/// Декодирование base64 для записи файлов (docs.write_file десктопа и
+/// мобильного сохранения duopulse-265): одна реализация на обе ветки.
+pub fn decode_base64(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

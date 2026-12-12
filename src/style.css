@@ -4009,3 +4009,64 @@ html[data-panel="auth"] .auth-dialog {
 .dl-btn[data-active="1"] {
   color: var(--accent-neon);
 }
+
+/* --- Правка документа (этап 2 duopulse-265): тулза шапки + редактор ------ */
+.docs-tools {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.docs-tools button {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  cursor: pointer;
+}
+.docs-tools button:hover {
+  background: var(--bg-elevated, var(--bg-base));
+}
+.docs-editor {
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 24px 32px 64px;
+  outline: none;
+  background: var(--bg-elevated, var(--bg-base));
+  border: 1px solid var(--border-soft, transparent);
+  border-radius: 14px;
+  color: var(--text-primary);
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.docs-editor:focus {
+  border-color: var(--accent-neon);
+}
+.docs-editor h1,
+.docs-editor h2,
+.docs-editor h3 {
+  margin: 0.8em 0 0.4em;
+}
+.docs-editor p {
+  margin: 0.35em 0;
+}
+.docs-editor ul,
+.docs-editor ol {
+  margin: 0.35em 0;
+  padding-left: 2em;
+}
+.docs-editor table {
+  border-collapse: collapse;
+  margin: 0.6em 0;
+}
+.docs-editor td {
+  border: 1px solid var(--border-soft, #555);
+  padding: 4px 8px;
+}
+.docs-editor[hidden] {
+  display: none;
+}

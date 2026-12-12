@@ -793,6 +793,16 @@ pub struct DocsReadChunkParams {
     pub offset: u64,
 }
 
+/// Параметры docs.write_file (этап 2 duopulse-265): сохранить отредактированный
+/// документ в исходный файл — байты одним base64 (документ после правки редко
+/// больше пары мегабайт, куски записи не нужны).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsWriteFileParams {
+    pub path: String,
+    pub data: String,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WebappsListResult {
@@ -1243,6 +1253,9 @@ pub fn contract_json() -> serde_json::Value {
             "docs.read_chunk": { "handler": "docs_read_chunk",
                                  "params": schema!(DocsReadChunkParams),
                                  "result": schema!(DocsChunkResult) },
+            "docs.write_file": { "handler": "docs_write_file",
+                                 "params": schema!(DocsWriteFileParams),
+                                 "result": null },
             "tabs.list": { "handler": "tabs_list", "params": null,
                            "result": schema!(TabsListResult) },
             "tabs.open": { "handler": "tabs_open", "params": schema!(TabsOpenParams),
@@ -3708,6 +3721,32 @@ fn docs_read_chunk(params: DocsReadChunkParams) -> Result<DocsChunkResult, Strin
     })
 }
 
+/// docs.write_file (этап 2 duopulse-265): «💾 Сохранить» просмотрщика —
+/// записать отредактированный документ В ИСХОДНЫЙ файл (байты одним base64:
+/// правленый документ редко больше пары мегабайт). Только .docx — редактор
+/// не открывается на legacy .doc, и путь обязан существовать (файл читали);
+/// отказ записи (файл занят/только чтение) — внятной ошибкой в UI.
+#[tauri::command]
+fn docs_write_file(params: DocsWriteFileParams) -> Result<(), String> {
+    let lower = std::path::Path::new(&params.path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if lower != "docx" {
+        return Err(format!("сохранение только в .docx: {}", params.path));
+    }
+    if !std::path::Path::new(&params.path).is_file() {
+        return Err(format!("файл не найден: {}", params.path));
+    }
+    let bytes = crate::docs::decode_base64(&params.data)
+        .map_err(|e| format!("байты документа повреждены: {e}"))?;
+    if !bytes.starts_with(b"PK") {
+        return Err("сохраняемые байты не похожи на .docx (нет ZIP-магии)".into());
+    }
+    std::fs::write(&params.path, bytes)
+        .map_err(|e| format!("записать {}: {e} (файл открыт в другой программе?)", params.path))
+}
+
 /// webapps.open (этап 2 duopulse-249): открыть окно приложения по строке
 /// стора — кнопка «Открыть» на duopulse://apps. Окно того же id уже открыто —
 /// фокус; сам механизм — webapps::window::AppWindows::open (холодный старт
@@ -3991,6 +4030,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         app_build_info,
         docs_context,
         docs_read_chunk,
+        docs_write_file,
         tabs_list,
         tabs_open,
         tabs_set_chrome_height,

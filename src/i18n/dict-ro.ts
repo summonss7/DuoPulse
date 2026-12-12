@@ -986,4 +986,13 @@ export const dict: Record<string, string> = {
   "Документ не открылся: {error}": "Documentul nu s-a deschis: {error}",
   "Документ не открыт: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Documentul nu a fost deschis: nu există acces la fișier. Deschideți fișierul din nou din managerul de fișiere.",
   "Документ «{name}»: страниц {n}.": "Documentul „{name}”: {n} pagini.",
+  "Отменить правку": "Renunță la modificări",
+  "Правка: редактор упрощает форматирование (текст, списки, таблицы). «💾» — сохранить в этот файл.": "Editare: editorul simplifică formatarea (text, liste, tabele). „💾” salvează în acest fișier.",
+  "Правка: редактор упрощает форматирование. «💾» — сохранить.": "Editare: editorul simplifică formatarea. „💾” salvează.",
+  "Сохранено в «{name}».": "Salvat în „{name}”.",
+  "Сохранено как «{name}».": "Salvat ca „{name}”.",
+  "Сохранение отменено.": "Salvarea a fost anulată.",
+  "Не удалось сохранить: {error}": "Nu s-a putut salva: {error}",
+  "Редактор не открылся: {error}": "Editorul nu s-a deschis: {error}",
+  "Прямая запись запрещена — сохраните копию: «Сохранить как…»": "Scrierea directă nu este permisă — salvați o copie: „Salvează ca…”",
 };

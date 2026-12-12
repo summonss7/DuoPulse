@@ -299,6 +299,9 @@ fn mobile_run() {
             mobile_pdf::mobile_pdf_chunk,
             mobile_docx::mobile_docx_take,
             mobile_docx::mobile_docx_chunk,
+            mobile_docx::mobile_docx_save,
+            mobile_docx::mobile_docx_pick_save,
+            mobile_docx::mobile_docx_take_save_result,
             mobile_video::mobile_video_take,
             mobile_diag::diag_snapshot,
             // Тоннель WireGuard (duopulse-169, паритет 6/8): ядро без UI —

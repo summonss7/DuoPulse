@@ -1009,6 +1009,28 @@
         "type": "object"
       }
     },
+    "docs.write_file": {
+      "handler": "docs_write_file",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры docs.write_file (этап 2 duopulse-265): сохранить отредактированный документ в исходный файл — байты одним base64 (документ после правки редко больше пары мегабайт, куски записи не нужны).",
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "path"
+        ],
+        "title": "DocsWriteFileParams",
+        "type": "object"
+      },
+      "result": null
+    },
     "download.begin": {
       "handler": "download_begin",
       "params": {

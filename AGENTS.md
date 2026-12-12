@@ -301,11 +301,17 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   снапшот __duopulseDocs); большой документ; .doc — legacy-подсказка
   «пересохраните в .docx» (ассоциацию .doc у Word не отбираем);
   single-instance форвард argv при живом окне — вторая docs-вкладка (SKIP
-  по чужому мьютексу duopulse-163). Ловушки: CDP-порт — DUOPULSE_CDP_PORT
+  по чужому мьютексу duopulse-163); этап 2 (duopulse-265, +5): «✎» —
+  editing=true с HTML mammoth в contentEditable; правка заголовка;
+  «💾» — сохранение в исходный файл (байты на диске изменились, снапшот
+  edited), страница перечитала (правка видна), cold-start повторно
+  открывает сохранённый текст. Ловушки: CDP-порт — DUOPULSE_CDP_PORT
   (Core прокидывает аргументом через API, WEBVIEW2_* env не работает);
   страницы docs имеют ДВЕ CDP-цели (хром main + page-docs-N) — цель ищем
   хуком __duopulseDocs, не порядком; waitFor exitCode===0 фальшив в
-  булевом контексте — второй экземпляр ждём событием exit. Результат —
+  булевом контексте — второй экземпляр ждём событием exit; docx.Packer
+  в WebView — toBlob, НЕ toBuffer (Node-only, «nodebuffer is not
+  supported» — поймано смоуком 265). Результат —
   e2e/page/docs-last-run.json (gitignore, рантайм-артефакт). Чистка —
   деревом (taskkill /T, грабли 239).
 
@@ -318,7 +324,14 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   статус/секции; текст в DOM, скриншот), «✕» закрывает, повторный VIEW
   при живом приложении (onNewIntent → poll) снова открывает, logcat без
   падений хелпера. Большой документ (~1.2 МБ) — busy-ретраи take и
-  несколько кусков base64. Результат —
+  несколько кусков base64. Этап 2 (duopulse-265, +4): «✎» — editing с
+  HTML mammoth в contentEditable; «💾» — content-URI MediaStore честно
+  даёт noperm (grant VIEW — только чтение) → «Сохранить как…» через SAF
+  CreateDocument: тап кнопки системного пикера по uiautomator-дампу
+  (атрибуты <node> НЕ подряд — парсить каждый тег отдельно; кнопка
+  «SAVE», API 36 EN), итог — savedAs «saved\t<имя>», размер на диске —
+  `ls -l /sdcard/Download/` (5-е поле; `content query --projection` на
+  API 36 — «Invalid column»). Результат —
   e2e/mobile/docs-smoke-last-run.json (gitignore, рантайм-артефакт).
   Скриншоты — %TEMP%/duopulse-264-*.png.
 

@@ -1000,4 +1000,13 @@ export const dict: Record<string, string> = {
   "Документ не открылся: {error}": "The document failed to open: {error}",
   "Документ не открыт: нет доступа к файлу. Откройте файл ещё раз из проводника.": "The document was not opened: no access to the file. Open the file from the file manager once again.",
   "Документ «{name}»: страниц {n}.": "Document “{name}”: {n} pages.",
+  "Отменить правку": "Discard edits",
+  "Правка: редактор упрощает форматирование (текст, списки, таблицы). «💾» — сохранить в этот файл.": "Editing: the editor simplifies formatting (text, lists, tables). “💾” saves into this file.",
+  "Правка: редактор упрощает форматирование. «💾» — сохранить.": "Editing: the editor simplifies formatting. “💾” saves.",
+  "Сохранено в «{name}».": "Saved into “{name}”.",
+  "Сохранено как «{name}».": "Saved as “{name}”.",
+  "Сохранение отменено.": "Saving was cancelled.",
+  "Не удалось сохранить: {error}": "Could not save: {error}",
+  "Редактор не открылся: {error}": "The editor failed to open: {error}",
+  "Прямая запись запрещена — сохраните копию: «Сохранить как…»": "Direct writing is not permitted — save a copy: “Save as…”",
 };

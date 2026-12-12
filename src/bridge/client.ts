@@ -28,6 +28,7 @@ import type {
   DocsChunkResult,
   DocsContextParams,
   DocsReadChunkParams,
+  DocsWriteFileParams,
   DocsContextResult,
   FileDlRevealParams,
   FileDlStatusResult,
@@ -435,6 +436,10 @@ export const bridge = {
      *  страница собирает байты для docx-preview до next == total. */
     readChunk: (params: DocsReadChunkParams) =>
       invoke<DocsChunkResult>("docs_read_chunk", { params }),
+    /** docs.write_file (duopulse-265): «💾 Сохранить» — записать
+     *  отредактированный .docx в исходный файл (байты одним base64). */
+    writeFile: (params: DocsWriteFileParams) =>
+      invoke<void>("docs_write_file", { params }),
   },
   updater: {
     /** updater.status (задача 5.2): текущая версия, канал/автопроверка,

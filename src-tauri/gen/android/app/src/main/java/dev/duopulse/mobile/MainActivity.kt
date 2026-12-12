@@ -152,5 +152,7 @@ class MainActivity : TauriActivity() {
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     super.onActivityResult(requestCode, resultCode, data)
     MobileVpnHelper.onActivityResult(requestCode, resultCode, data)
+    // duopulse-265: SAF «Сохранить как…» просмотрщика .docx (CreateDocument)
+    MobileDocxHelper.onActivityResult(this, requestCode, resultCode, data)
   }
 }

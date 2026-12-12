@@ -2225,3 +2225,65 @@ body.m-bm-dragging {
   margin-bottom: 20px;
   color: #000;
 }
+
+/* ── Правка документа .docx (этап 2 duopulse-265) ────────────────────────
+   Тулзы в баре оверлея (✎/💾/↩) + contentEditable-редактор под документом:
+   редактор упрощает форматирование (mammoth HTML), таблицы — с рамками. */
+.m-docs-bar button.m-docs-edit,
+.m-docs-bar button.m-docs-save,
+.m-docs-bar button.m-docs-cancel {
+  font-size: 15px;
+}
+
+.m-docs-bar button[hidden] {
+  display: none;
+}
+
+.m-docs-editor {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 12px 32px;
+  outline: none;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-user-select: text;
+  user-select: text;
+  overflow-wrap: break-word;
+}
+
+.m-docs-editor[hidden] {
+  display: none;
+}
+
+.m-docs-editor:focus {
+  background: var(--bg-base);
+}
+
+.m-docs-editor h1,
+.m-docs-editor h2,
+.m-docs-editor h3 {
+  margin: 0.8em 0 0.4em;
+}
+
+.m-docs-editor p {
+  margin: 0.35em 0;
+}
+
+.m-docs-editor ul,
+.m-docs-editor ol {
+  margin: 0.35em 0;
+  padding-left: 1.6em;
+}
+
+.m-docs-editor table {
+  border-collapse: collapse;
+  margin: 0.6em 0;
+}
+
+.m-docs-editor td {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 4px 8px;
+}

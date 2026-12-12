@@ -986,4 +986,13 @@ export const dict: Record<string, string> = {
   "Документ не открылся: {error}": "Dokument sa neotvoril: {error}",
   "Документ не открыт: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Dokument sa neotvoril: chýba prístup k súboru. Otvorte súbor zo správcu súborov ešte raz.",
   "Документ «{name}»: страниц {n}.": "Dokument „{name}“: {n} strán.",
+  "Отменить правку": "Zrušiť úpravy",
+  "Правка: редактор упрощает форматирование (текст, списки, таблицы). «💾» — сохранить в этот файл.": "Úpravy: editor zjednodušuje formátovanie (text, zoznamy, tabuľky). „💾“ uloží do tohto súboru.",
+  "Правка: редактор упрощает форматирование. «💾» — сохранить.": "Úpravy: editor zjednodušuje formátovanie. „💾“ uloží.",
+  "Сохранено в «{name}».": "Uložené do „{name}“.",
+  "Сохранено как «{name}».": "Uložené ako „{name}“.",
+  "Сохранение отменено.": "Uloženie bolo zrušené.",
+  "Не удалось сохранить: {error}": "Nepodarilo sa uložiť: {error}",
+  "Редактор не открылся: {error}": "Editor sa neotvoril: {error}",
+  "Прямая запись запрещена — сохраните копию: «Сохранить как…»": "Priamy zápis nie je povolený — uložte kópiu: „Uložiť ako…“",
 };

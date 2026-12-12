@@ -242,7 +242,7 @@
   сессии), Android — intent-filter docx + MobileDocxHelper (cache/docx, паттерн PDF
   duopulse-119) + оверлей-просмотрщик; старый бинарный `.doc` не парсится — подсказка
   «пересохраните в .docx» (ассоциацию у Word не отбираем). Этап 2 (duopulse-265,
-  очередь): режим правки (docx → HTML → contentEditable) и «Сохранить» в исходный
+  готов): режим правки (docx → HTML → contentEditable) и «Сохранить» в исходный
   файл (Windows — запись Core; Android — contentResolver.openOutputStream исходного
   URI, SAF-пикер «Сохранить как…» для недоступных источников). Формат ограничен .docx:
   бинарный .doc без конвертера не берём.

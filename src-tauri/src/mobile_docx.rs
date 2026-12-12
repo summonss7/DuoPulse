@@ -43,6 +43,31 @@ pub struct DocxPending {
     pub name: String,
 }
 
+/// Сохранение (этап 2 duopulse-265): результат mobile_docx_save — «saved»
+/// либо ошибка; noperm фронтенд трактует «деградация в Сохранить как…».
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_docx_save(data: String) -> Result<String, String> {
+    jni_impl::save(data)
+}
+
+/// «Сохранить как…»: SAF CreateDocument с байтами на борту; итог —
+/// mobile_docx_take_save_result (полл фронтенда после «started»).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_docx_pick_save(data: String) -> Result<String, String> {
+    jni_impl::pick_save(data)
+}
+
+
+/// Итог SAF-сохранения (однократно): «saved\t<имя>» | «cancel» |
+/// «error: …» | «» — пикер ещё открыт.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_docx_take_save_result() -> Result<String, String> {
+    jni_impl::take_save_result()
+}
+
 /// mobile_docx_take: pending-файл из Kotlin-хелпера («path\tимя»), null —
 /// файлов нет. Ошибки копирования хелпер возвращает строкой «error: …» —
 /// прокидываются как Err (UI показывает в строке статуса).
@@ -109,6 +134,97 @@ mod jni_impl {
                 })),
                 None => Err(format!("pending без имени: {s}")),
             }
+        })
+    }
+
+    /// mobile_docx_save: байты (base64 одним куском — правленый документ
+    /// небольшой) → MobileDocxHelper.save; ответ хелпера прокидываем.
+    pub fn save(data: String) -> Result<String, String> {
+        let bytes = crate::docs::decode_base64(&data)?;
+        with_jni(|env, context| {
+            let helper =
+                app_class(env, context, "dev.duopulse.mobile.MobileDocxHelper")?;
+            let arr = env
+                .new_byte_array(bytes.len() as i32)
+                .map_err(|e| format!("byte array: {e}"))?;
+            if !bytes.is_empty() {
+                env.set_byte_array_region(&arr, 0, unsafe {
+                    std::slice::from_raw_parts(bytes.as_ptr() as *const i8, bytes.len())
+                })
+                .map_err(|e| format!("byte array: {e}"))?;
+            }
+            let r = env
+                .call_static_method(
+                    &helper,
+                    "save",
+                    "(Landroid/content/Context;[B)Ljava/lang/String;",
+                    &[context.into(), (&arr).into()],
+                )
+                .map_err(|e| format!("helper: {e}"))?
+                .l()
+                .map_err(|e| format!("helper: {e}"))?;
+            let s = env
+                .get_string(&jni::objects::JString::from(r))
+                .map(|s| s.to_string_lossy().into_owned())
+                .map_err(|e| format!("helper str: {e}"))?;
+            Ok(s)
+        })
+    }
+
+    /// mobile_docx_pick_save: SAF «Сохранить как…» — байты на борту,
+    /// активность хелпер берёт сам (MainActivity.current).
+    pub fn pick_save(data: String) -> Result<String, String> {
+        let bytes = crate::docs::decode_base64(&data)?;
+        with_jni(|env, context| {
+            let helper =
+                app_class(env, context, "dev.duopulse.mobile.MobileDocxHelper")?;
+            let arr = env
+                .new_byte_array(bytes.len() as i32)
+                .map_err(|e| format!("byte array: {e}"))?;
+            if !bytes.is_empty() {
+                env.set_byte_array_region(&arr, 0, unsafe {
+                    std::slice::from_raw_parts(bytes.as_ptr() as *const i8, bytes.len())
+                })
+                .map_err(|e| format!("byte array: {e}"))?;
+            }
+            let r = env
+                .call_static_method(
+                    &helper,
+                    "pickSave",
+                    "([B)Ljava/lang/String;",
+                    &[(&arr).into()],
+                )
+                .map_err(|e| format!("helper: {e}"))?
+                .l()
+                .map_err(|e| format!("helper: {e}"))?;
+            let s = env
+                .get_string(&jni::objects::JString::from(r))
+                .map(|s| s.to_string_lossy().into_owned())
+                .map_err(|e| format!("helper str: {e}"))?;
+            Ok(s)
+        })
+    }
+
+    /// mobile_docx_take_save_result: итог SAF (однократно).
+    pub fn take_save_result() -> Result<String, String> {
+        with_jni(|env, context| {
+            let helper =
+                app_class(env, context, "dev.duopulse.mobile.MobileDocxHelper")?;
+            let r = env
+                .call_static_method(
+                    &helper,
+                    "takeSaveResult",
+                    "()Ljava/lang/String;",
+                    &[],
+                )
+                .map_err(|e| format!("helper: {e}"))?
+                .l()
+                .map_err(|e| format!("helper: {e}"))?;
+            let s = env
+                .get_string(&jni::objects::JString::from(r))
+                .map(|s| s.to_string_lossy().into_owned())
+                .map_err(|e| format!("helper str: {e}"))?;
+            Ok(s)
         })
     }
 }
