@@ -578,35 +578,55 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
 
 - `e2e/mobile/applink-smoke.mjs` — стенд DEEP LINK'ов web-оверлея
   (карточка 261, жалоба «суд: жму QR-код Дія.Підпис — предлагают установить
-  Дію, хотя она стоит и в Chrome работает»): id.gov.ua завернуть QR в
-  https://diia.app/… — VERIFIED App Link Дії; WebView не умеет App Links,
-  грузил страницу diia.app, чей JS по Android-UA редиректил на play.google.com
-  «установите Дію». Фикс (MobileWebHelper): openAppLink — клик по https-домену,
-  VERIFIED/SELECTED за другим приложением (API 31+, DomainVerificationManager,
-  только hasGesture — редиректы не выкидывают из оверлея), Google/YouTube —
-  рабочие поверхности DuoPulse (duoSurface); deepLink — intent://android-app://
-  через Intent.parseUri (BROWSABLE, component/selector обнулены,
-  browser_fallback_url декодер → loadWithUa, рынок пакета), незнакомые схемы —
-  ACTION_VIEW по resolveActivity (прежде белый список глотал их молча, сайт
-  доставал свой фолбэк «установите приложение»); vnd.youtube:VIDEO — встроенный
-  плеер, не приложение YouTube. Баннер установки ««null» можно установить…»
-  (org.json optString на null-поле манифеста) — optStr-санитайз
-  (MobileWebappsHelper). Смоук: debug-APK + CDP 9223 + локальная страница
-  (8896) с БОЛЬШИМИ ссылками под РЕАЛЬНЫЕ adb-тапы (App Link гейтится
-  hasGesture — JS-клик не жест; тап по CSS×dpr границам WebView из
-  uiautomator-дампа, паттерн 236), 9 проверок: http-сёрфинг жив (регресс),
-  google.com-клик не улетает в Chrome-приложение, intent://-фолбэк в оверлее,
-  intent://→market поднимает Play Store (topResumedActivity, cold-start
-  небыстрый — до 45 с; BACK возвращает), custom-схема без приложения —
-  тишина, vnd.youtube:ID — хук __duopulseOpenVideo + омнибокс watch?v= +
-  оверлей спрятан, манифест {"name": null} — баннер с именем из <title> (pm
-  clear на старте: память webapps-suggest.json одноразовая по хосту),
-  diia.app без Дії — остаётся в оверлее (модель жалобы: с Дієй клик уходит в
-  приложение — positive-ветка проверена SDK-сигнатурами javap android-37 и
-  телефоном Артёма). Ловушка: цель CDP переживает навигацию — адрес diia.app
-  читай ЖИВЫМ соединением (overlayPage по ?r= цель теряет), мёртвые цели
-  висят в /json. Результат — e2e/mobile/applink-smoke-last-run.json (gitignore,
-  рантайм-артефакт). Скриншоты — %TEMP%/duopulse-261-*.png.
+  Дію, хотя она стоит и в Chrome работает»; доработка 263 «дия открывается,
+  но авторизация не проходит»): id.gov.ua завернуть QR в https://diia.app/… —
+  VERIFIED App Link Дії; WebView не умеет App Links, грузил страницу
+  diia.app, чей JS по Android-UA редиректил на play.google.com «установите
+  Дію». Механика 261 (queryIntentActivities + DomainVerificationManager +
+  setPackage) оказалась МЁРТВОЙ (263): Package Visibility (Android 11+,
+  targetSdk 30+) прячет от query сторонние приложения — без <queries> видны
+  только браузеры, а <queries> со scheme-only НЕ матчит фильтры с конкретным
+  host (проверено на API 36); positive-ветка 261 не работала, тап по QR
+  уходил в WebView → Play Store. Фикс 263 (MobileWebHelper): openAppLink —
+  startActivity(ACTION_VIEW + BROWSABLE + FLAG_ACTIVITY_REQUIRE_NON_BROWSER,
+  API 30+; запуск видимости НЕ требует — developer.android.com/
+  package-visibility): верифицированный домен система открывает напрямую
+  (как Chrome), «кроме браузеров никого» = ActivityNotFoundException →
+  оверлей грузит сам; только hasGesture — редиректы не выкидывают из
+  оверлея; Google/YouTube — рабочие поверхности DuoPulse (duoSurface).
+  deepLink — intent://android-app:// через Intent.parseUri (BROWSABLE,
+  component/selector обнулены, browser_fallback_url декодер → loadWithUa,
+  рынок пакета; 263: startActivity без предрезолва — resolveActivity резали
+  те же правила видимости), незнакомые схемы — ACTION_VIEW try/catch
+  (прежде белый список глотал их молча, сайт доставал свой фолбэк);
+  vnd.youtube:VIDEO — встроенный плеер, не приложение YouTube. Баннер
+  установки ««null» можно установить…» (org.json optString на null-поле
+  манифеста) — optStr-санитайз (MobileWebappsHelper). Смоук: debug-APK +
+  CDP 9223 + локальная страница (8896) с БОЛЬШИМИ ссылками под РЕАЛЬНЫЕ
+  adb-тапы (App Link гейтится hasGesture — JS-клик не жест; тап по CSS×dpr
+  границам WebView из uiautomator-дампа, паттерн 236; scrollIntoView не
+  успевает — повторный замер до 3 попыток, иначе тап улетает за экран),
+  11 проверок: http-сёрфинг жив (регресс), google.com-клик не улетает в
+  Chrome-приложение, intent://-фолбэк в оверлее, intent://→market поднимает
+  Play Store (topResumedActivity, cold-start небыстрый — до 45 с; BACK
+  возвращает), custom-схема без приложения — тишина, vnd.youtube:ID — хук
+  __duopulseOpenVideo + омнибокс watch?v= + оверлей спрятан, манифест
+  {"name": null} — баннер с именем из <title> (pm clear на старте: память
+  webapps-suggest.json одноразовая по хосту), diia.app без Дії — остаётся в
+  оверлее (модель жалобы), 8b positive — стенд НА ЛЁТУ собирает
+  мини-приложение «фальшивая Дія» (aapt2+javac+d8+jar+apksigner из SDK и
+  jbr; манифест autoVerify на diia.app; FAKE_DIR в %TEMP% сносится на прогон
+  — ks.jks прошлых прогонов валит keytool), ставит, форсит домен
+  `pm set-app-links … 1 diia.app` (+ allowed; STATE_SUCCESS не сбрасывается
+  сетевым verification-агентом, проверено 60-сек паузой) и тап по diia.app
+  обязан открыть фальшивку С DEEPLINK (topResumedActivity + текст «url:
+  https://diia.app/duo261» в uiautomator) — детерминированная замена
+  «проверена на телефоне Артёма» 261; в конце фальшивка сносится (pm
+  uninstall несуществующего — exit!=0, гасится adbSoft). Ловушка: цель CDP
+  переживает навигацию — адрес diia.app читай ЖИВЫМ соединением (overlayPage
+  по ?r= цель теряет), мёртвые цели висят в /json. Результат —
+  e2e/mobile/applink-smoke-last-run.json (gitignore, рантайм-артефакт).
+  Скриншоты — %TEMP%/duopulse-261-*.png.
 
 - `e2e/webapps/install-smoke.mjs` — стенд УСТАНОВКИ САЙТОВ ПРИЛОЖЕНИЯМИ,
   этап 2 (карточка 249; фазы 255 — иконка сайта и меню управления): debug-exe

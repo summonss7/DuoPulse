@@ -1,24 +1,35 @@
-// E2E-смоук DEEP LINK'ов web-оверлея (карточка duopulse-261, жалоба «суд:
-// жму QR-код Дія.Підпис — предлагают установить Дію, хотя она стоит и в
-// Chrome работает»): id.gov.ua заворачивает QR в https://diia.app/… — это
-// VERIFIED App Link приложения Дії; Chrome открывает приложение ДО загрузки
-// адреса, а WebView DuoPulse грузил страницу diia.app, чей JS по Android-UA
-// редиректил на play.google.com «установите Дию». Фикс — Chrome-паритет в
-// shouldOverrideUrlLoading (MobileWebHelper):
-//   - openAppLink: клик (hasGesture) по https-домену, VERIFIED/SELECTED за
-//     другим приложением (API 31+, DomainVerificationManager) — системный
-//     ACTION_VIEW в приложение; Google/YouTube — рабочие поверхности DuoPulse
-//     (duoSurface), их DuoPulse ведёт сам;
+// E2E-смоук DEEP LINK'ов web-оверлея (карточка duopulse-261, доработка
+// duopulse-263: «теперь дия открывается, но авторизация не проходит — нет
+// обмена данных с судом и дией»): id.gov.ua заворачивает QR в
+// https://diia.app/… — VERIFIED App Link приложения Дії; Chrome открывает
+// приложение ДО загрузки адреса, а WebView DuoPulse грузил страницу diia.app,
+// чей JS по Android-UA редиректил на play.google.com «установите Дію».
+// Фикс 261 — Chrome-паритет в shouldOverrideUrlLoading (MobileWebHelper):
+//   - openAppLink: клик (hasGesture) по https-домену чужого приложения —
+//     запуск. Доработка 263: прежний механизм ПЕРЕЧИСЛЯЛ кандидатов
+//     queryIntentActivities (VERIFIED/SELECTED по DomainVerificationManager,
+//     запуск с setPackage) — Package Visibility (Android 11+, targetSdk 30+)
+//     молча прятала от нас Дію: без <queries> видны только браузеры, а
+//     <queries> со scheme-only НЕ матчит фильтры с конкретным host (ловушка
+//     проверена на эмуляторе API 36). Видимость НЕ нужна для ЗАПУСКА:
+//     startActivity стартует и невидимые пакеты; теперь openAppLink зовёт
+//     startActivity(ACTION_VIEW + BROWSABLE + FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+//     — верифицированный домен система открывает напрямую (как Chrome),
+//     «кроме браузеров никого» = ActivityNotFoundException → оверлей грузит сам;
+//     DuoPulse (duoSurface) — рабочие поверхности поиска/YouTube, ведёт сам;
 //   - deepLink: intent://android-app:// через Intent.parseUri (BROWSABLE,
-//     component/selector обнулены, фолбэк browser_fallback_url → маркет),
-//     прочие схемы — ACTION_VIEW, если заявлены browsable;
+//     component/selector обнулены, фолбэк browser_fallback_url → маркет; 263:
+//     startActivity без предрезолва — resolveActivity резали те же правила
+//     видимости), прочие схемы — ACTION_VIEW, если заявлены browsable;
 //   - vnd.youtube:VIDEO — видео, DuoPulse играет сам (встроенный плеер).
 // Тот же фикс чистит баннер «установить как приложение»: org.json optString
 // на null-поле манифеста возвращает строку «null» — banner ««null» можно
 // установить…» (скриншот жалобы). Регресс установки — webapps-install-smoke.
-// Эмулятор без приложения Дії: positive-ветка App Link (реальный запуск Дії
-// по VERIFIED-домену) проверена SDK-сигнатурами (javap android-37) и на
-// телефоне Артёма (Дія стоит); детерминированно проверяется всё остальное:
+// Positive-ветка App Link (запуск установленного приложения по VERIFIED
+// домену) проверяется детерминированно (263): стенд на лету собирает
+// мини-приложение «фальшивая Дія» (aapt2+javac+d8+apksigner из SDK, манифест
+// autoVerify на diia.app, верификация pm set-app-links) — тап по ссылке
+// diia.app обязан открыть его с deeplink. Детерминированно проверяется:
 //   1) http-ссылка — обычный сёрфинг в оверлее жив (регресс openAppLink);
 //   2) google.com (клик, gesture) — НЕ улетает в Chrome-приложение:
 //      рабочая поверхность поиска DuoPulse (duoSurface);
@@ -33,7 +44,9 @@
 //   7) манифест {"name": null} + иконки — баннер установки с именем из
 //      <title>, НЕ «null» (нативный TextView, uiautomator);
 //   8) diia.app (клик) без Дії — остаётся в оверлее: JS diia.app ведёт на
-//      play.google.com, как в Chrome без приложения (модель жалобы).
+//      play.google.com, как в Chrome без приложения (модель жалобы);
+//   8b) diia.app (клик) с фальшивой Дієй (VERIFIED) — приложение открыто
+//      (topResumedActivity), BACK вернул DuoPulse — регресс duopulse-263.
 // Запуск (APK debug установлен, эмулятор поднят): node e2e/mobile/applink-smoke.mjs
 // Результат — e2e/mobile/applink-smoke-last-run.json (gitignore, рантайм-
 // артефакт). Скриншоты — %TEMP%/duopulse-261-*.png.
@@ -41,7 +54,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, existsSync, readdirSync, mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
@@ -63,6 +76,10 @@ const adb = (...args) =>
   });
 const adbBuf = (...args) =>
   execFileSync("adb", ["-s", SERIAL, ...args], { stdio: ["ignore", "pipe", "ignore"] });
+// снос несуществующего пакета — НЕ ошибка (exit code adb != 0), гасим
+const adbSoft = (...args) => {
+  try { return adb(...args); } catch (e) { return String(e.stdout || ""); }
+};
 const shot = (name) => {
   const p = join(tmpdir(), `duopulse-261-${name}.png`);
   writeFileSync(p, adbBuf("exec-out", "screencap", "-p"));
@@ -244,6 +261,100 @@ const uidump = () => {
   if (!/dumped to/.test(out)) return "";
   return adb("shell", "cat", "/sdcard/uidump.xml").replace(/\r/g, "");
 };
+
+// --- фальшивая Дія (positive-ветка App Link, duopulse-263) --------------------
+// Мини-приложение с VERIFIED-доменом diia.app (как у настоящей Дії из
+// assetlinks.json ua.gov.diia.app): без него positive-ветку на эмуляторе
+// проверить детерминированно нельзя — реальную Дію не поставить (нужен
+// Google-аккаунт и украинский регион Play). Собираем на лету из SDK:
+// aapt2 (манифест+autoVerify) → javac+d8 (activity с getIntent().getData()
+// в TextView) → jar (dex в APK) → apksigner; верификация домена —
+// `pm set-app-links … 1 diia.app` (STATE_SUCCESS, как доменный агент).
+const FAKE_PKG = "dev.dp263.fakediia";
+const FAKE_DIR = join(tmpdir(), "dp263-fake-diia");
+let SDK = process.env.ANDROID_HOME || "";
+if (!SDK) {
+  // по умолчанию — как у android-build.sh; в MSYS нужна windows-форма
+  SDK = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Android", "Sdk") : "";
+}
+if (!SDK || !existsSync(SDK)) throw new Error("ANDROID_HOME не найден для сборки фальшивой Дії");
+const sdkTool = (...p) => join(SDK, ...p);
+const buildTools = (() => {
+  const d = sdkTool("build-tools");
+  const v = readdirSync(d).sort().reverse()[0];
+  return join(d, v);
+})();
+const platformJar = sdkTool("platforms", "android-36", "android.jar");
+const jbr = process.env.JAVA_HOME ||
+  "C:\\Program Files\\Android\\Android Studio\\jbr";
+
+function buildFakeDiiaApk() {
+  rmSync(FAKE_DIR, { recursive: true, force: true }); // ks.jks прошлых прогонов валит keytool
+  mkdirSync(FAKE_DIR, { recursive: true });
+  const manifest = join(FAKE_DIR, "AndroidManifest.xml");
+  writeFileSync(manifest, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="${FAKE_PKG}">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33"/>
+  <application android:label="DP263 Fake Diia" android:theme="@android:style/Theme.NoTitleBar">
+    <activity android:name=".FakeDiia" android:exported="true">
+      <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="https" android:host="diia.app"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>`);
+  const src = join(FAKE_DIR, "FakeDiia.java");
+  const pkgPath = FAKE_PKG.replace(/\./g, "/");
+  writeFileSync(src, `package ${FAKE_PKG};
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.TextView;
+
+public class FakeDiia extends Activity {
+  @Override public void onCreate(Bundle b) {
+    super.onCreate(b);
+    Intent i = getIntent();
+    Uri data = i != null ? i.getData() : null;
+    TextView tv = new TextView(this);
+    tv.setText("DP263-FAKE-DIIA url: " + data);
+    tv.setPadding(40, 120, 40, 40);
+    setContentView(tv);
+  }
+}
+`);
+  const x = (...cmd) => execFileSync(cmd[0], cmd.slice(1), { cwd: FAKE_DIR, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  // 1) ресурс-таблица + манифест → базовый APK (aapt2 link)
+  x(join(buildTools, "aapt2.exe"), "link",
+    "-I", platformJar, "--manifest", manifest, "-o", "base.apk");
+  // 2) javac → классы (jbr, -source/-target 8: без D8 desugaring)
+  x(join(jbr, "bin", "javac.exe"), "-source", "8", "-target", "8",
+    "-cp", platformJar, "-d", "classes", src);
+  mkdirSync(join(FAKE_DIR, "dexout"), { recursive: true });
+  // 3) d8 → classes.dex (release, без дестрекций; bat-обёртка — через cmd)
+  execFileSync("cmd", ["/c", join(buildTools, "d8.bat"), "--release",
+    "--lib", platformJar, "--output", "dexout",
+    join("classes", pkgPath, "FakeDiia.class")],
+    { cwd: FAKE_DIR, stdio: ["ignore", "pipe", "ignore"], shell: false });
+  // 4) dex в APK — jbr'ный jar (zip-апдейтера в node нет)
+  x(join(jbr, "bin", "jar.exe"), "-uf", "base.apk", "-C", "dexout", "classes.dex");
+  // 5) выравнивание + v2-подпись
+  x(join(buildTools, "zipalign.exe"), "-f", "4", "base.apk", "aligned.apk");
+  x(join(jbr, "bin", "keytool.exe"), "-genkeypair", "-keystore", "ks.jks",
+    "-storepass", "dp263dp263", "-alias", "k", "-keyalg", "RSA",
+    "-keysize", "2048", "-validity", "30", "-dname", "CN=dp263");
+  execFileSync("cmd", ["/c", join(buildTools, "apksigner.bat"), "sign",
+    "--ks", "ks.jks", "--ks-pass", "pass:dp263dp263",
+    "--out", "fake-diia.apk", "aligned.apk"],
+    { cwd: FAKE_DIR, stdio: ["ignore", "pipe", "ignore"] });
+  return join(FAKE_DIR, "fake-diia.apk");
+}
 async function webViews() {
   for (let a = 0; a < 6; a++) {
     try {
@@ -268,19 +379,31 @@ async function overlayWv() {
  *  физический тап). */
 async function tapLink(ov, sel) {
   try {
-    await ov.evalJs(`(() => { const a = document.querySelector(${JSON.stringify(sel)}); if (a) a.scrollIntoView({ block: 'center' }) })()`);
-    await sleep(700);
-    const raw = await ov.evalJs(`(() => {
-      const a = document.querySelector(${JSON.stringify(sel)});
-      if (!a) return 'null';
-      const r = a.getBoundingClientRect();
-      return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height, dpr: devicePixelRatio });
-    })()`);
-    const r = JSON.parse(raw);
     const wv = await overlayWv();
-    if (!r || !wv) return false;
+    if (!wv) return false;
+    let r = null;
+    // до 3 попыток: scrollIntoView и повторный замер — страница высокая и
+    // скролл не всегда успевает к замеру (duopulse-263: тап улетал за экран)
+    for (let a = 0; a < 3; a++) {
+      await ov.evalJs(`(() => { const a = document.querySelector(${JSON.stringify(sel)}); if (a) a.scrollIntoView({ block: 'center' }) })()`);
+      await sleep(900);
+      const raw = await ov.evalJs(`(() => {
+        const a = document.querySelector(${JSON.stringify(sel)});
+        if (!a) return 'null';
+        const r = a.getBoundingClientRect();
+        return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height, dpr: devicePixelRatio });
+      })()`);
+      if (raw === "null") return false;
+      r = JSON.parse(raw);
+      const sy = wv[1] + (r.y + Math.min(r.h, 200) / 2) * r.dpr;
+      if (sy < wv[3] - 10) break; // тап внутри границ WebView
+    }
     const sx = Math.round(wv[0] + (r.x + r.w / 2) * r.dpr);
     const sy = Math.round(wv[1] + (r.y + Math.min(r.h, 200) / 2) * r.dpr);
+    if (sy >= wv[3]) {
+      console.error(`  тап ${sel}: y=${sy} вне WebView ${wv}`);
+      return false;
+    }
     adb("shell", "input", "tap", String(sx), String(sy));
     console.log(`  тап ${sx},${sy} ← ${sel}`);
     return true;
@@ -474,8 +597,9 @@ try {
 
   // 8) diia.app (клик) без приложения Дії — остаётся в оверлее (модель жалобы:
   //    JS diia.app по Android-UA ведёт на play.google.com «установите Дію»;
-  //    с установленной Дієй этот же клик уходит в приложение — openAppLink,
-  //    телефон Артёма). Без Дії итог тот же, что в Chrome без Дії.
+  //    с установленной Дією этот же клик уходит в приложение — проверка 8b
+  //    ниже с фальшивой Дієй; на телефоне Артёма — настоящая Дія).
+  adbSoft("shell", "pm", "uninstall", FAKE_PKG); // остатки прошлых прогонов/ручек
   const r8 = uniq();
   omniboxGo(ui, `${STAND}?r=${r8}`);
   const ov8 = await overlayPage(r8);
@@ -493,6 +617,58 @@ try {
       (url.includes("diia.app/") || url.includes("play.google.com")) && act.includes("duopulse"),
       `${url.slice(0, 70)} top=${act.split("/").pop()}`);
     shot("diia");
+  }
+  await ui.invoke("mobile_web_close", {});
+  await sleep(1000);
+
+  // 8b) diia.app (клик) с «установленной Дієй» (фальшивка с VERIFIED-доменом)
+  //     — приложение открыто, deeplink дошёл, BACK вернул DuoPulse.
+  //     Регресс duopulse-263: прежде openAppLink перечислял кандидатов
+  //     queryIntentActivities — Package Visibility прятала от нас любое
+  //     стороннее приложение, тап по QR уходил в WebView и JS diia.app
+  //     уводил на Play Store («авторизация не проходит»).
+  const fakeApk = buildFakeDiiaApk();
+  adbSoft("shell", "pm", "uninstall", FAKE_PKG); // повторный прогон — чистый старт
+  const inst = adb("install", "-r", fakeApk);
+  if (!/Success/.test(inst)) throw new Error(`фальшивая Дія не установилась: ${inst.slice(0, 80)}`);
+  // STATE_SUCCESS для diia.app (как доменный verification-агент) + allowed
+  adb("shell", "pm", "set-app-links", "--package", FAKE_PKG, "1", "diia.app");
+  adb("shell", "pm", "set-app-links-allowed", "--user", "0", "--package", FAKE_PKG, "true");
+  {
+    const r8b = uniq();
+    omniboxGo(ui, `${STAND}?r=${r8b}`);
+    const ov8b = await overlayPage(r8b);
+    if (!ov8b) throw new Error("оверлей проверки 8b не открылся");
+    if (!await tapLink(ov8b, "#l-diia")) throw new Error("тап diia.app (8b) не вышел");
+    let act = "";
+    for (let a = 0; a < 20; a++) {
+      await sleep(1000);
+      act = topActivity();
+      if (act.startsWith(FAKE_PKG)) break;
+    }
+    const opened = act.startsWith(FAKE_PKG);
+    if (opened) shot("fakediia");
+    // deeplink дошёл: активити показывает полученный URL (uiautomator)
+    let deeplinkOk = false;
+    if (opened) {
+      const xml = uidump();
+      deeplinkOk = /DP263-FAKE-DIIA url: https:\/\/diia\.app\/duo261/.test(xml);
+    }
+    adb("shell", "input", "keyevent", "4"); // BACK — вернуться в DuoPulse
+    let back = "";
+    for (let a = 0; a < 15; a++) {
+      await sleep(1000);
+      back = topActivity();
+      if (back.includes("duopulse")) break;
+    }
+    check("8b diia.app с VERIFIED-приложением — Дія открыта с deeplink, BACK вернул",
+      opened && deeplinkOk && back.includes("duopulse"),
+      `top=${(act || "?").split("/").pop()} deeplink=${deeplinkOk} back=${back.split("/").pop()}`);
+    await ui.invoke("mobile_web_close", {});
+    await sleep(800);
+    // чистим за собой: фальшивка не должна мешать другим смоукам (проверка 8
+    // «без Дії», google-video и т.д. ставят свои пакеты/предпочтения)
+    adbSoft("shell", "pm", "uninstall", FAKE_PKG);
   }
 } catch (e) {
   console.error("ОШИБКА прогона:", e.message);

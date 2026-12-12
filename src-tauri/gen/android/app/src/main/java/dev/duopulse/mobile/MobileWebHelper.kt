@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -15,8 +16,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.content.pm.PackageManager
-import android.content.pm.verify.domain.DomainVerificationManager
-import android.content.pm.verify.domain.DomainVerificationUserState
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -238,10 +237,6 @@ object MobileWebHelper {
     "content", "ws", "wss", "chrome", "view-source"
   )
 
-  /** Кэш host→пакет (duopulse-261): положительный результат живёт в
-   *  процессе, сброс — если приложение снесли (ActivityNotFoundException). */
-  private val appLinkHosts = HashMap<String, String>()
-
   /** Рабочие поверхности DuoPulse (duopulse-261): Google и YouTube браузер
    *  ведёт сам — выдача SERP (google.com/url-редиректор и региональные
    *  google.tld), страницы YouTube и его короткие адреса, Google-логин
@@ -257,53 +252,42 @@ object MobileWebHelper {
       host.endsWith(".googlevideo.com") ||
       Regex("^google\\.[a-z]{2,3}(\\.[a-z]{2})?$").containsMatchIn(host)
 
-  /** App Link по https-адресу (duopulse-261): есть ли за хостом
-   *  верифицированное приложением право открытия, и запуск его. Вызов —
-   *  только main-frame переход КЛИКОМ (hasGesture — редирект-цепочки и
-   *  программные переходы DuoPulse не выкидывает из оверлея). true —
-   *  перехвачено, WebView адрес не грузит. */
+  /** App Link по https-адресу (duopulse-261, duopulse-263): клик (hasGesture)
+   *  по верифицированному чужому домену (Дія: diia.app из QR id.gov.ua) —
+   *  запуск приложения. duopulse-263: прежний механизм ПЕРЕЧИСЛЯЛ кандидатов
+   *  queryIntentActivities и запускал с setPackage — Package Visibility
+   *  (Android 11+, targetSdk 30+) молча прятала от нас Дію (без <queries>
+   *  видны только браузеры; <queries> со scheme-only НЕ матчит фильтры с
+   *  конкретным host — проверено на эмуляторе API 36), перехват проваливался,
+   *  WebView грузил diia.app и его JS уводил на Play Store «установите Дію»
+   *  (жалоба duopulse-263: «дия открывается, но авторизация не проходит»).
+   *  Видимость НЕ нужна для ЗАПУСКА: startActivity стартует и невидимые
+   *  пакеты (developer.android.com/training/package-visibility/automatic).
+   *  FLAG_ACTIVITY_REQUIRE_NON_BROWSER (API 30+): верифицированный домен
+   *  система открывает напрямую (механизм App Links, как в Chrome); если
+   *  кроме браузеров кандидатов нет — ActivityNotFoundException, остаёмся в
+   *  оверлее и грузим адрес сами. Оконный редирект-шум не перехватываем
+   *  (gesture-гейт, как прежде). true — перехвачено, WebView адрес не грузит. */
   private fun openAppLink(act: MainActivity, url: Uri, gesture: Boolean): Boolean {
-    if (!gesture || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    if (!gesture || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
     val host = url.host?.lowercase() ?: return false
     // стенды/локальные страницы — не applicants
     if (host == "localhost" || host.endsWith(".localhost")) return false
     if (duoSurface(host)) return false
-    val cached = appLinkHosts[host]
-    if (cached != null) {
-      try {
-        act.startActivity(Intent(Intent.ACTION_VIEW, url)
-          .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(cached))
-        return true
-      } catch (e: Exception) {
-        appLinkHosts.remove(host) // приложение снесли — кэш устарел
-        Log.d(TAG, "app-link: $host пакет $cached не открыт (${e.message})")
-      }
+    val i = Intent(Intent.ACTION_VIEW, url)
+      .addCategory(Intent.CATEGORY_BROWSABLE)
+      .addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+    return try {
+      act.startActivity(i)
+      Log.d(TAG, "app-link: $host — приложение открыто (non-browser launch)")
+      true
+    } catch (e: ActivityNotFoundException) {
+      Log.d(TAG, "app-link: $host — кроме браузеров никого, оверлей грузит сам")
+      false
+    } catch (e: Exception) {
+      Log.d(TAG, "app-link: $host не открыт (${e.message})")
+      false
     }
-    val dvm = act.getSystemService(DomainVerificationManager::class.java) ?: return false
-    val probe = Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)
-    for (ri in act.packageManager.queryIntentActivities(probe, 0)) {
-      val pkg = ri.activityInfo?.packageName ?: continue
-      if (pkg == act.packageName) continue // сам DuoPulse — не цель
-      val state = try {
-        dvm.getDomainVerificationUserState(pkg) ?: continue
-      } catch (e: PackageManager.NameNotFoundException) {
-        continue
-      }
-      if (!state.isLinkHandlingAllowed) continue // «Открывать по умолчанию» выключено
-      val st = state.hostToStateMap[host] ?: continue
-      if (st != DomainVerificationUserState.DOMAIN_STATE_VERIFIED &&
-          st != DomainVerificationUserState.DOMAIN_STATE_SELECTED) continue
-      try {
-        act.startActivity(Intent(Intent.ACTION_VIEW, url)
-          .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg))
-        appLinkHosts[host] = pkg
-        Log.d(TAG, "app-link: $host → $pkg (verified) — приложение открыто")
-        return true
-      } catch (e: Exception) {
-        Log.d(TAG, "app-link: $host пакет $pkg не открыт (${e.message})")
-      }
-    }
-    return false
   }
 
   /** Deep link не-http схемы (duopulse-261): прежний белый список глотал
@@ -328,10 +312,13 @@ object MobileWebHelper {
         i.addCategory(Intent.CATEGORY_BROWSABLE)
         i.component = null
         i.selector = null
-        if (i.resolveActivity(act.packageManager) != null) {
+        // duopulse-263: запуск без предрезолва — startActivity стартует и
+        // невидимые пакету (Package Visibility резала resolveActivity, цель
+        // «не установлена» была ложной для сторонних приложений)
+        try {
           act.startActivity(i)
           return
-        }
+        } catch (e: ActivityNotFoundException) { /* приложения нет — фолбэк */ }
         // приложение не установлено: фолбэк браузера, затем маркет пакета
         val fb = i.getStringExtra("browser_fallback_url")
         if (fb != null && (fb.startsWith("http://") || fb.startsWith("https://"))) {
@@ -342,7 +329,7 @@ object MobileWebHelper {
         if (pkg != null) {
           val store = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
             .addCategory(Intent.CATEGORY_BROWSABLE)
-          if (store.resolveActivity(act.packageManager) != null) act.startActivity(store)
+          try { act.startActivity(store) } catch (e: ActivityNotFoundException) { /* нет рынка */ }
         }
       } catch (e: Exception) {
         Log.d(TAG, "deep-link: intent:// не открыт (${e.message})")
@@ -356,8 +343,9 @@ object MobileWebHelper {
     }
     val i = Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)
     try {
-      if (i.resolveActivity(act.packageManager) != null) act.startActivity(i)
-      else Log.d(TAG, "deep-link: $scheme нет приложения — сайт увидит свой фолбэк")
+      act.startActivity(i)
+    } catch (e: ActivityNotFoundException) {
+      Log.d(TAG, "deep-link: $scheme нет приложения — сайт увидит свой фолбэк")
     } catch (e: Exception) {
       Log.d(TAG, "deep-link: $scheme не открыт (${e.message})")
     }
