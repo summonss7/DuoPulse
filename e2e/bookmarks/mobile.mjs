@@ -5,17 +5,28 @@
 //      filesDir/profile/duopulse.db, миграция «Избранное», group_add/
 //      rename/remove, bookmark_add/list/update/remove, toggle, move;
 //   2) UI: кнопка «Закладки» на стартовом экране → экран с чипами, «+»
-//      с инлайн-вводом, строка закладки (✎/✕), звёздочка в шапке открытого
-//      видео — шит выбора группы + «Новая группа…»;
+//      с листом-вводом (duopulse-267), строка закладки (✎/✕), звёздочка
+//      в шапке открытого видео — шит выбора группы + «Новая группа…»;
 //   3) сенсорное перекладывание: long-press (350 мс) по строке → pointermove
 //      на чип группы → pointerup — синтетические PointerEvent (слушатели
 //      DOM-уровня, как DragEvent в 099): из вида группы — перенос, из «Все» —
-//      добавление (много-членство сохраняется);
+//      добавление (много-членство);
 //   2a) фавиконы сайтов в значках (duopulse-235): значок строки списка и чип
 //      строки под адресом получают <img class="bm-fav"> из команды
 //      history.favicon мобильной либы (паритет десктопа); детерминированно —
 //      локальный сервер стенда с <link rel=icon>, «сайт не дошёл» — бейдж-
 //      буква остаётся.
+//   6) duopulse-267 (жалоба «не могу переименовать название закладки в
+//      избранном, перетягивание тоже не работает»):
+//      a) переименование и создание — нижний лист с «Сохранить»/«Отмена»;
+//      b) папки-группы — строками над списком (тап — вход, data-drop —
+//         цель тяги, сами не тянутся);
+//      c) РЕАЛЬНЫЕ тачи: adb input tap/motionevent/text — долгое нажатие
+//         по строке активирует тягу живым пальцем (нативный long-press
+//         WebView с user-select:none не отбирает жест), перенос на папку-
+//         строку, ввод нового имени живой клавиатурой и тап «Сохранить».
+//         Синтетика DOM-событий этого не ловила — потому жалоба и дошла
+//         до карточки: стенд зелёный, на телефоне не работало.
 // Приложение и adb-форвард должны быть уже подняты (стенд их не запускает —
 // эмулятор/устройство выбирает запускающий):
 //   adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>
@@ -91,6 +102,10 @@ const INVOKE = `window.__TAURI__.core.invoke`;
 const main = async () => {
   const cdp = await connect();
   console.log("цель подключена");
+
+  // страховка от висячего состояния прошлых прогонов (упавшая середина
+  // может оставить открытый лист/экран — его бэкдроп съест живые тапы)
+  await cdp.eval(`document.querySelector(".m-sheet-backdrop")?.click(); document.querySelector(".m-bm-back")?.click(); 1`);
 
   // ── чистый старт: убираем закладки/группы прошлых прогонов ────────────
   await cdp.eval(`(async () => {
@@ -215,40 +230,46 @@ const main = async () => {
   await reopen();
   srv.close();
 
-  // «+» — инлайн-ввод новой группы
+  // «+» — лист-ввод новой группы (duopulse-267: прежний инлайн-инпут чипа
+  // терял имя по blur и жил на одной Enter-клавише)
   v = await cdp.eval(`(() => {
     [...document.querySelectorAll(".m-bm-chip")].find((c) => c.textContent === "+").click();
-    const i = document.querySelector(".m-bm-chip-input");
-    if (!i) return "нет инпута";
+    const i = document.querySelector(".m-sheet-input");
+    if (!i) return "нет инпута листа";
     i.value = "Горы";
-    i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    [...document.querySelectorAll(".m-sheet-item")].find((b) => b.textContent === "Создать группу").click();
     return "ок";
   })()`);
   await sleep(400);
   v = await cdp.eval(`window.__bmDebug()`);
-  check("«+» создаёт группу «Горы» (инлайн-ввод)", v.groups.some((g) => g.name === "Горы"), JSON.stringify(v.groups.map((g) => g.name)));
+  check("«+» создаёт группу «Горы» (лист-ввод)", v.groups.some((g) => g.name === "Горы"), JSON.stringify(v.groups.map((g) => g.name)));
   const MOUNT = v.groups.find((g) => g.name === "Горы")?.id;
 
-  // ✎ — переименование строки
+  // ✎ — переименование строки нижним листом (duopulse-267: прежний инлайн-
+  // инпут не прятал кнопку строки — display:flex перебивал [hidden] — и
+  // терял правку по blur)
   v = await cdp.eval(`(() => {
-    const row = [...document.querySelectorAll(".m-bm-row")].find((r) => r.dataset.url.includes("bbbbbbbbbbb"));
+    const row = [...document.querySelectorAll(".m-bm-row[data-url]")].find((r) => r.dataset.url.includes("bbbbbbbbbbb"));
     [...row.querySelectorAll(".m-bm-act")][0].click();
-    const i = row.querySelector(".m-bm-rename");
-    if (!i) return "нет инпута";
+    const i = document.querySelector(".m-sheet-input");
+    if (!i) return "нет инпута листа";
+    if (row.querySelector(".m-bm-main").hidden) return "кнопка строки спрятана?";
     i.value = "Прилив у скал";
-    i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    [...document.querySelectorAll(".m-sheet-item")].find((b) => b.textContent === "Сохранить").click();
     return "ок";
   })()`);
   await sleep(400);
+  const ren = v;
   v = await cdp.eval(`window.__bmDebug()`);
-  check("✎ переименовывает закладку", v.bookmarks.find((b) => b.url.includes("bbbbbbbbbbb"))?.title === "Прилив у скал", "");
+  check("✎ переименовывает закладку (лист: поле + «Сохранить», строка не ломается)", ren === "ок" && v.bookmarks.find((b) => b.url.includes("bbbbbbbbbbb"))?.title === "Прилив у скал", String(ren));
 
   // ── 3. сенсорное перекладывание (синтетические PointerEvent) ─────────
-  // тяга: long-press по строке → палец на чип группы (id) → отпускание
-  const drag = async (urlSub, targetId) => cdp.eval(`(async () => {
-    const row = [...document.querySelectorAll(".m-bm-row")].find((r) => r.dataset.url.includes("${urlSub}"));
-    const chip = [...document.querySelectorAll(".m-bm-chip")].find((c) => c.dataset.drop === String(${targetId}));
-    if (!row || !chip) return "нет строки/чипа";
+  // тяга: long-press по строке → палец на чип группы (id) → отпускание;
+  // duopulse-267: цель — селектор (чип группы или строка-папка в списке)
+  const drag = async (urlSub, targetSel) => cdp.eval(`(async () => {
+    const row = [...document.querySelectorAll(".m-bm-row[data-url]")].find((r) => r.dataset.url.includes("${urlSub}"));
+    const chip = document.querySelector(${JSON.stringify(targetSel)});
+    if (!row || !chip) return "нет строки/цели";
     const r = row.getBoundingClientRect(), c = chip.getBoundingClientRect();
     const pe = (type, x, y, el) =>
       el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 7, isPrimary: true, pointerType: "touch", button: 0 }));
@@ -273,7 +294,7 @@ const main = async () => {
   })()`);
   check("вид группы «Море»: одна закладка", v.sel === SEA && v.bookmarks.length === 1, JSON.stringify({ sel: v.sel, n: v.bookmarks.length }));
 
-  v = await drag("bbbbbbbbbbb", MOUNT);
+  v = await drag("bbbbbbbbbbb", `.m-bm-chip[data-drop="${MOUNT}"]`);
   await sleep(450);
   check("long-press тяга активна и чип-цель подсвечен", typeof v === "object" && v.marked === true, JSON.stringify(v));
   v = await cdp.eval(`window.__bmDebug()`);
@@ -288,7 +309,7 @@ const main = async () => {
     return window.__bmDebug().sel;
   })()`);
   check("вернулись в «Все»", v === "all", String(v));
-  v = await drag("bbbbbbbbbbb", SEA);
+  v = await drag("bbbbbbbbbbb", `.m-bm-chip[data-drop="${SEA}"]`);
   await sleep(450);
   v = await cdp.eval(`(async () => {
     const all = await ${INVOKE}("history_bookmark_list", { params: { query: null, groupId: null, offset: 0, limit: 50 } });
@@ -297,6 +318,147 @@ const main = async () => {
   check("из «Все» — добавление, много-членство сохранено", JSON.stringify(v) === JSON.stringify(["Горы", "Море"]), JSON.stringify(v));
 
   await cdp.shot("e2e/bookmarks/mobile-after-drag.png");
+
+  // ── 3a. duopulse-267: папки-строки над списком («закладку в папку») ────
+  v = await cdp.eval(`(() => ({
+    n: document.querySelectorAll(".m-bm-folder").length,
+    names: [...document.querySelectorAll(".m-bm-folder .m-bm-title")].map((x) => x.textContent),
+    drops: [...document.querySelectorAll(".m-bm-folder")].map((x) => x.dataset.url === undefined),
+    counts: [...document.querySelectorAll(".m-bm-folder-count")].map((x) => x.textContent),
+  }))()`);
+  check("папки-строки над списком: 3 группы с числом, сами не перетаскиваются",
+    v.n === 3 && v.names.join("|") === "Избранное|Море|Горы" && v.drops.every(Boolean) && v.counts.join("|") === "1|1|1",
+    JSON.stringify(v));
+
+  // синтетическая тяга на строку-папку «Горы» из «Все» — добавление (099)
+  v = await drag("aaaaaaaaaaa", `.m-bm-folder[data-drop="${MOUNT}"]`);
+  await sleep(450);
+  check("синтетика: тяга на строку-папку активна и подсвечена", typeof v === "object" && v.marked === true, JSON.stringify(v));
+  v = await cdp.eval(`(async () => {
+    const all = await ${INVOKE}("history_bookmark_list", { params: { query: null, groupId: null, offset: 0, limit: 50 } });
+    return all.bookmarks.find((b) => b.url.includes("aaaaaaaaaaa")).groups.map((g) => g.name).sort();
+  })()`);
+  check("синтетика: закладка легла в папку «Горы» (много-членство с «Избранное»)", JSON.stringify(v) === JSON.stringify(["Горы", "Избранное"]), JSON.stringify(v));
+
+  // тап по строке-папке — вход в группу; в виде группы — её поддерево
+  v = await cdp.eval(`(async () => {
+    [...document.querySelectorAll(".m-bm-folder")].find((f) => f.dataset.drop === String(${SEA})).querySelector(".m-bm-main").click();
+    await new Promise((r) => setTimeout(r, 400));
+    return { sel: window.__bmDebug().sel, rows: document.querySelectorAll(".m-bm-row[data-url]").length, folders: document.querySelectorAll(".m-bm-folder").length };
+  })()`);
+  check("тап по папке-строке открывает группу (без подгрупп — папок внутри нет)",
+    v.sel === SEA && v.rows === 1 && v.folders === 0, JSON.stringify(v));
+  await cdp.eval(`[...document.querySelectorAll(".m-bm-chip")].find((c) => c.dataset.sel === "all").click()`);
+  await sleep(400);
+
+  // ── 3b. duopulse-267: РЕАЛЬНЫЕ тачи (adb input) ───────────────────────
+  // Жалоба пришла с телефона: синтетические PointerEvent — зелёные, живой
+  // палец тягу не активировал (нативный long-press WebView запускал выделение
+  // текста, жест отбирался — pointercancel). Здесь — настоящие события
+  // Android: долгое нажатие по строке, тяга на строку-папку, ввод нового
+  // имени живой клавиатурой и тап «Сохранить».
+  const { execFileSync } = await import("node:child_process");
+  const adbShell = (...a) => execFileSync("adb", ["shell", ...a], { encoding: "utf8" });
+  let usage = "";
+  try {
+    usage = adbShell("input");
+  } catch (e) {
+    usage = String(e.stderr ?? e);
+  }
+  check("adb input: подкоманды tap/motionevent/text доступны (эмулятор API 36)",
+    /tap/.test(usage) && /motionevent/.test(usage) && /text/.test(usage), "");
+
+  // физические координаты: origin UI-WebView (последний в uiautomator-дампе —
+  // над ним шапка Kotlin) + css×dpr (паттерн webapps-install-smoke 250);
+  // dump может не собрать idle-состояние — пара ретраев
+  let wv = null;
+  for (let i = 0; i < 3 && !wv; i++) {
+    try {
+      const dump = execFileSync("adb", ["exec-out", "uiautomator", "dump", "/dev/tty"], { encoding: "utf8" });
+      wv = [...dump.matchAll(/class="android\.webkit\.WebView"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)].at(-1);
+    } catch {
+      wv = null;
+    }
+    if (!wv) await sleep(700);
+  }
+  if (!wv) throw new Error("нет WebView в uiautomator-дампе");
+  const origin = { x: Number(wv[1]), y: Number(wv[2]) };
+  const dpr = await cdp.eval("window.devicePixelRatio");
+  const phys = (css) => [Math.round(origin.x + css.x * dpr), Math.round(origin.y + css.y * dpr)];
+  const rect = async (sel) => {
+    const r = await cdp.eval(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+    if (!r) throw new Error("нет элемента: " + sel);
+    return r;
+  };
+  const center = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+
+  // реальный тап по ✎ строки → лист с полем, фокус в нём (готов к клавиатуре)
+  const fullH = await cdp.eval("window.innerHeight");
+  const renBtn = await rect('.m-bm-row[data-url*="aaaaaaaaaaa"] .m-bm-act');
+  const [rx, ry] = phys(center(renBtn));
+  adbShell("input", "tap", String(rx), String(ry));
+  // окно сжимается асинхронно: IME-анимация → layoutParams MainActivity →
+  // Chromium resize, до ~1 с (замер пробником: 915 → 578 к +800 мс)
+  const shrank = await waitFor(`window.innerHeight < ${fullH - 100}`, 5000);
+  v = await cdp.eval(`(() => {
+    const i = document.querySelector(".m-sheet-input");
+    return { sheet: !!i, focused: document.activeElement === i, value: i?.value ?? null, kb: window.innerHeight };
+  })()`);
+  check("живой тап по ✎: лист-ввод открыт, фокус в поле, прежний заголовок в нём, окно сжалось под клавиатуру (adjustResize руками, duopulse-267)",
+    v.sheet && v.focused && v.value === "Волны у маяка" && shrank === true, JSON.stringify({ ...v, fullH }));
+  // поле чистим (живой пользователь — стёр бы пальцем), печатает живая клавиатура:
+  // input text — только ASCII, пробел — %s
+  await cdp.eval(`document.querySelector(".m-sheet-input").value = ""`);
+  adbShell("input", "text", "Waves%stide%s267");
+  await sleep(500);
+  v = await cdp.eval(`document.querySelector(".m-sheet-input")?.value ?? null`);
+  check("живая клавиатура печатает в поле (input text)", v === "Waves tide 267", String(v));
+  await cdp.shot("e2e/bookmarks/mobile-267-rename.png");
+  // реальный тап «Сохранить» — правка уходит в Core (прежний blur-лик отсутствует)
+  const saveBtn = await rect(".m-sheet-save");
+  const [sx, sy] = phys(center(saveBtn));
+  adbShell("input", "tap", String(sx), String(sy));
+  await sleep(600);
+  v = await cdp.eval(`(async () => {
+    const all = await ${INVOKE}("history_bookmark_list", { params: { query: null, groupId: null, offset: 0, limit: 50 } });
+    return all.bookmarks.find((b) => b.url.includes("aaaaaaaaaaa"))?.title ?? null;
+  })()`);
+  check("живой тап «Сохранить»: новое имя записано в Core", v === "Waves tide 267", String(v));
+
+  // клавиатура складывается асинхронно (layoutParams-resize MainActivity,
+  // duopulse-267) — до тяжим пальцем список обязан вернуться в полный рост
+  const kbGone = await waitFor(`window.innerHeight >= ${fullH - 50}`, 5000);
+  check("клавиатура сложилась: WebView вернул полный рост (adjustResize отыграл)", kbGone === true, "");
+
+  // живой long-press по строке → тяга на строку-папку «Море» → отпускание
+  const src = await rect('.m-bm-row[data-url*="aaaaaaaaaaa"] .m-bm-main');
+  const dst = await rect(`.m-bm-folder[data-drop="${SEA}"]`);
+  const [x1, y1] = phys(center(src));
+  const [x2, y2] = phys(center(dst));
+  adbShell("input", "motionevent", "DOWN", String(x1), String(y1));
+  await sleep(650); // > LONG_PRESS_MS(350): нативный long-press обязан проиграть паре
+  v = await cdp.eval(`window.__bmDebug().drag`);
+  check("живой палец: долгое нажатие активирует тягу (user-select:none отыграл)",
+    v === true, String(v));
+  const steps = 12;
+  for (let i = 1; i <= steps; i++) {
+    adbShell("input", "motionevent", "MOVE",
+      String(Math.round(x1 + ((x2 - x1) * i) / steps)),
+      String(Math.round(y1 + ((y2 - y1) * i) / steps)));
+    await sleep(40);
+  }
+  v = await cdp.eval(`document.querySelector('.m-bm-folder[data-drop="${SEA}"]').classList.contains("drop-target")`);
+  check("живой палец: папка-строка под ним подсвечена", v === true, String(v));
+  await cdp.shot("e2e/bookmarks/mobile-267-drag.png");
+  adbShell("input", "motionevent", "UP", String(x2), String(y2));
+  await sleep(700);
+  v = await cdp.eval(`(async () => {
+    const all = await ${INVOKE}("history_bookmark_list", { params: { query: null, groupId: null, offset: 0, limit: 50 } });
+    const b = all.bookmarks.find((x) => x.url.includes("aaaaaaaaaaa"));
+    return { groups: b?.groups.map((g) => g.name).sort() ?? [] };
+  })()`);
+  check("живой палец: закладка перетащена в папку «Море» (много-членство: Горы+Избранное+Море)",
+    JSON.stringify(v.groups) === JSON.stringify(["Горы", "Избранное", "Море"]), JSON.stringify(v));
 
   // ── 4. возврат на старт ───────────────────────────────────────────────
   // звёздочка в шапке открытого видео проверяется живым прогоном с реальным

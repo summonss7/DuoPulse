@@ -78,6 +78,29 @@ class MainActivity : TauriActivity() {
     // Регистрируем ДО загрузки страницы; методы приходят с фоновой нити
     // WebView — UI-работа в runOnUiThread у моста
     webView.addJavascriptInterface(UiBridge(), "DuopulseUi")
+    // duopulse-267 (жалоба «не могу переименовать название закладки в
+    // избранном»): edge-to-edge гасит windowSoftInputMode=adjustResize —
+    // клавиатура накрывала нижние листы UI-страницы (поле и «Сохранить»
+    // переименования уходили под IME; паттерн web-оверлея duopulse-256).
+    // WebView — legacy-View: setPadding НЕ уменьшает вьюпорт Chromium
+    // (проверено живым пробником: innerHeight не меняется) — потому режем
+    // САМО окно layoutParams.height = родитель − IME (adjustResize руками):
+    // Chromium видит resize, innerHeight падает, листы живут над клавиатурой
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+      val ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+      val lp = v.layoutParams
+      if (ime > 0) {
+        val parentH = (v.parent as? android.view.ViewGroup)?.height ?: 0
+        if (parentH > ime && lp.height != parentH - ime) {
+          lp.height = parentH - ime
+          v.layoutParams = lp
+        }
+      } else if (lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT) {
+        lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        v.layoutParams = lp
+      }
+      androidx.core.view.WindowInsetsCompat.CONSUMED
+    }
     // duopulse-179: автовоспроизведение <video> без жеста ВНУТРИ WebView —
     // тап «Открыть с помощью» в файловом менеджере и так жест пользователя
     webView.settings.mediaPlaybackRequiresUserGesture = false

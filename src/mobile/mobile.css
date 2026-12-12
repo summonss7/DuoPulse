@@ -837,6 +837,12 @@ body.m-private .m-bar input {
   display: flex;
   flex-direction: column;
   background: var(--bg-base);
+  /* duopulse-267: сплошной user-select:none — нативный long-press WebView по
+     тексту строки запускает выделение, оно отбирает жест у тяги
+     (pointercancel) и на живом устройстве тяга не начиналась. Ввод текста —
+     в нижнем листе, он вне .m-bm, полям не мешает. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .m-bm[hidden] {
@@ -920,18 +926,6 @@ body.m-private .m-bar input {
   color: var(--accent-neon);
 }
 
-.m-bm-chip-input {
-  flex: none;
-  width: 130px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--accent-neon);
-  background: var(--bg-base);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
-}
-
 .m-bm-list {
   flex: 1;
   overflow-y: auto;
@@ -961,6 +955,44 @@ body.m-private .m-bar input {
 
 .m-bm-row.m-bm-drag-src {
   opacity: 0.35;
+}
+
+/* duopulse-267: папки-группы строками над списком — крупная видимая цель
+   тяги («закладку в папку», data-drop) и навигация тапом; в виде группы —
+   её поддерево. Сами папки не перетаскиваются (data-url нет). */
+.m-bm-folder {
+  background: transparent;
+  border-style: dashed;
+  padding: 4px 6px;
+}
+
+.m-bm-folder .m-bm-main {
+  gap: 8px;
+}
+
+.m-bm-folder-ico {
+  flex: none;
+  color: var(--accent-neon);
+}
+
+.m-bm-folder.drop-target {
+  outline: 2px solid var(--accent-neon);
+  box-shadow: var(--glow-neon);
+}
+
+.m-bm-folder-count {
+  flex: none;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bg-warm-2);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .m-bm-main {
@@ -1034,17 +1066,6 @@ body.m-private .m-bar input {
 .m-bm-act:active {
   background: var(--hover-neutral);
   color: var(--text-primary);
-}
-
-.m-bm-rename {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--accent-neon);
-  background: var(--bg-base);
-  color: var(--text-primary);
-  font: inherit;
 }
 
 /* призрак под пальцем и подпись тяги */
@@ -1144,6 +1165,29 @@ body.m-bm-dragging {
   background: var(--bg-base);
   color: var(--text-primary);
   font: inherit;
+}
+
+/* duopulse-267: лист-ввод с полем и явными кнопками (переименование
+   закладки/группы, создание) — заголовок, подсказка, акцентная кнопка */
+.m-sheet-title {
+  padding: 10px 14px 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.m-sheet-hint {
+  padding: 0 14px 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-sheet-save {
+  color: var(--accent-neon);
+  font-weight: 600;
 }
 
 /* ── Лист загрузок (duopulse-122): выбор аудио/видео/субтитров с качеством.

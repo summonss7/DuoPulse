@@ -19,11 +19,13 @@ import {
   bmBarEnabled,
   bmSortModeOf,
   dropTargetOf,
+  folderRowsForView,
   hostLabel,
   planGroupDrop,
   MobileBookmarks,
   sortBookmarksView,
 } from "./bookmarks";
+import type { BookmarkGroupInfo } from "../bridge";
 
 describe("planGroupDrop (семантика 099: из вида группы — перенос, из «Все» — добавление)", () => {
   it("из вида группы в другую: убрать из текущей + добавить в целевую", () => {
@@ -389,5 +391,154 @@ describe("MobileBookmarks: фавикон сайта в значках (duopulse
     expect(badge.classList.contains("has-fav")).toBe(false);
     expect(badge.textContent).toBe("Б");
     expect(badge.style.background).toContain("linear-gradient");
+  });
+});
+
+// ── duopulse-267: папки-строки и переименование нижним листом ───────────────
+// Жалоба «не могу переименовать название закладки в избранном, перетягивание
+// тоже не работает»: прежний инлайн-инпут терял правку по blur (тап мимо поля
+// молча отбрасывал введённое), [hidden] не прятал кнопку строки (display:flex
+// перебивал UA-правило), а цель тяги была только в мелких чипах сверху.
+// Здесь — чистая модель папок-строк и DOM-циклы листа; живые тачи — e2e.
+const g267 = (
+  id: number,
+  name: string,
+  parentId: number | null,
+  position: number,
+  depth: number,
+  count = 0,
+): BookmarkGroupInfo => ({
+  id,
+  name,
+  parentId,
+  position,
+  depth,
+  count,
+  sortBy: "manual",
+  isDefault: false,
+});
+
+describe("folderRowsForView (duopulse-267)", () => {
+  const groups = [
+    g267(1, "Избранное", null, 0, 1, 2),
+    g267(2, "Море", null, 1, 1, 1),
+    g267(3, "Рыбы", 2, 0, 2, 1),
+    g267(4, "Глубина", 3, 0, 3, 0),
+    g267(5, "Горы", null, 2, 1, 0),
+  ];
+
+  it("«Все» — все группы в порядке дерева (подгруппы за родителем)", () => {
+    expect(folderRowsForView(groups, "all").map((g) => g.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("вид группы — её поддерво без самой группы; лист без детей — пуст", () => {
+    expect(folderRowsForView(groups, 2).map((g) => g.id)).toEqual([3, 4]);
+    expect(folderRowsForView(groups, 3).map((g) => g.id)).toEqual([4]);
+    expect(folderRowsForView(groups, 4)).toEqual([]);
+    expect(folderRowsForView(groups, 5)).toEqual([]);
+  });
+
+  it("битый parentId (родителя нет) не зацикливает и не теряет поддерево", () => {
+    const broken = groups.concat([g267(9, "Сирота", 77, 0, 2)]);
+    const all = folderRowsForView(broken, "all").map((g) => g.id);
+    expect(all).toContain(9); // сирота показывается корнем (groupTreeOrder)
+  });
+});
+
+describe("MobileBookmarks: лист-ввод вместо инлайн (duopulse-267)", () => {
+  const groups267 = [
+    { id: 1, name: "Избранное", position: 0, sortBy: "manual", isDefault: true, count: 1, parentId: null, depth: 1 },
+    { id: 2, name: "Море", position: 1, sortBy: "manual", isDefault: false, count: 0, parentId: null, depth: 1 },
+  ];
+  const bookmarks267 = [bm("https://tide.example/", "Прилив", 5)];
+  const api267 = () => ({
+    history: {
+      groupList: vi.fn().mockResolvedValue({ groups: groups267 }),
+      bookmarkList: vi.fn().mockResolvedValue({ bookmarks: bookmarks267, total: 1 }),
+      bookmarkUpdate: vi.fn().mockResolvedValue(true),
+      groupAdd: vi.fn().mockResolvedValue({ id: 3 }),
+      groupRename: vi.fn().mockResolvedValue(true),
+    },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    localStorage.clear();
+    document.body.innerHTML = `
+      <div id="mobile">
+        <div id="mUrlrow"><input id="mOmnibox"><button id="mGo"></button></div>
+        <main class="m-content">
+          <section id="mStart"><p class="m-hint"></p></section>
+        </main>
+      </div>`;
+  });
+
+  const make = () => {
+    const api = api267();
+    const inst = new MobileBookmarks(
+      { currentVideo: () => null, open: () => {}, note: () => {} },
+      api as unknown as ConstructorParameters<typeof MobileBookmarks>[1],
+    );
+    return { inst, api };
+  };
+
+  it("папки-строки над списком: «Все» — все группы, тап открывает группу", async () => {
+    const { inst } = make();
+    await inst.openView();
+    const folders = [...document.querySelectorAll<HTMLElement>(".m-bm-folder")];
+    expect(folders.map((f) => f.dataset.drop)).toEqual(["1", "2"]);
+    expect(folders[1].dataset.url).toBeUndefined(); // папка сама не перетаскивается
+    folders[1].querySelector(".m-bm-main")!.dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    const dbg = (window as unknown as { __bmDebug: () => { sel: unknown } }).__bmDebug();
+    expect(dbg.sel).toBe(2);
+    inst.closeView();
+  });
+
+  it("✎ — лист с полем: blur НЕ роняет правку, «Сохранить» пишет в Core", async () => {
+    const { inst, api } = make();
+    await inst.openView();
+    const row = [...document.querySelectorAll<HTMLElement>(".m-bm-row")].find(
+      (r) => r.dataset.url === "https://tide.example/",
+    )!;
+    row.querySelector(".m-bm-act")!.dispatchEvent(new Event("click", { bubbles: true })); // ✎
+    const input = document.querySelector<HTMLInputElement>(".m-sheet-input")!;
+    expect(input.value).toBe("Прилив"); // прежний заголовок в поле
+    input.value = "Прилив у скал";
+    input.dispatchEvent(new Event("blur")); // потеря фокуса — правка живёт
+    expect(document.querySelector(".m-sheet-input")).not.toBeNull();
+    const save = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find(
+      (b) => b.textContent === "Сохранить",
+    )!;
+    save.dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    await settle();
+    expect(api.history.bookmarkUpdate).toHaveBeenCalledWith({
+      url: "https://tide.example/",
+      title: "Прилив у скал",
+    });
+    expect(document.querySelector(".m-sheet-input")).toBeNull(); // лист закрыт
+    inst.closeView();
+  });
+
+  it("«+» — лист «Новая группа», кнопка «Создать группу» зовёт groupAdd", async () => {
+    const { inst, api } = make();
+    await inst.openView();
+    const plus = [...document.querySelectorAll<HTMLElement>(".m-bm-chip")].find(
+      (c) => c.textContent === "+",
+    )!;
+    plus.dispatchEvent(new Event("click", { bubbles: true }));
+    const input = document.querySelector<HTMLInputElement>(".m-sheet-input")!;
+    expect(input).not.toBeNull(); // прежний инлайн-инпут чипа (.m-bm-chip-input) удалён
+    expect(document.querySelector(".m-bm-chip-input")).toBeNull();
+    input.value = "Горы";
+    const create = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find(
+      (b) => b.textContent === "Создать группу",
+    )!;
+    create.dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    expect(api.history.groupAdd).toHaveBeenCalledWith({ name: "Горы", parentId: null });
+    expect(document.querySelector(".m-sheet-input")).toBeNull(); // лист закрыт
+    inst.closeView();
   });
 });

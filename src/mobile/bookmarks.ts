@@ -15,6 +15,16 @@
 // duopulse-235: значки закладок — фавикон сайта из Core (history.favicon, как
 // на десктопе) поверх бейджа-буквы: в чипах строки и строках списка (список
 // раньше был вовсе без значков — «не понять, куда нажимать»).
+// duopulse-267 (жалоба «не могу переименовать название закладки в избранном,
+// перетягивание тоже не работает»): переименование закладки и группы — нижний
+// лист с явными «Сохранить»/«Отмена» (прежний инлайн-инпут терял правку по
+// blur — тап мимо поля отбрасывал введённое, а кнопки «Готово» клавиатуры
+// пользователь может не нажать; [hidden] строки не прятал кнопку открытия —
+// display:flex перебивал UA-правило, поле втискивалось рядом, вид ломался);
+// папки-группы — строками над списком: видимый крупный цель тяги («закладку
+// в папку») и навигация тапом; экран под user-select:none — нативный long-press
+// WebView по тексту строки не запускает выделение, которое отбирает жест у
+// тяги (pointercancel) на живом устройстве.
 
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark } from "../bridge";
@@ -70,6 +80,29 @@ export function dropTargetOf(chip: HTMLElement): number | null {
   if (!d) return null;
   const id = Number(d);
   return Number.isFinite(id) && d !== "" ? id : null;
+}
+
+/** Папки-строки для списка (duopulse-267, чистая — тестируется): в «Все» —
+ *  все группы дерева, в виде группы — её поддерво (сама группа не входит:
+ *  тянуть «в себя» нельзя, путь наружу — чипы/кнопка закрытия). Порядок —
+ *  groupTreeOrder исходного списка; битые parentId уже обработаны там. */
+export function folderRowsForView(
+  groups: BookmarkGroupInfo[],
+  sel: GroupSel,
+): BookmarkGroupInfo[] {
+  const ordered = groupTreeOrder(groups);
+  if (sel === "all") return ordered;
+  const ids = new Set<number>();
+  const addKids = (id: number): void => {
+    for (const g of groups) {
+      if (g.parentId === id && !ids.has(g.id)) {
+        ids.add(g.id);
+        addKids(g.id);
+      }
+    }
+  };
+  addKids(sel);
+  return ordered.filter((g) => ids.has(g.id));
 }
 
 /** Задержка long-press до старта тяги, мс (как перетаскивание на рабочем
@@ -202,7 +235,7 @@ export class MobileBookmarks {
           <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
           <b>${t("Закладки")}</b>
         </button>
-        <span class="m-bm-hint">${t("удерживайте закладку и тяните на группу")}</span>
+        <span class="m-bm-hint">${t("зажмите закладку и тяните на группу или папку")}</span>
         <button class="m-bm-sort" title="${t("Сортировка")}" aria-label="${t("Сортировка")}">
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v10M5 13l-2.5-2.5M5 13l2.5-2.5M11 13V3M11 3 8.5 5.5M11 3l2.5 2.5"/></svg>
         </button>
@@ -511,15 +544,23 @@ export class MobileBookmarks {
     }
   }
 
-  /** long-press по чипу группы — переименовать/удалить (кнопка «+» и «Все»
-   *  не участвуют). До активации — обычный тап-выбор вида. */
+  /** long-press по чипу/папке-строке — переименовать/удалить (кнопка «+» и
+   *  «Все» не участвуют). До активации — обычный тап-выбор вида/вход в папку.
+   *  duopulse-267: отпускание пальца ПОСЛЕ долгого нажатия больше не кликует
+   *  (прежде меню открывалось, и тут же срабатывал клик — вид переключался
+   *  под меню). */
   private armChipLongPress(chip: HTMLElement, g: BookmarkGroupInfo): void {
     let timer = 0;
     let moved = false;
+    let held = false;
     chip.addEventListener("pointerdown", () => {
       moved = false;
+      held = false;
       timer = window.setTimeout(() => {
-        if (!moved) this.openChipMenu(g);
+        if (!moved) {
+          held = true;
+          this.openChipMenu(g);
+        }
       }, LONG_PRESS_MS);
     });
     chip.addEventListener("pointermove", () => {
@@ -531,6 +572,16 @@ export class MobileBookmarks {
     chip.addEventListener("pointerup", cancel);
     chip.addEventListener("pointercancel", cancel);
     chip.addEventListener("pointerleave", cancel);
+    chip.addEventListener(
+      "click",
+      (e) => {
+        if (held) {
+          held = false;
+          e.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
   }
 
   private openChipMenu(g: BookmarkGroupInfo): void {
@@ -566,56 +617,39 @@ export class MobileBookmarks {
     this.sheetWrap.hidden = false;
   }
 
-  /** Инлайн-ввод имени группы: новая (g=null; parent — подгруппа этого
-   *  родителя, duopulse-151) или переименование. */
+  /** Новая группа/подгруппа или переименование группы — нижний лист с полем
+   *  (duopulse-267; прежний инлайн-инпут в ряду чипов терял правку по blur и
+   *  не влезал в горизонтальный скролл). g=null — создание (parent — подгруппа
+   *  этого родителя, duopulse-151), иначе переименование. */
   private editGroupName(g: BookmarkGroupInfo | null, parent?: number): void {
-    this.closeSheet();
-    const existing = this.chips.querySelector<HTMLInputElement>(".m-bm-chip-input");
-    if (existing) existing.remove();
-    const input = document.createElement("input");
-    input.className = "m-bm-chip-input";
-    input.type = "text";
-    input.placeholder = g ? t("Новое имя группы") : parent != null ? t("Имя подгруппы") : t("Имя группы");
-    input.value = g?.name ?? "";
-    let done = false;
-    const cancel = (): void => {
-      done = true;
-      input.remove();
-      void this.reload();
-    };
-    input.addEventListener("keydown", (ev) => {
-      ev.stopPropagation();
-      if (ev.key === "Escape") cancel();
-      if (ev.key === "Enter") {
-        const name = input.value.trim();
-        done = true;
-        input.remove();
-        if (!name || (g && name === g.name)) {
-          void this.reload();
-          return;
-        }
-        const call = g
+    const subgroup = parent != null;
+    this.openTextSheet({
+      title: g
+        ? t("Переименовать группу")
+        : subgroup
+          ? t("Новая подгруппа")
+          : t("Новая группа"),
+      value: g?.name ?? "",
+      placeholder: subgroup ? t("Имя подгруппы") : g ? t("Новое имя группы") : t("Имя группы"),
+      save: g ? t("Сохранить") : subgroup ? t("Создать подгруппу") : t("Создать группу"),
+      onSubmit: (name) =>
+        (g
           ? this.api.history.groupRename({ id: g.id, name })
-          : this.api.history.groupAdd({ name, parentId: parent ?? null });
-        void call.then(() => this.reload()).catch((e) => this.host.note(t("Группа: {error}", { error: e })));
-      }
+          : this.api.history.groupAdd({ name, parentId: parent ?? null }).then(() => undefined)
+        )
+          .then(() => this.reload())
+          .catch((e) => this.host.note(t("Группа: {error}", { error: e }))),
     });
-    input.addEventListener("blur", () => {
-      if (!done) cancel();
-    });
-    if (g) {
-      const chipEl = [...this.chips.querySelectorAll<HTMLElement>(".m-bm-chip")].find(
-        (c) => c.dataset.sel === String(g.id),
-      );
-      (chipEl ?? this.chips.lastElementChild as HTMLElement).replaceWith(input);
-    } else {
-      this.chips.append(input);
-    }
-    input.focus();
   }
 
   private renderList(): void {
     const rows: HTMLElement[] = [];
+    // duopulse-267: папки-группы строками над закладками — видимые крупные
+    // цели тяги («закладку в папку») и навигация по дереву тапом.
+    const folders = folderRowsForView(this.groups, this.sel);
+    const baseDepth =
+      this.sel === "all" ? 1 : this.groups.find((g) => g.id === this.sel)?.depth ?? 1;
+    for (const f of folders) rows.push(this.folderRow(f, baseDepth));
     if (this.bookmarks.length === 0) {
       const empty = document.createElement("p");
       empty.className = "m-bm-empty";
@@ -623,92 +657,165 @@ export class MobileBookmarks {
         this.groups.length > 1 || this.sel !== "all"
           ? t("В этой группе пока пусто — добавьте видео звёздочкой в строке адреса")
           : t("Закладок пока нет: откройте видео и нажмите звёздочку в строке адреса");
-      this.listEl.replaceChildren(empty);
+      rows.push(empty);
+      this.listEl.replaceChildren(...rows);
       return;
     }
-    for (const b of this.bookmarks) {
-      const row = document.createElement("div");
-      row.className = "m-bm-row";
-      row.dataset.url = b.url;
-      const main = document.createElement("button");
-      main.type = "button";
-      main.className = "m-bm-main";
-      main.title = b.url;
-      const title = document.createElement("span");
-      title.className = "m-bm-title";
-      title.textContent = b.title || hostLabel(b.url);
-      const sub = document.createElement("span");
-      sub.className = "m-bm-sub";
-      const names = (b.groups ?? []).map((r) => r.name).join(" · ");
-      sub.textContent = names ? `${hostLabel(b.url)} · ${names}` : hostLabel(b.url);
-      // значок сайта внутри кнопки открытия: тап по иконке — открыть закладку
-      const texts = document.createElement("span");
-      texts.className = "m-bm-texts";
-      texts.append(title, sub);
-      main.append(bmBadge("m-bm-badge", b.url, b.title), texts);
-      main.addEventListener("click", () => {
-        this.closeView();
-        this.host.open(b.url);
-      });
-      const ren = document.createElement("button");
-      ren.type = "button";
-      ren.className = "m-bm-act";
-      ren.title = t("Переименовать");
-      ren.setAttribute("aria-label", t("Переименовать закладку"));
-      ren.textContent = "✎";
-      ren.addEventListener("click", () => this.editBookmarkTitle(row, b));
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "m-bm-act";
-      del.title = t("Удалить закладку");
-      del.setAttribute("aria-label", t("Удалить закладку"));
-      del.textContent = "✕";
-      del.addEventListener("click", () => {
-        void this.api.history
-          .bookmarkRemove({ url: b.url })
-          .then(() => this.reload())
-          .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) })));
-      });
-      row.append(main, ren, del);
-      rows.push(row);
-    }
+    for (const b of this.bookmarks) rows.push(this.bookmarkRow(b));
     this.listEl.replaceChildren(...rows);
   }
 
-  /** Инлайн-переименование закладки (✎ в строке). */
-  private editBookmarkTitle(row: HTMLElement, b: HistoryBookmark): void {
-    const main = row.querySelector<HTMLElement>(".m-bm-main")!;
+  /** Папка-группа строкой списка (duopulse-267): тап — открыть группу,
+   *  long-press — меню группы, и это цель тяги закладки (data-drop).
+   *  data-url НЕТ — сама папка не перетаскивается. */
+  private folderRow(f: BookmarkGroupInfo, baseDepth: number): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "m-bm-row m-bm-folder";
+    row.dataset.drop = String(f.id);
+    const main = document.createElement("button");
+    main.type = "button";
+    main.className = "m-bm-main";
+    main.title = groupPath(this.groups, f.id);
+    main.style.paddingLeft = `${10 + (f.depth - baseDepth) * 16}px`;
+    main.innerHTML =
+      '<svg class="m-bm-folder-ico" viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.6h5.8c.6 0 1.1.5 1.1 1.1v6.9c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg>';
+    const texts = document.createElement("span");
+    texts.className = "m-bm-texts";
+    const title = document.createElement("span");
+    title.className = "m-bm-title";
+    // дефолтная «Избранное» — перевод имени (duopulse-138, как в чипах)
+    title.textContent = f.isDefault ? t(f.name) : f.name;
+    texts.append(title);
+    const count = document.createElement("span");
+    count.className = "m-bm-folder-count";
+    count.textContent = String(f.count);
+    main.append(texts, count);
+    main.addEventListener("click", () => void this.openGroup(f.id));
+    row.append(main);
+    this.armChipLongPress(row, f); // long-press — меню группы (как у чипа)
+    return row;
+  }
+
+  /** Строка закладки: значок+тексты (тап — открыть), ✎ переименовать, ✕ удалить. */
+  private bookmarkRow(b: HistoryBookmark): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "m-bm-row";
+    row.dataset.url = b.url;
+    const main = document.createElement("button");
+    main.type = "button";
+    main.className = "m-bm-main";
+    main.title = b.url;
+    const title = document.createElement("span");
+    title.className = "m-bm-title";
+    title.textContent = b.title || hostLabel(b.url);
+    const sub = document.createElement("span");
+    sub.className = "m-bm-sub";
+    const names = (b.groups ?? []).map((r) => r.name).join(" · ");
+    sub.textContent = names ? `${hostLabel(b.url)} · ${names}` : hostLabel(b.url);
+    // значок сайта внутри кнопки открытия: тап по иконке — открыть закладку
+    const texts = document.createElement("span");
+    texts.className = "m-bm-texts";
+    texts.append(title, sub);
+    main.append(bmBadge("m-bm-badge", b.url, b.title), texts);
+    main.addEventListener("click", () => {
+      this.closeView();
+      this.host.open(b.url);
+    });
+    const ren = document.createElement("button");
+    ren.type = "button";
+    ren.className = "m-bm-act";
+    ren.title = t("Переименовать");
+    ren.setAttribute("aria-label", t("Переименовать закладку"));
+    ren.textContent = "✎";
+    ren.addEventListener("click", () => this.editBookmarkTitle(b));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "m-bm-act";
+    del.title = t("Удалить закладку");
+    del.setAttribute("aria-label", t("Удалить закладку"));
+    del.textContent = "✕";
+    del.addEventListener("click", () => {
+      void this.api.history
+        .bookmarkRemove({ url: b.url })
+        .then(() => this.reload())
+        .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) })));
+    });
+    row.append(main, ren, del);
+    return row;
+  }
+
+  /** Переименование закладки — нижний лист с «Сохранить»/«Отмена»
+   *  (duopulse-267): прежний инлайн-инпут в строке не прятал кнопку открытия
+   *  (display:flex перебивал [hidden] — грабля проекта) и терял правку по
+   *  blur, из-за чего на живом устройстве переименование не складывалось. */
+  private editBookmarkTitle(b: HistoryBookmark): void {
+    this.openTextSheet({
+      title: t("Переименовать закладку"),
+      value: b.title,
+      placeholder: t("Новое название"),
+      hint: hostLabel(b.url),
+      save: t("Сохранить"),
+      onSubmit: (title) =>
+        this.api.history
+          .bookmarkUpdate({ url: b.url, title })
+          .then(() => this.reload())
+          .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) }))),
+    });
+  }
+
+  /** Нижний лист с полем ввода и кнопками «Сохранить»/«Отмена» (duopulse-267):
+   *  общая замена инлайн-вводов. Явная кнопка вместо «нажми Enter или потеряешь
+   *  правку по blur» — тап мимо поля на живом устройстве отбрасывал введённое.
+   *  Enter тоже сохраняет, Escape/«Отмена» — закрывают, blur ничего не роняет. */
+  private openTextSheet(opts: {
+    title: string;
+    value: string;
+    placeholder: string;
+    hint?: string;
+    save: string;
+    onSubmit: (text: string) => Promise<unknown>;
+  }): void {
+    this.closeSheet();
+    const head = document.createElement("div");
+    head.className = "m-sheet-title";
+    head.textContent = opts.title;
+    this.sheet.append(head);
     const input = document.createElement("input");
-    input.className = "m-bm-rename";
+    input.className = "m-sheet-input";
     input.type = "text";
-    input.value = b.title;
-    let done = false;
-    const cancel = (): void => {
-      done = true;
-      input.remove();
-      main.hidden = false;
+    input.placeholder = opts.placeholder;
+    input.setAttribute("aria-label", opts.title);
+    input.value = opts.value;
+    const save = (): void => {
+      const text = input.value.trim();
+      this.closeSheet();
+      if (!text || text === opts.value) return;
+      void opts.onSubmit(text);
     };
     input.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
-      if (ev.key === "Escape") cancel();
-      if (ev.key === "Enter") {
-        const title = input.value.trim();
-        done = true;
-        input.remove();
-        main.hidden = false;
-        if (title && title !== b.title) {
-          void this.api.history
-            .bookmarkUpdate({ url: b.url, title })
-            .then(() => this.reload())
-            .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) })));
-        }
-      }
+      if (ev.key === "Enter") save();
+      if (ev.key === "Escape") this.closeSheet();
     });
-    input.addEventListener("blur", () => {
-      if (!done) cancel();
-    });
-    main.hidden = true;
-    row.insertBefore(input, main);
+    this.sheet.append(input);
+    if (opts.hint) {
+      const hint = document.createElement("div");
+      hint.className = "m-sheet-hint";
+      hint.textContent = opts.hint;
+      this.sheet.append(hint);
+    }
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "m-sheet-item m-sheet-save";
+    saveBtn.textContent = opts.save;
+    saveBtn.addEventListener("click", save);
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "m-sheet-item";
+    cancel.textContent = t("Отмена");
+    cancel.addEventListener("click", () => this.closeSheet());
+    this.sheet.append(saveBtn, cancel);
+    this.sheetWrap.hidden = false;
     input.focus();
   }
 
@@ -796,39 +903,23 @@ export class MobileBookmarks {
     newG.type = "button";
     newG.className = "m-sheet-item m-sheet-new";
     newG.textContent = t("Новая группа…");
+    // duopulse-267: как прочие вводы — лист с явной кнопкой (инлайн-инпут в
+    // шите терял имя по blur и жил на одной Enter-клавише)
     newG.addEventListener("click", () => {
-      this.closeSheet();
-      const input = document.createElement("input");
-      input.className = "m-sheet-input";
-      input.type = "text";
-      input.placeholder = t("Имя группы");
-      let done = false;
-      const submit = (): void => {
-        if (done) return;
-        done = true;
-        const name = input.value.trim();
-        input.remove();
-        if (!name) return;
-        void this.api.history
-          .groupAdd({ name })
-          .then((g) => this.api.history.bookmarkAdd({ url, title, groupId: g.id }))
-          .then(() => this.syncVideo())
-          .then(() => this.refreshBar()) // строка под адресом (duopulse-219)
-          .then(() => this.host.note(t("Добавлено в «{name}»", { name })))
-          .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) })));
-      };
-      input.addEventListener("keydown", (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") submit();
-        if (ev.key === "Escape") {
-          done = true;
-          input.remove();
-        }
+      this.openTextSheet({
+        title: t("Новая группа"),
+        value: "",
+        placeholder: t("Имя группы"),
+        save: t("Создать группу"),
+        onSubmit: (name) =>
+          this.api.history
+            .groupAdd({ name })
+            .then((g) => this.api.history.bookmarkAdd({ url, title, groupId: g.id }))
+            .then(() => this.syncVideo())
+            .then(() => this.refreshBar())
+            .then(() => this.host.note(t("Добавлено в «{name}»", { name })))
+            .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) }))),
       });
-      input.addEventListener("blur", () => submit());
-      this.sheetWrap.hidden = false;
-      this.sheet.append(input);
-      input.focus();
     });
     this.sheet.append(newG);
     this.sheetWrap.hidden = false;
@@ -861,9 +952,8 @@ export class MobileBookmarks {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".m-bm-row");
     if (!row || !row.dataset.url) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    // кнопки строки (✎/✕) — клики, не тяга; во время инлайн-правки тоже
+    // кнопки строки (✎/✕) — клики, не тяга; правка — в нижнем листе (267)
     if ((e.target as HTMLElement).closest(".m-bm-act")) return;
-    if (row.querySelector(".m-bm-rename")) return;
     this.drag.url = row.dataset.url;
     this.drag.row = row;
     this.drag.startX = e.clientX;
@@ -892,7 +982,7 @@ export class MobileBookmarks {
     document.body.classList.add("m-bm-dragging");
     const hint = document.createElement("div");
     hint.className = "m-bm-drag-hint";
-    hint.textContent = t("Тяните на группу");
+    hint.textContent = t("Тяните на группу или папку");
     document.body.append(hint);
     this.drag.hint = hint;
     this.moveGhost(this.drag.startX, this.drag.startY);
@@ -908,26 +998,28 @@ export class MobileBookmarks {
       hint.style.left = `${x}px`;
       hint.style.top = `${y - 44}px`;
     }
-    // подсветка чипа-цели под пальцем (призрак не ловит события)
-    for (const c of this.chips.querySelectorAll(".m-bm-chip.drop-target")) {
+    // подсветка цели под пальцем (призрак не ловит события): чип группы
+    // сверху ИЛИ строка-папка в списке (duopulse-267)
+    for (const c of this.view.querySelectorAll(".drop-target")) {
       c.classList.remove("drop-target");
     }
-    const chip = this.chipAt(x, y);
-    if (chip) chip.classList.add("drop-target");
+    const el = this.dropElAt(x, y);
+    if (el) el.classList.add("drop-target");
   }
 
-  /** Чип-цель под точкой: только группа (data-drop) и не текущий вид. */
-  private chipAt(x: number, y: number): HTMLElement | null {
+  /** Цель тяги под точкой (duopulse-267): чип группы или строка-папка
+   *  (data-drop), не текущий вид. */
+  private dropElAt(x: number, y: number): HTMLElement | null {
     const ghost = this.drag.ghost;
     const wasHidden = ghost?.style.visibility;
     if (ghost) ghost.style.visibility = "hidden";
     const el = document.elementFromPoint(x, y) as HTMLElement | null;
     if (ghost) ghost.style.visibility = wasHidden ?? "";
-    const chip = el?.closest<HTMLElement>(".m-bm-chip") ?? null;
-    if (!chip) return null;
-    const target = dropTargetOf(chip);
-    if (target === null || target === this.sel) return null;
-    return chip;
+    const target = el?.closest<HTMLElement>("[data-drop]") ?? null;
+    if (!target) return null;
+    const id = dropTargetOf(target);
+    if (id === null || id === this.sel) return null;
+    return target;
   }
 
   private onPointerMove(e: PointerEvent): void {
@@ -953,8 +1045,8 @@ export class MobileBookmarks {
       this.cancelPending();
       return;
     }
-    const chip = this.chipAt(e.clientX, e.clientY);
-    const target = chip ? dropTargetOf(chip) : null;
+    const el = this.dropElAt(e.clientX, e.clientY);
+    const target = el ? dropTargetOf(el) : null;
     const url = this.drag.url;
     this.endDrag(false);
     if (target === null || !url) return;
@@ -968,7 +1060,7 @@ export class MobileBookmarks {
     this.drag.ghost?.remove();
     this.drag.hint?.remove();
     document.body.classList.remove("m-bm-dragging");
-    for (const c of this.chips.querySelectorAll(".m-bm-chip.drop-target")) {
+    for (const c of this.view.querySelectorAll(".drop-target")) {
       c.classList.remove("drop-target");
     }
     this.drag.url = "";
