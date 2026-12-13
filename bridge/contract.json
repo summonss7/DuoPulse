@@ -2186,6 +2186,102 @@
         "type": "object"
       }
     },
+    "newtab.get_tiles": {
+      "handler": "newtab_get_tiles",
+      "params": null,
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "NewtabTile": {
+            "description": "Плитка новой вкладки, добавленная пользователем вручную.",
+            "properties": {
+              "title": {
+                "description": "Подпись плитки (пустая — подпись из хоста).",
+                "type": "string"
+              },
+              "url": {
+                "description": "Адрес плитки (нормализуется до записи — resolve_omnibox на UI-стороне).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Раздел \"newtab\" settings.json (duopulse-269): ручные плитки стартовой страницы и хосты, чьи плитки пользователь удалил (топ-сайты истории больше не подставляют их самовольно). Появился после v3 — сериализуется с serde-умолчаниями, миграция не нужна (отсутствие валидно).",
+        "properties": {
+          "hidden": {
+            "default": [],
+            "description": "Хосты, удалённые с новой вкладки: и авто-топ-сайты, и дефолтные плитки с этими хостами больше не показываются (пока не добавят руками).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tiles": {
+            "default": [],
+            "description": "Плитки, добавленные пользователем (порядок — как добавляли; рисуются впереди авто-подборки топ-сайтов).",
+            "items": {
+              "$ref": "#/definitions/NewtabTile"
+            },
+            "type": "array"
+          }
+        },
+        "title": "NewtabConfig",
+        "type": "object"
+      }
+    },
+    "newtab.set_tiles": {
+      "handler": "newtab_set_tiles",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "NewtabTile": {
+            "description": "Плитка новой вкладки, добавленная пользователем вручную.",
+            "properties": {
+              "title": {
+                "description": "Подпись плитки (пустая — подпись из хоста).",
+                "type": "string"
+              },
+              "url": {
+                "description": "Адрес плитки (нормализуется до записи — resolve_omnibox на UI-стороне).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "newtab.set_tiles: записать ручные плитки и скрытые хосты целиком (страница «Новая вкладка» шлёт раздел после каждого удаления/добавления; Core нормализует — дубликаты/пустышки/чужие схемы режутся до записи).",
+        "properties": {
+          "hidden": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tiles": {
+            "items": {
+              "$ref": "#/definitions/NewtabTile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hidden",
+          "tiles"
+        ],
+        "title": "NewtabSetTilesParams",
+        "type": "object"
+      },
+      "result": null
+    },
     "passwords.add": {
       "handler": "passwords_add",
       "params": {

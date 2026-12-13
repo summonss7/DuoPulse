@@ -409,6 +409,21 @@ pub struct SettingsImportParams {
 
 pub type SettingsImportResult = crate::settings::profile::ImportOutcome;
 
+/// newtab.get_tiles (duopulse-269): ручные плитки стартовой страницы и
+/// скрытые хосты — раздел "newtab" settings.json. Читает страница
+/// «Новая вкладка» (duopulse://newtab) перед отрисовкой сетки.
+pub type NewtabTilesResult = crate::settings::NewtabConfig;
+
+/// newtab.set_tiles: записать ручные плитки и скрытые хосты целиком (страница
+/// «Новая вкладка» шлёт раздел после каждого удаления/добавления; Core
+/// нормализует — дубликаты/пустышки/чужие схемы режутся до записи).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewtabSetTilesParams {
+    pub tiles: Vec<crate::settings::NewtabTile>,
+    pub hidden: Vec<String>,
+}
+
 /// translate.clear_cache (приватность, задача 5.1): очистить кэш переведённых
 /// дорожек (translated_tracks, duopulse.db).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -1394,6 +1409,11 @@ pub fn contract_json() -> serde_json::Value {
             "settings.import": { "handler": "settings_import",
                                  "params": schema!(SettingsImportParams),
                                  "result": schema!(SettingsImportResult) },
+            "newtab.get_tiles": { "handler": "newtab_get_tiles", "params": null,
+                                  "result": schema!(NewtabTilesResult) },
+            "newtab.set_tiles": { "handler": "newtab_set_tiles",
+                                  "params": schema!(NewtabSetTilesParams),
+                                  "result": null },
             "vpn.set_enabled": { "handler": "vpn_set_enabled", "params": schema!(VpnSetEnabledParams),
                                  "result": null },
             "vpn.status": { "handler": "vpn_status", "params": null,
@@ -2533,6 +2553,30 @@ fn settings_apply(
         let _ = emit::<UiLangChangedEvent>(&app, &UiLangChanged { lang: ui.lang });
     }
     Ok(())
+}
+
+// --- новая вкладка (duopulse-269): ручные плитки стартовой страницы ---------
+
+/// newtab.get_tiles: ручные плитки + скрытые хосты для страницы «Новая
+/// вкладка». Раздел "newtab" settings.json (serde-умолчания — отсутствие
+/// валидно, миграции не нужно).
+#[tauri::command]
+fn newtab_get_tiles() -> Result<crate::settings::NewtabConfig, String> {
+    Ok(crate::settings::load_newtab(&proxy::profile_dir()))
+}
+
+/// newtab.set_tiles: записать раздел после удаления/добавления плитки.
+/// Нормализация (дубликаты/пустышки/чужие схемы) — в save_newtab: Core —
+/// последний бастион валидации после UI.
+#[tauri::command]
+fn newtab_set_tiles(params: NewtabSetTilesParams) -> Result<(), String> {
+    crate::settings::save_newtab(
+        &proxy::profile_dir(),
+        &crate::settings::NewtabConfig {
+            tiles: params.tiles,
+            hidden: params.hidden,
+        },
+    )
 }
 
 /// settings.export: собрать профиль в один файл (задача 5.1). path — из
@@ -4108,6 +4152,8 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         settings_apply,
         settings_export,
         settings_import,
+        newtab_get_tiles,
+        newtab_set_tiles,
         vpn_set_enabled,
         vpn_status,
         vpn_test_connection,

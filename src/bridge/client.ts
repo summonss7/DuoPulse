@@ -59,6 +59,8 @@ import type {
   ImportOutcome,
   NavNavigateParams,
   NavResolveOmniboxParams,
+  NewtabConfig,
+  NewtabSetTilesParams,
   NavResolveOmniboxResult,
   PasswordAddParams,
   PasswordImportChromeParams,
@@ -290,6 +292,14 @@ export const bridge = {
     /** settings.import (задача 5.1): применить файл профиля (идемпотентен;
      * переехавший прокси применяется роутером сразу — задача 6.1). */
     import: (params: SettingsImportParams) => invoke<ImportOutcome>("settings_import", { params }),
+  },
+  newtab: {
+    /** newtab.get_tiles (duopulse-269): ручные плитки стартовой страницы и
+     * скрытые хосты (раздел "newtab" settings.json). */
+    getTiles: () => invoke<NewtabConfig>("newtab_get_tiles"),
+    /** newtab.set_tiles (duopulse-269): записать ручные плитки и скрытые
+     * хосты после удаления/добавления плитки (Core нормализует). */
+    setTiles: (params: NewtabSetTilesParams) => invoke<void>("newtab_set_tiles", { params }),
   },
   vpn: {
     /** vpn.set_enabled: включить/выключить маршрутизацию (внешний прокси). */

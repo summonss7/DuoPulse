@@ -732,6 +732,77 @@ pub fn save_downloads(dir: &Path, cfg: &DownloadConfig) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Новая вкладка (duopulse-269): пользовательские плитки стартовой страницы
+// ---------------------------------------------------------------------------
+
+/// Плитка новой вкладки, добавленная пользователем вручную.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewtabTile {
+    /// Адрес плитки (нормализуется до записи — resolve_omnibox на UI-стороне).
+    pub url: String,
+    /// Подпись плитки (пустая — подпись из хоста).
+    pub title: String,
+}
+
+/// Раздел "newtab" settings.json (duopulse-269): ручные плитки стартовой
+/// страницы и хосты, чьи плитки пользователь удалил (топ-сайты истории
+/// больше не подставляют их самовольно). Появился после v3 — сериализуется
+/// с serde-умолчаниями, миграция не нужна (отсутствие валидно).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NewtabConfig {
+    /// Плитки, добавленные пользователем (порядок — как добавляли; рисуются
+    /// впереди авто-подборки топ-сайтов).
+    pub tiles: Vec<NewtabTile>,
+    /// Хосты, удалённые с новой вкладки: и авто-топ-сайты, и дефолтные плитки
+    /// с этими хостами больше не показываются (пока не добавят руками).
+    pub hidden: Vec<String>,
+}
+
+/// Потолок ручных плиток: защита от «+»-спама, сетка остаётся обозримой.
+pub const NEWTAB_TILES_MAX: usize = 24;
+
+impl NewtabConfig {
+    /// Нормализация перед сохранением: пустые url/подписи отсеяны, url без
+    /// схемы отклонены, дубликаты по url схлопнуты, потолец — NEWTAB_TILES_MAX.
+    pub fn normalized(mut self) -> Self {
+        let mut seen = std::collections::BTreeSet::new();
+        self.tiles.retain(|tile| {
+            let url = tile.url.trim();
+            let ok = url.starts_with("http://") || url.starts_with("https://");
+            ok && seen.insert(url.to_ascii_lowercase())
+        });
+        self.tiles.truncate(NEWTAB_TILES_MAX);
+        self.tiles = self
+            .tiles
+            .into_iter()
+            .map(|mut t| {
+                t.url = t.url.trim().to_string();
+                t.title = t.title.trim().to_string();
+                t
+            })
+            .collect();
+        self.hidden = self
+            .hidden
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .collect();
+        self.hidden.retain(|h| !h.is_empty());
+        self.hidden.dedup();
+        self
+    }
+}
+
+pub fn load_newtab(dir: &Path) -> NewtabConfig {
+    load_section(dir, "newtab")
+}
+
+pub fn save_newtab(dir: &Path, cfg: &NewtabConfig) -> Result<(), String> {
+    save_section(dir, "newtab", &cfg.clone().normalized())
+}
+
+// ---------------------------------------------------------------------------
 // Тесты
 // ---------------------------------------------------------------------------
 
@@ -1144,6 +1215,51 @@ mod tests {
             DownloadConfig {
                 dir: Some("D:/Музыка".into())
             }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newtab_config_roundtrip_and_normalization() {
+        // duopulse-269: раздел ручных плиток — отсутствие/битый = дефолт,
+        // normalized режет пустышки/дубликаты/чужие схемы и тримит
+        let dir = tmp_dir("newtab");
+        assert_eq!(load_newtab(&dir), NewtabConfig::default());
+        write_key(&dir, "newtab", &serde_json::json!("мусор")).unwrap();
+        assert_eq!(load_newtab(&dir), NewtabConfig::default());
+        save_newtab(
+            &dir,
+            &NewtabConfig {
+                tiles: vec![
+                    NewtabTile {
+                        url: " https://example.org/ ".into(),
+                        title: "  ".into(),
+                    },
+                    NewtabTile {
+                        url: "https://EXAMPLE.org/x".into(),
+                        title: " дубль-хост, другой путь — тоже дубль ".into(),
+                    },
+                    NewtabTile { url: "ftp://x/".into(), title: "чужая схема".into() },
+                    NewtabTile { url: "example.com".into(), title: "без схемы".into() },
+                ],
+                hidden: vec![" youtube.com ".into(), "".into(), "youtube.com".into()],
+            },
+        )
+        .unwrap();
+        let cfg = load_newtab(&dir);
+        assert_eq!(
+            cfg,
+            NewtabConfig {
+                tiles: vec![
+                    NewtabTile { url: "https://example.org/".into(), title: "".into() },
+                    NewtabTile {
+                        url: "https://EXAMPLE.org/x".into(),
+                        title: "дубль-хост, другой путь — тоже дубль".into(),
+                    },
+                ],
+                hidden: vec!["youtube.com".into()],
+            },
+            "чужие схемы/без схемы срезаны, подписи и хосты тримиты; другой путь того же хоста — НЕ дубль"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

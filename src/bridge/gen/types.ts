@@ -119,6 +119,9 @@ export interface DuoPulseBridgeContract {
   NavNavigateParams: NavNavigateParams;
   NavResolveOmniboxParams: NavResolveOmniboxParams;
   NavResolveOmniboxResult: NavResolveOmniboxResult;
+  NewtabConfig: NewtabConfig;
+  NewtabTile: NewtabTile;
+  NewtabSetTilesParams: NewtabSetTilesParams;
   PasswordAddParams: PasswordAddParams;
   PasswordSaveResult: PasswordSaveResult;
   Nullable_PasswordsCandidateView: Nullable_PasswordsCandidateView;
@@ -939,6 +942,39 @@ export interface NavResolveOmniboxResult {
    */
   isSearch: boolean;
   url: string;
+}
+/**
+ * Раздел "newtab" settings.json (duopulse-269): ручные плитки стартовой страницы и хосты, чьи плитки пользователь удалил (топ-сайты истории больше не подставляют их самовольно). Появился после v3 — сериализуется с serde-умолчаниями, миграция не нужна (отсутствие валидно).
+ */
+export interface NewtabConfig {
+  /**
+   * Хосты, удалённые с новой вкладки: и авто-топ-сайты, и дефолтные плитки с этими хостами больше не показываются (пока не добавят руками).
+   */
+  hidden?: string[];
+  /**
+   * Плитки, добавленные пользователем (порядок — как добавляли; рисуются впереди авто-подборки топ-сайтов).
+   */
+  tiles?: NewtabTile[];
+}
+/**
+ * Плитка новой вкладки, добавленная пользователем вручную.
+ */
+export interface NewtabTile {
+  /**
+   * Подпись плитки (пустая — подпись из хоста).
+   */
+  title: string;
+  /**
+   * Адрес плитки (нормализуется до записи — resolve_omnibox на UI-стороне).
+   */
+  url: string;
+}
+/**
+ * newtab.set_tiles: записать ручные плитки и скрытые хосты целиком (страница «Новая вкладка» шлёт раздел после каждого удаления/добавления; Core нормализует — дубликаты/пустышки/чужие схемы режутся до записи).
+ */
+export interface NewtabSetTilesParams {
+  hidden: string[];
+  tiles: NewtabTile[];
 }
 /**
  * passwords.add: сохранить логин (upsert по origin+username).

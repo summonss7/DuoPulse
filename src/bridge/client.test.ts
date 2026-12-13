@@ -151,6 +151,11 @@ const cases: Record<string, { path: string[]; params?: unknown }> = {
     path: ["settings", "import"],
     params: { path: "D:\\duopulse-profile.json" },
   },
+  "newtab.get_tiles": { path: ["newtab", "getTiles"] },
+  "newtab.set_tiles": {
+    path: ["newtab", "setTiles"],
+    params: { tiles: [{ url: "https://example.com/", title: "" }], hidden: [] },
+  },
   "vpn.set_enabled": { path: ["vpn", "setEnabled"], params: { on: true } },
   "vpn.status": { path: ["vpn", "status"] },
   "vpn.test_connection": { path: ["vpn", "testConnection"] },

@@ -101,6 +101,7 @@ const PORTABLE_SETTINGS_KEYS: &[&str] = &[
     "privacy",
     "updater",
     "ui",
+    "newtab",
 ];
 
 /// Прочитать файл профиля (снисходительно к неизвестным полям).
@@ -260,6 +261,12 @@ pub fn apply(
                 // контейнера снисходителен к чужим/старым полям.
                 serde_json::from_value::<super::AudioConfig>(value.clone())
                     .map_err(|e| format!("раздел audio в файле не читается: {e}"))?;
+            }
+            "newtab" => {
+                // duopulse-269: ручные плитки стартовой страницы едут с
+                // профилем (serde(default) — отсутствие полей валидно).
+                serde_json::from_value::<super::NewtabConfig>(value.clone())
+                    .map_err(|e| format!("раздел newtab в файле не читается: {e}"))?;
             }
             "appearance" | "privacy" | "adblock" => {
                 // свободная форма JSON-объектов (adblock — BTreeSet/bool,

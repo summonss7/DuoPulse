@@ -2209,6 +2209,7 @@ body.internal-page {
   margin-top: 44px;
 }
 .ntp-tile {
+  position: relative; /* ✕ удаления живёт в углу плитки (duopulse-269) */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2249,6 +2250,119 @@ body.internal-page {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-sm);
+}
+/* Правка плиток (duopulse-269): «✕» в углу — прячется до ховера, «+» в
+   конце сетки — пунктирная плитка, форма добавления — карточка-диалог. */
+.ntp-x {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+.ntp-tile:hover .ntp-x,
+.ntp-x:focus-visible {
+  opacity: 1;
+}
+.ntp-x:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent-neon) 22%, transparent);
+}
+.ntp-x:focus-visible {
+  outline: none;
+  color: var(--text-primary);
+  box-shadow: var(--focus-ring-soft);
+}
+.ntp-add {
+  border-style: dashed;
+  border-color: var(--line);
+  background: transparent;
+}
+.ntp-add .ntp-letter {
+  background: transparent;
+  border: 1px dashed var(--line);
+  color: var(--text-muted);
+  font-size: 20px;
+}
+.ntp-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-base) 72%, transparent);
+}
+.ntp-modal[hidden] {
+  display: none; /* display:flex глушит hidden — правило обязано быть (грабли панелей) */
+}
+.ntp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(380px, 86vw);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--bg-surface);
+  box-shadow: 0 8px 40px color-mix(in srgb, #000 45%, transparent);
+}
+.ntp-form-title {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+.ntp-form input {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-mono); /* адрес — моно, §4 */
+  font-size: var(--text-md);
+  outline: none;
+}
+.ntp-form input:focus {
+  border-color: var(--accent-neon);
+  box-shadow: var(--focus-ring);
+}
+.ntp-form-error {
+  color: var(--danger, #e06c75); /* токена ошибки нет — дефолт в тон темы */
+  font-size: var(--text-sm);
+}
+.ntp-form-row {
+  display: flex;
+  gap: var(--gap-2);
+  justify-content: flex-end;
+}
+.ntp-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--accent-neon);
+  border-radius: var(--radius-control);
+  background: var(--accent-neon);
+  color: var(--bg-base);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.ntp-btn:hover {
+  box-shadow: var(--focus-ring-soft);
+}
+.ntp-btn-ghost {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-muted);
 }
 
 /* --- Внутренняя страница «Режим инкогнито» (карточка duopulse-096,
