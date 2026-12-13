@@ -21,6 +21,7 @@
 //! прежним оверлеем, фронтенд (tabbar.ts/star.ts) не зависит от бэкенда.
 //! Идентификаторы пунктов: «tab:<act>» и «star:g:<id группы>» /
 //! «star:newgroup», «bmchip:rename:<url>» / «bmchip:delete:<url>» /
+//! «bmchip:opentab:<url>» / «bmchip:openwin:<url>» (duopulse-268) /
 //! «bmgroup:rename:<id группы>» (строка закладок, duopulse-149/160),
 //! «bmbar:newgroup» (правый клик по пустому месту строки, duopulse-160),
 //! «bmbar:sort:<режим>» (сортировка чипов строки) и
@@ -169,6 +170,32 @@ fn build_star_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>,
 /// не хранит снапшот, чип ищется по data-url после события.
 fn build_bm_item_menu(app: &AppHandle, kind: &str, key: &str) -> Result<Menu<tauri::Wry>, String> {
     let menu = Menu::new(app).map_err(|e| format!("меню: {e}"))?;
+    // duopulse-268: закладке — «Открыть в новой вкладке» и «Открыть в новом
+    // окне» первыми (как в панели закладок Chrome; жалоба Артёма «где
+    // переименовать, удалить — сделай открыть в новом окне и в новой
+    // вкладке»). Новое окно — окно приложения без хрома (webapps-механика,
+    // без установки): одно окно DuoPulse остаётся, сайт живёт своей
+    // вершиной таскбара, как app-окна Chrome.
+    if kind == "bmchip" {
+        menu.append(&item(
+            app,
+            &format!("{kind}:opentab:{key}"),
+            "Открыть в новой вкладке",
+            true,
+            None,
+        )?)
+        .map_err(|e| format!("меню: {e}"))?;
+        menu.append(&item(
+            app,
+            &format!("{kind}:openwin:{key}"),
+            "Открыть в новом окне",
+            true,
+            None,
+        )?)
+        .map_err(|e| format!("меню: {e}"))?;
+        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
+            .map_err(|e| format!("меню: {e}"))?;
+    }
     menu.append(&item(
         app,
         &format!("{kind}:rename:{key}"),
@@ -749,6 +776,10 @@ pub fn emit_action(app: &AppHandle, id: &str) {
         serde_json::json!({ "menu": "bmchip", "act": "rename", "url": url })
     } else if let Some(url) = id.strip_prefix("bmchip:delete:") {
         serde_json::json!({ "menu": "bmchip", "act": "delete", "url": url })
+    } else if let Some(url) = id.strip_prefix("bmchip:opentab:") {
+        serde_json::json!({ "menu": "bmchip", "act": "opentab", "url": url })
+    } else if let Some(url) = id.strip_prefix("bmchip:openwin:") {
+        serde_json::json!({ "menu": "bmchip", "act": "openwin", "url": url })
     } else if let Some(g) = id.strip_prefix("bmgroup:rename:") {
         serde_json::json!({ "menu": "bmgroup", "act": "rename", "groupId": g.parse::<i64>().unwrap_or(-1) })
     } else if let Some(g) = id.strip_prefix("bmgroup:delete:") {

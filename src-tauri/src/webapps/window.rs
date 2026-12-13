@@ -101,8 +101,69 @@ impl AppWindows {
             .state::<std::sync::Arc<crate::webapps::WebAppsStore>>()
             .get(id)?
             .ok_or_else(|| "приложение не найдено в сторе".to_string())?;
+        self.open_row(app, row, true)
+    }
+
+    /// «Открыть в новом окне» из контекстного меню закладки (duopulse-268,
+    /// жалоба «в избранном где переименовать/удалить — сделай открыть в новом
+    /// окне и в новой вкладке»): окно приложения по той же механике, но сайт
+    /// НЕ установлен webapp'ом — строка роу существует только в памяти, без
+    /// ярлыков/AUMID таскбара и сохранения геометрии. Сайт, уже установленный
+    /// приложением (тот же app_id(url)), открывается его настоящим окном;
+    /// повторное открытие той же закладки — фокус существующего окна.
+    pub fn open_ephemeral(&self, app: &AppHandle, url: &str, title: &str) -> Result<(), String> {
+        let parsed = tauri::Url::parse(url).map_err(|e| format!("адрес закладки: {e}"))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(format!("«{url}» — не адрес сайта"));
+        }
+        let id = crate::webapps::app_id(&parsed.to_string());
+        if let Some(row) = app
+            .state::<std::sync::Arc<crate::webapps::WebAppsStore>>()
+            .get(&id)
+            .ok()
+            .flatten()
+        {
+            return self.open_row(app, row, true);
+        }
+        let name = {
+            let t = title.trim();
+            if !t.is_empty() {
+                t.to_string()
+            } else {
+                parsed
+                    .host_str()
+                    .unwrap_or_default()
+                    .trim_start_matches("www.")
+                    .to_string()
+            }
+        };
+        self.open_row(
+            app,
+            crate::webapps::WebAppRow {
+                id,
+                url: parsed.to_string(),
+                name,
+                icon: String::new(),
+                manifest: String::new(),
+                created_at: crate::webapps::now_ms(),
+            },
+            false,
+        )
+    }
+
+    /// Общее тело открытия окна: established — сайт установлен webapp'ом
+    /// (иконка окна, AUMID/Relaunch таскбара, сохранение геометрии закрытия);
+    /// false — ephemeral-окно закладки (duopulse-268): иконка процесса,
+    /// обычная группа таскбара, геометрия не пишется.
+    fn open_row(
+        &self,
+        app: &AppHandle,
+        row: crate::webapps::WebAppRow,
+        established: bool,
+    ) -> Result<(), String> {
+        let id = row.id.clone();
         let url = tauri::Url::parse(&row.url).map_err(|e| format!("адрес приложения: {e}"))?;
-        let label = label_of(id);
+        let label = label_of(&id);
         if let Some(window) = app.get_window(&label) {
             // уже открыто — фокус (повторный запуск ярлыка при живом окне)
             window
@@ -111,7 +172,7 @@ impl AppWindows {
             return Ok(());
         }
         self.prune(app);
-        let saved = app.state::<crate::webapps::appstate::AppStateStore>().get(id);
+        let saved = app.state::<crate::webapps::appstate::AppStateStore>().get(&id);
         // Обычные нативные декорации (MVP): свой titlebar — не этот этап.
         // Прежние позиция/размер — LogicalPosition/LogicalSize (как у
         // Chrome: приложение открывается там, где его закрыли).
@@ -156,21 +217,27 @@ impl AppWindows {
         // — System.AppUserModel.RelaunchIconResource (set_window_app_props):
         // без AUMID Windows рисует в таскбаре иконку процесса (exe), WM_SETICON
         // её не переопределяет (находка этапа 249); окно со своим AUMID живёт
-        // своей группой таскбара — как app-окна Chrome.
+        // своей группой таскбара — как app-окна Chrome. Ephemeral (icon="")
+        // — иконка процесса; AUMID/Relaunch не назначаем: ярлыка нет.
         let icons = load_window_icon(&window, &row);
         // AUMID + Relaunch-свойства окна (duopulse-255): кнопка таскбара —
         // иконка сайта, своя группа/превью-запуск (как app-окна Chrome).
-        let _ = set_window_app_props(&window, id, &row);
+        if established {
+            let _ = set_window_app_props(&window, &id, &row);
+        }
         // Контент на всю площадь; Destroyed вычеркивает запись менеджера,
-        // CloseRequested запоминает геометрию закрытия (appstate), Destroyed
-        // прибирает HICON'ы.
+        // CloseRequested запоминает геометрию закрытия (appstate; ephemeral
+        // не пишет — стор не для одноразовых окон), Destroyed прибирает
+        // HICON'ы.
         let app_ev = app.clone();
         let label_ev = label.clone();
         let id_ev = id.to_string();
         window.on_window_event(move |event| match event {
             WindowEvent::Resized(_) => relayout(&app_ev, &label_ev),
             WindowEvent::CloseRequested { .. } => {
-                save_geometry_on_close(&app_ev, &id_ev, &label_ev);
+                if established {
+                    save_geometry_on_close(&app_ev, &id_ev, &label_ev);
+                }
             }
             WindowEvent::Destroyed => {
                 app_ev.state::<AppWindows>().unregister(&label_ev);
@@ -191,7 +258,7 @@ impl AppWindows {
             .map_err(|e| format!("создание webview приложения: {e}"))?;
         let app_handlers = app.clone();
         let label_handlers = label.clone();
-        let zoom_pct = app.state::<crate::webapps::appstate::AppStateStore>().zoom_pct(id);
+        let zoom_pct = app.state::<crate::webapps::appstate::AppStateStore>().zoom_pct(&id);
         webview
             .with_webview(move |wv| unsafe {
                 // Контроллер достаём до передачи wv дальше (install берёт

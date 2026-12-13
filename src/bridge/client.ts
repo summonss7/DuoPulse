@@ -110,6 +110,7 @@ import type {
   WebappsInstallParams,
   WebappsInstallResult,
   WebappsListResult,
+  WebappsOpenEphemeralParams,
   WebappsOpenParams,
   WebappsRemoveParams,
   UpdaterCheckResult,
@@ -425,6 +426,11 @@ export const bridge = {
     /** webapps.open (этап 2 duopulse-249): открыть окно приложения без хрома
      *  (окно того же id уже открыто — фокус). */
     open: (params: WebappsOpenParams) => invoke<void>("webapps_open", { params }),
+    /** webapps.open_ephemeral (duopulse-268): «открыть в новом окне» из
+     *  контекстного меню закладки — окно приложения по адресу закладки без
+     *  установки webapp (установленный сайт — его окно, повтор — фокус). */
+    openEphemeral: (params: WebappsOpenEphemeralParams) =>
+      invoke<void>("webapps_open_ephemeral", { params }),
   },
   docs: {
     /** docs.context (duopulse-264): контекст вкладки-просмотрщика

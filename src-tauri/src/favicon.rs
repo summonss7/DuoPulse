@@ -8,13 +8,20 @@
 //! 1. GET страницы (лимит [`HTML_LIMIT`], UA как у WebView2) → разбор
 //!    `<link rel="icon|apple-touch-icon|shortcut icon" href sizes>`;
 //! 2. кандидаты по убыванию заявленного размера (any = 512, без sizes = 32);
-//! 3. фолбэки `/favicon.ico` и `/apple-touch-icon.png` в корне;
-//! 4. скачивание (лимит [`ICON_LIMIT`]), MIME — по магии байтов с опорой на
+//!    duopulse-268: инлайн-иконка `href="data:image/…"` принимается как есть;
+//! 3. иконки PWA-манифеста (duopulse-268: `<link rel="manifest">` → JSON
+//!    icons[], крупнейшая первой) — многие современные сайты объявляют
+//!    иконки только там;
+//! 4. фолбэки `/favicon.ico` и `/apple-touch-icon.png` в корне, затем те же
+//!    на регистрирующем домене хоста (duopulse-268: поддомены за WAF/SPA —
+//!    chat.deepseek.com рисует корневой челлендж 202 на ВСЕ пути, а
+//!    apex-домен отдаёт честный .ico);
+//! 5. скачивание (лимит [`ICON_LIMIT`]), MIME — по магии байтов с опорой на
 //!    Content-Type/расширение; HTML-ответ (бот-блок, редирект на страницу)
 //!    иконкой не считается;
-//! 5. результат — data-URL (`data:image/…;base64,…`), кэш — таблица
+//! 6. результат — data-URL (`data:image/…;base64,…`), кэш — таблица
 //!    favicons профиля (history::HistoryStore), там же негатив-кэш;
-//! 6. «иконки нет» различается с «сайт не дошёл» (duopulse-235): команды
+//! 7. «иконки нет» различается с «сайт не дошёл» (duopulse-235): команды
 //!    history.favicon пишут негатив на 7 дней только когда сайт ответил
 //!    ([`FetchedIcon::responded`]), офлайн — короткий негатив на повтор.
 //!
@@ -35,10 +42,61 @@ const HTML_LIMIT: usize = 256 * 1024;
 /// Потолок тела иконки: реальные значки ≤ 100 КБ, гиганты не нужны.
 const ICON_LIMIT: usize = 256 * 1024;
 /// Таймаут одного запроса: строка ждёт иконку асинхронно, но слишком
-/// долгие хвосты не копим (кандидатов до четырёх).
+/// долгие хвосты не копим (кандидатов до восьми).
 const TIMEOUT: Duration = Duration::from_secs(6);
-/// Максимум кандидатов на скачивание (парс головы + два фолбэка).
-const MAX_CANDIDATES: usize = 4;
+/// Максимум кандидатов на скачивание (link-теги + манифест + корневые
+/// фолбэки + apex-фолбэки; duopulse-268).
+const MAX_CANDIDATES: usize = 8;
+
+/// Регистрирующий домен хоста для apex-фолбэка (duopulse-268): последние
+/// две метки, когда их минимум три (chat.deepseek.com → deepseek.com).
+/// None — домен уже apex, IP-адрес или localhost-семейство (локальные
+/// стенды e2e; вычисление псевдо-apex «соседнего» хоста дало бы ложные
+/// запросы мимо стенда). Псевдо-eTLD (co.uk → «uk») не различаем: попытка
+/// фолбэка безопасна — не иконка значит Miss.
+fn apex_host(host: &str) -> Option<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 3
+        || labels.iter().any(|l| l.is_empty())
+        || labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit()))
+        || host == "localhost"
+        || host.ends_with(".localhost")
+    {
+        return None;
+    }
+    Some(labels[labels.len() - 2..].join("."))
+}
+
+/// Иконки PWA-манифеста (duopulse-268): JSON {icons:[{url,sizes}]} →
+/// абсолютные адреса по базе манифеста, крупнейшие первыми (any = 512,
+/// без sizes — 32). Мусорные поля пропускаем.
+fn manifest_icon_urls(body: &[u8], base: &url::Url) -> Vec<String> {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(icons) = json.get("icons").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, String)> = Vec::new();
+    for icon in icons {
+        let Some(src) = icon.get("url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let src = src.trim();
+        if src.is_empty() {
+            continue;
+        }
+        let sizes = icon.get("sizes").and_then(|v| v.as_str()).unwrap_or("");
+        let priority = parse_sizes(sizes).unwrap_or(32);
+        if let Ok(u) = base.join(src) {
+            if u.scheme() == "http" || u.scheme() == "https" {
+                found.push((priority, u.to_string()));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, u)| u).collect()
+}
 
 /// Иконка сайта: Some(data-URL) или None («иконки нет»). Только значок —
 /// причине «нет» (сайт без иконки или сеть не дошла) нужен [`fetch_icon`].
@@ -82,12 +140,40 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
     }
     let agent = builder.build();
 
-    // Кандидаты: <link> из головы страницы (крупнейшие первыми) + корневые
-    // фолбэки. Дедуп — Set не нужен, дубликаты отсекает проверка в цикле.
-    let mut links = page_icon_links(&agent, &base);
+    // Кандидаты (duopulse-268): <link rel=icon> головы (крупнейшие первыми,
+    // инлайн data:image/… — как есть) → иконки PWA-манифеста → корневые
+    // фолбэки → те же на apex-домене. Дедуп — Set не нужен, дубликаты
+    // отсекает проверка в цикле.
+    let (mut links, manifest_url) = page_icon_links(&agent, &base);
     let origin = base.origin().ascii_serialization();
+    if let Some(m) = &manifest_url {
+        if let Ok(mbase) = url::Url::parse(m) {
+            if let Ok(resp) = agent.get(m).set("User-Agent", UA).call() {
+                let mut body = Vec::new();
+                let mut chunk = [0u8; 16 * 1024];
+                let mut reader = resp.into_reader();
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            body.extend_from_slice(&chunk[..n]);
+                            if body.len() >= HTML_LIMIT {
+                                break;
+                            }
+                        }
+                    }
+                }
+                links.extend(manifest_icon_urls(&body, &mbase));
+            }
+        }
+    }
     links.push(format!("{origin}/favicon.ico"));
     links.push(format!("{origin}/apple-touch-icon.png"));
+    if let Some(apex) = apex_host(base.host_str().unwrap_or("")) {
+        let scheme = base.scheme();
+        links.push(format!("{scheme}://{apex}/favicon.ico"));
+        links.push(format!("{scheme}://{apex}/apple-touch-icon.png"));
+    }
     let mut tried: Vec<String> = Vec::new();
     let mut responded = false;
     for link in links {
@@ -110,9 +196,12 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
 }
 
 /// `<link rel=…>` страницы по убыванию приоритета: заявленный размер (any —
-/// вектор, считаем 512), apple-touch-icon — 180, без sizes — 32. Пусто —
-/// страница не отдалась или иконок не объявляет (остаются фолбэки).
-fn page_icon_links(agent: &ureq::Agent, base: &url::Url) -> Vec<String> {
+/// вектор, считаем 512), apple-touch-icon — 180, без sizes — 32. Инлайн
+/// `href="data:image/…"` (duopulse-268) — готовая иконка, без сети, приоритет
+/// как у безразмерной ссылки. Пусто — страница не отдалась или иконок не
+/// объявляет (остаются фолбэки). Вторая компонента — адрес манифеста
+/// (`<link rel="manifest">`), если объявлен.
+fn page_icon_links(agent: &ureq::Agent, base: &url::Url) -> (Vec<String>, Option<String>) {
     let resp = match agent
         .get(base.as_str())
         .set("User-Agent", UA)
@@ -120,7 +209,7 @@ fn page_icon_links(agent: &ureq::Agent, base: &url::Url) -> Vec<String> {
         .call()
     {
         Ok(r) => r,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), None),
     };
     // база для относительных href — конечный адрес после редиректов
     let final_url = match url::Url::parse(resp.get_url()) {
@@ -144,11 +233,20 @@ fn page_icon_links(agent: &ureq::Agent, base: &url::Url) -> Vec<String> {
     }
     let html = String::from_utf8_lossy(&html);
     let mut found: Vec<(u32, String)> = Vec::new();
+    let mut manifest: Option<String> = None;
     for tag in link_tags(&html) {
         let (rel, href, sizes) = tag_attrs(&tag);
         let rel = rel.to_ascii_lowercase();
         // rel может быть составным: "shortcut icon"; stylesheet отсекаем
         let tokens: Vec<&str> = rel.split_whitespace().collect();
+        if tokens.iter().any(|t| *t == "manifest") {
+            if let Ok(u) = final_url.join(&href) {
+                if u.scheme() == "http" || u.scheme() == "https" {
+                    manifest = Some(u.to_string());
+                }
+            }
+            continue;
+        }
         if tokens.iter().any(|t| *t == "stylesheet") || !tokens.iter().any(|t| t.contains("icon"))
         {
             continue;
@@ -158,14 +256,21 @@ fn page_icon_links(agent: &ureq::Agent, base: &url::Url) -> Vec<String> {
         } else {
             parse_sizes(&sizes).unwrap_or(32)
         };
-        if let Ok(u) = final_url.join(&href) {
-            if u.scheme() == "http" || u.scheme() == "https" {
+        if let Some(u) = final_url.join(&href).ok() {
+            if u.scheme() == "data" && u.path().starts_with("image/") {
+                // инлайн-иконка: длина уже контролируется ниже (ICON_LIMIT),
+                // сеть не нужна — кладём как есть
+                found.push((priority.max(128), u.to_string()));
+            } else if u.scheme() == "http" || u.scheme() == "https" {
                 found.push((priority, u.to_string()));
             }
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0));
-    found.into_iter().map(|(_, u)| u).collect()
+    (
+        found.into_iter().map(|(_, u)| u).collect(),
+        manifest,
+    )
 }
 
 /// Вырезать `<link …>`/`<LINK …>` из HTML (голова страницы; сканер без
@@ -265,8 +370,15 @@ enum Candidate {
 }
 
 /// Скачать кандидата и собрать data-URL; Miss — не иконка (HTML/мусор/404,
-/// перебор продолжается следующим кандидатом).
+/// перебор продолжается следующим кандидатом). Инлайн data:image/… — уже
+/// готовая иконка (duopulse-268): проверяем длину, сети не делаем.
 fn download_icon(agent: &ureq::Agent, link: &str) -> Candidate {
+    if link.starts_with("data:image/") {
+        if link.len() <= ICON_LIMIT {
+            return Candidate::Icon(link.to_string());
+        }
+        return Candidate::Miss; // гигантская инлайн-иконка — не тащим
+    }
     let resp = match agent
         .get(link)
         .set("User-Agent", UA)
@@ -421,6 +533,55 @@ mod tests {
         assert_eq!(parse_sizes(""), None);
     }
 
+    /// duopulse-268: apex-фолбэк — последние две метки от трёх и более;
+    /// apex-домен, IP, localhost — не расширяются.
+    #[test]
+    fn apex_hosts() {
+        assert_eq!(apex_host("chat.deepseek.com").as_deref(), Some("deepseek.com"));
+        assert_eq!(apex_host("a.b.example.co.uk").as_deref(), Some("co.uk"));
+        assert_eq!(apex_host("deepseek.com"), None);
+        assert_eq!(apex_host("localhost"), None);
+        assert_eq!(apex_host("sub.localhost"), None);
+        assert_eq!(apex_host("127.0.0.1"), None);
+        assert_eq!(apex_host("10.0.2.2"), None);
+        assert_eq!(apex_host(""), None);
+    }
+
+    /// duopulse-268: иконки манифеста — абсолютные адреса по базе, мусор
+    /// пропускается, крупные первыми (any — как вектор, 512).
+    #[test]
+    fn manifest_icons_parse() {
+        let base = url::Url::parse("https://x.example/app/manifest.json").unwrap();
+        let body = br#"{"icons":[
+            {"url":"icons/32.png","sizes":"32x32"},
+            {"url":"https://cdn.example/vector.svg","sizes":"any"},
+            {"url":"   ","sizes":"64x64"},
+            {"url":"icons/512.png","sizes":"512x512"}
+        ]}"#;
+        let urls = manifest_icon_urls(body, &base);
+        assert_eq!(urls.len(), 3);
+        assert_eq!(urls[0], "https://cdn.example/vector.svg");
+        assert_eq!(urls[1], "https://x.example/app/icons/512.png");
+        assert_eq!(urls[2], "https://x.example/app/icons/32.png");
+        // не-JSON — пусто, не паника
+        assert!(manifest_icon_urls(b"<html>", &base).is_empty());
+    }
+
+    /// duopulse-268: инлайн data:image/… — готовая иконка без сети (сеть
+    /// недоступна: адрес замкнут на отказавшегося клиента-агента мимо
+    /// download_icon не идёт — кандидат обрабатывается до запроса).
+    #[test]
+    fn inline_data_icon_shortcircuits() {
+        let agent = ureq::AgentBuilder::new().build();
+        match download_icon(&agent, "data:image/svg+xml;base64,PHN2Zy8+") {
+            Candidate::Icon(d) => assert_eq!(d, "data:image/svg+xml;base64,PHN2Zy8+"),
+            _ => panic!("инлайн-иконка обязана проходить без сети"),
+        }
+        // гигантский data-URL — Miss, не тащим
+        let huge = format!("data:image/png;base64,{}", "A".repeat(ICON_LIMIT + 1));
+        assert!(matches!(download_icon(&agent, &huge), Candidate::Miss));
+    }
+
     #[test]
     fn mime_by_magic_and_fallbacks() {
         assert_eq!(sniff_mime(&[0x89, b'P', b'N', b'G', 1, 2, 3], "", ""), Some("image/png"));
@@ -459,6 +620,9 @@ mod tests {
 
     /// Живой прогон (не в CI): как в-duopulse-161 — реальные сайты, хост
     /// стенда за зарубежным выходом; `cargo test favicon_live -- --ignored`.
+    /// chat.deepseek.com (duopulse-268): AWS WAF челленджит все пути поддомена
+    /// (ureq получает 202/HTML на /favicon.ico) — иконку обязан дать
+    /// apex-фолбэк www.deepseek.com/favicon.ico.
     #[test]
     #[ignore]
     fn favicon_live_modern_sites() {
@@ -467,6 +631,7 @@ mod tests {
             "https://ru.wikipedia.org/",
             "https://habr.com/",
             "https://www.youtube.com/",
+            "https://chat.deepseek.com/",
         ] {
             let icon = fetch_data_url(url, None);
             let icon = icon.unwrap_or_else(|| panic!("{url}: иконка не найдена"));

@@ -164,6 +164,17 @@ export function sortBookmarksView(list: HistoryBookmark[], mode: BmSortMode): Hi
 /** Порог «палец шевельнулся» до активации — это скролл, тягу не начинаем. */
 const MOVE_CANCEL_PX = 10;
 
+/** Пункты меню long-press закладки (duopulse-268, чистая — тестируется):
+ *  «как на компьютере» — открыть/переименовать/перетащить/удалить.
+ *  drag=false — чип строки под адресом: тяги на строке нет (цели
+ *  data-drop живут на экране закладок), «Перетащить» не показываем. */
+export function bookmarkMenuItems(drag: boolean): string[] {
+  const items = ["open", "rename"];
+  if (drag) items.push("drag");
+  items.push("delete");
+  return items;
+}
+
 /** Транспорт invoke (тесты подменяют). */
 export type BmInvoke = Pick<typeof bridge, "history">;
 
@@ -176,6 +187,13 @@ export interface BmHost {
   open: (url: string) => void;
   /** Строка статуса мобильной ветки. */
   note: (text: string) => void;
+  /** Тихий круг синка Aila (duopulse-268, жалоба «переименовал на
+   *  компьютере, а на мобильной — длинное старое название»): приложение
+   *  Android в фоне замораживается, периодические круги воркера не крутятся,
+   *  и открытое избранное показывает устаревшие заголовки до ближайшего
+   *  круга. Открытие экрана закладок дёргает круг само; после него экран
+   *  перечитает событие history:changed. Ошибки глотает передающий. */
+  pullSync?: () => Promise<void>;
 }
 
 export class MobileBookmarks {
@@ -291,6 +309,18 @@ export class MobileBookmarks {
     // глушим в списке и чипах (тяга наша)
     this.view.addEventListener("contextmenu", (e) => e.preventDefault());
     this.listEl.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    // отпускание после долгого нажатия (меню) — не клик по строке (267)
+    this.listEl.addEventListener(
+      "click",
+      (e) => {
+        if (this.menuJustHeld) {
+          this.menuJustHeld = false;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+      },
+      true,
+    );
     window.addEventListener("pointermove", (e) => this.onPointerMove(e), true);
     window.addEventListener("pointerup", (e) => this.onPointerUp(e), true);
     window.addEventListener("pointercancel", () => this.endDrag(false), true);
@@ -313,6 +343,8 @@ export class MobileBookmarks {
       bookmarks: this.bookmarks,
       starred: this.starred,
       drag: this.drag.active,
+      armed: this.dragArmedUrl,
+      sheetOpen: !this.sheetWrap.hidden,
       sortMode: this.sortMode,
       barHidden: this.barRow.hidden,
       barChips: this.barRow.children.length,
@@ -351,6 +383,7 @@ export class MobileBookmarks {
   }
 
   private renderBar(model: ReturnType<typeof bmBarModel>): void {
+    this.barChips = model.chips; // меню long-press чипа (268) ищет закладку
     const chip = (url: string, title: string): HTMLButtonElement => {
       const label = title.trim();
       const el = document.createElement("button");
@@ -366,6 +399,11 @@ export class MobileBookmarks {
         el.append(span);
       }
       el.addEventListener("click", () => this.host.open(url));
+      // duopulse-268: long-press чипа строки — меню закладки (без «Перетащить»)
+      this.armLongPress(el, () => {
+        const b = this.barChips.find((c) => c.url === url);
+        if (b) this.openBookmarkMenu(b, false);
+      });
       return el;
     };
     const folder = (id: number, name: string): HTMLButtonElement => {
@@ -420,7 +458,18 @@ export class MobileBookmarks {
     if (start) start.hidden = true;
     this.view.hidden = false;
     await this.reload();
+    // duopulse-268: свежесть при открытии — тихий круг синка (не ждём
+    // фонового воркера; без входа/сети — молча). Не чаще раза в 45 с:
+    // открытие-закрытие-открытие экрана не плодит кругов.
+    const now = Date.now();
+    if (now - this.lastPullAt > 45_000) {
+      this.lastPullAt = now;
+      void this.host.pullSync?.().catch(() => undefined);
+    }
   }
+
+  /** Момент последнего тихого круга синка при открытии (троттлинг 45 с). */
+  private lastPullAt = 0;
 
   /** Закрыть экран. restore=false — не трогать старт-экран: вызывающий уже
    *  выставил его сам (закрытие всех вкладок — onTabActive(null)). */
@@ -542,6 +591,44 @@ export class MobileBookmarks {
         void this.reload();
       });
     }
+  }
+
+  /** long-press по произвольному элементу (duopulse-268): таймер LONG_PRESS_MS,
+   *  шевеление пальца дальше MOVE_CANCEL_PX (скролл) и up/cancel — отмена.
+   *  Выделение контента глушится общим user-select:none экрана. Отпускание
+   *  ПОСЛЕ долгого нажатия не кликует (как у чипов групп, 267: на живом
+   *  устройстве клик после меню срабатывал — вид уезжал под лист). */
+  private armLongPress(el: HTMLElement, fn: () => void): void {
+    let timer = 0;
+    let sx = 0;
+    let sy = 0;
+    let held = false;
+    el.addEventListener("pointerdown", (e) => {
+      sx = e.clientX;
+      sy = e.clientY;
+      held = false;
+      timer = window.setTimeout(() => {
+        held = true;
+        fn();
+      }, LONG_PRESS_MS);
+    });
+    const cancel = (): void => window.clearTimeout(timer);
+    el.addEventListener("pointermove", (e) => {
+      if (Math.hypot(e.clientX - sx, e.clientY - sy) > MOVE_CANCEL_PX) cancel();
+    });
+    el.addEventListener("pointerup", cancel);
+    el.addEventListener("pointercancel", cancel);
+    el.addEventListener("pointerleave", cancel);
+    el.addEventListener(
+      "click",
+      (e) => {
+        if (held) {
+          held = false;
+          e.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
   }
 
   /** long-press по чипу/папке-строке — переименовать/удалить (кнопка «+» и
@@ -696,6 +783,52 @@ export class MobileBookmarks {
     return row;
   }
 
+  /** Меню long-press закладки (duopulse-268: «подержал палец — меню удалить,
+   *  переименовать, перетащить, открыть, как на компьютере»; прежде long-press
+   *  сразу запускал тягу). drag — разрешить «Перетащить» (строка экрана);
+   *  чип строки тяги не имеет. Пункты — bookmarkMenuItems. */
+  private openBookmarkMenu(b: { url: string; title: string }, drag: boolean): void {
+    this.closeSheet();
+    const mk = (label: string, fn: () => void): HTMLElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "m-sheet-item";
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        this.closeSheet();
+        fn();
+      });
+      return btn;
+    };
+    const byKey: Record<string, () => void> = {
+      open: () => {
+        this.closeView();
+        this.host.open(b.url);
+      },
+      rename: () => this.editBookmarkTitle(b),
+      drag: () => {
+        this.dragArmedUrl = b.url;
+        this.host.note(t("Возьмите закладку и тяните на группу или папку"));
+      },
+      delete: () => {
+        void this.api.history
+          .bookmarkRemove({ url: b.url })
+          .then(() => this.reload())
+          .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) })));
+      },
+    };
+    for (const key of bookmarkMenuItems(drag)) {
+      const labels: Record<string, string> = {
+        open: t("Открыть в новой вкладке"),
+        rename: t("Переименовать…"),
+        drag: t("Перетащить"),
+        delete: t("Удалить закладку"),
+      };
+      this.sheet.append(mk(labels[key], byKey[key]));
+    }
+    this.sheetWrap.hidden = false;
+  }
+
   /** Строка закладки: значок+тексты (тап — открыть), ✎ переименовать, ✕ удалить. */
   private bookmarkRow(b: HistoryBookmark): HTMLElement {
     const row = document.createElement("div");
@@ -748,7 +881,7 @@ export class MobileBookmarks {
    *  (duopulse-267): прежний инлайн-инпут в строке не прятал кнопку открытия
    *  (display:flex перебивал [hidden] — грабля проекта) и терял правку по
    *  blur, из-за чего на живом устройстве переименование не складывалось. */
-  private editBookmarkTitle(b: HistoryBookmark): void {
+  private editBookmarkTitle(b: { url: string; title: string }): void {
     this.openTextSheet({
       title: t("Переименовать закладку"),
       value: b.title,
@@ -947,6 +1080,20 @@ export class MobileBookmarks {
     hint: HTMLElement | null;
   } = { url: "", row: null, startX: 0, startY: 0, offsetX: 0, offsetY: 0, timer: 0, active: false, ghost: null, hint: null };
 
+  /** Закладки строки под адресом (renderBar): меню long-press чипа строки
+   *  (duopulse-268) ищет закладку по url — без «Перетащить» (тяги на
+   *  строке нет). */
+  private barChips: { url: string; title: string }[] = [];
+
+  /** Режим «Перетащить» (duopulse-268): url закладки, чью тягу разрешили
+   *  пунктом меню; следующее прикосновение к строке стартует тягу сразу. */
+  private dragArmedUrl: string | null = null;
+
+  /** Лонг-пресс открыл меню строки (268): отпускание пальца не кликует —
+   *  иначе на живом устройстве меню открывалось и тут же уводило на адрес
+   *  (грабля чипов групп из 267). Сбрасывается новым pointerdown. */
+  private menuJustHeld = false;
+
   private onPointerDown(e: PointerEvent): void {
     if (this.drag.active) return;
     const row = (e.target as HTMLElement).closest<HTMLElement>(".m-bm-row");
@@ -954,6 +1101,7 @@ export class MobileBookmarks {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     // кнопки строки (✎/✕) — клики, не тяга; правка — в нижнем листе (267)
     if ((e.target as HTMLElement).closest(".m-bm-act")) return;
+    this.menuJustHeld = false; // новый жест — прежнее меню больше не мешает
     this.drag.url = row.dataset.url;
     this.drag.row = row;
     this.drag.startX = e.clientX;
@@ -961,7 +1109,23 @@ export class MobileBookmarks {
     const r = row.getBoundingClientRect();
     this.drag.offsetX = e.clientX - r.left;
     this.drag.offsetY = e.clientY - r.top;
-    this.drag.timer = window.setTimeout(() => this.beginDrag(), LONG_PRESS_MS);
+    // duopulse-268: режим «Перетащить» из меню закладки — тяга стартует
+    // сразу со следующего прикосновения к строке, без долгого нажатия
+    if (this.dragArmedUrl === row.dataset.url) {
+      this.dragArmedUrl = "";
+      this.beginDrag();
+      return;
+    }
+    this.dragArmedUrl = ""; // тап по другой закладке снимает режим
+    // long-press — меню закладки (268), тяга — только пунктом «Перетащить»
+    this.drag.timer = window.setTimeout(() => {
+      const b = this.bookmarks.find((x) => x.url === row.dataset.url);
+      this.cancelPending();
+      if (b) {
+        this.menuJustHeld = true; // отпускание не кликует (грабля 267)
+        this.openBookmarkMenu(b, true);
+      }
+    }, LONG_PRESS_MS);
   }
 
   private beginDrag(): void {

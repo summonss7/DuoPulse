@@ -608,6 +608,15 @@ export function initBmBar(): void {
       beginChipRename(a.url);
     else if (a.menu === "bmchip" && a.act === "delete" && typeof a.url === "string" && a.url)
       deleteChip(a.url);
+    // duopulse-268: «Открыть в новой вкладке» (как средний клик) и
+    // «Открыть в новом окне» — окно приложения без хрома по адресу
+    // закладки (webapps.open_ephemeral; установленному сайту — его окно)
+    else if (a.menu === "bmchip" && a.act === "opentab" && typeof a.url === "string" && a.url)
+      void bridge.tabs.open({ url: a.url }).catch(err);
+    else if (a.menu === "bmchip" && a.act === "openwin" && typeof a.url === "string" && a.url)
+      void bridge.webapps
+        .openEphemeral({ url: a.url, title: chipTitleByUrl.get(a.url) ?? "" })
+        .catch(err);
     else if (a.menu === "bmgroup" && a.act === "rename" && typeof a.groupId === "number")
       beginFolderRename(a.groupId);
     else if (a.menu === "bmgroup" && a.act === "delete" && typeof a.groupId === "number")
@@ -669,6 +678,7 @@ export function initBmBar(): void {
     if (!dragUrl && dragFolderId === null && !extBm && !extFolder) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    bar().classList.remove("bm-drop-ungroup");
     const folder = (e.target as HTMLElement).closest<HTMLElement>(".bm-folder");
     clearDragMarks("insert");
     if (folder) {
@@ -702,7 +712,15 @@ export function initBmBar(): void {
       if (dragUrl || extBm) folder.classList.add("drop-target");
       return;
     }
-    if (extBm) return;
+    if (extBm) {
+      // duopulse-268: внешняя закладка (панель папки) над ФОНОМ строки —
+      // жест «вытащить из группы»: дроп снимет членство группы-источника,
+      // закладка станет безгрупповой (жалоба «тяну из группы на панель без
+      // группы — не получается»). Подсветку даём только когда источник
+      // известен: text/plain-фолбэк группы не несёт, дроп тогда молчит.
+      if (e.dataTransfer?.types.includes(BM_DRAG_MIME)) bar().classList.add("bm-drop-ungroup");
+      return;
+    }
     // между пунктами: маркер-вставка у ближайшего правого соседа своего ряда
     const items = [...bar().querySelectorAll<HTMLElement>(".bm-item")];
     const next = items.find((el) => {
@@ -769,7 +787,18 @@ export function initBmBar(): void {
         void placeFolder(extFolderId, { parent: null, beforeId: null });
         return;
       }
-      if (!folder || !payload) return;
+      if (!folder) {
+        // duopulse-268: дроп внешней закладки на ФОН строки — «вытащить из
+        // группы»: снимаем членство группы-источника, закладка становится
+        // безгрупповой (в строке это и есть «панель без группы»). Источник
+        // неизвестен (text/plain-фолбэк) — молча ничего, гадать нельзя.
+        if (!payload || payload.fromGroup === null) return;
+        e.preventDefault();
+        clearDragMarks();
+        void ungroupChip(payload.url, payload.fromGroup);
+        return;
+      }
+      if (!payload) return;
       e.preventDefault();
       clearDragMarks();
       void moveChipToFolder(payload.url, Number(folder.dataset.folder), payload.fromGroup);
@@ -879,6 +908,7 @@ function clearDragMarks(mark: "insert" | "all" = "all"): void {
   for (const el of bar().querySelectorAll(".bm-item.drop-before, .bm-item.drop-after")) {
     el.classList.remove("drop-before", "drop-after");
   }
+  bar().classList.remove("bm-drop-ungroup");
   if (mark === "all") {
     for (const f of bar().querySelectorAll(".bm-folder.drop-target")) {
       f.classList.remove("drop-target");
@@ -902,6 +932,19 @@ async function moveChipToFolder(
       await bridge.history.groupToggleBookmark({ url, groupId: src, on: false });
     }
     await bridge.history.groupToggleBookmark({ url, groupId, on: true });
+    await refreshBmBar();
+  } catch (e) {
+    err(e);
+    await refreshBmBar();
+  }
+}
+
+/** Убрать закладку из группы-источника (дроп внешней закладки на фон
+ *  строки, duopulse-268): закладка остаётся в строке безгрупповым чипом —
+ *  жест «вытащить из папки на панель», как в Chrome. Идемпотентно. */
+async function ungroupChip(url: string, fromGroup: number): Promise<void> {
+  try {
+    await bridge.history.groupToggleBookmark({ url, groupId: fromGroup, on: false });
     await refreshBmBar();
   } catch (e) {
     err(e);

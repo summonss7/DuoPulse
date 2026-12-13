@@ -823,6 +823,15 @@ pub struct WebappsOpenParams {
     pub id: String,
 }
 
+/// Параметры webapps.open_ephemeral (duopulse-268): «открыть в новом окне»
+/// из контекстного меню закладки — окно приложения без установки webapp.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebappsOpenEphemeralParams {
+    pub url: String,
+    pub title: String,
+}
+
 /// Частичный патч стиля плашки (docs/03 §6 SubtitleStyle): неназванные поля
 /// не меняются; клампы — в content-оверлее (mergeStyle, задача 3.4). Цвета
 /// строк/плашки и обводка — карточка duopulse-059 (hex #rrggbb / bool),
@@ -1489,6 +1498,9 @@ pub fn contract_json() -> serde_json::Value {
             "webapps.open": { "handler": "webapps_open",
                               "params": schema!(WebappsOpenParams),
                               "result": null },
+            "webapps.open_ephemeral": { "handler": "webapps_open_ephemeral",
+                                        "params": schema!(WebappsOpenEphemeralParams),
+                                        "result": null },
             "translate.page_begin": { "handler": "translate_page_begin",
                                        "params": schema!(TranslatePageBeginParams),
                                        "result": null },
@@ -3760,6 +3772,18 @@ async fn webapps_open(
     windows.open(&app, &params.id)
 }
 
+/// webapps.open_ephemeral (duopulse-268): окно приложения по адресу
+/// закладки без установки webapp («открыть в новом окне» из контекстного
+/// меню закладки). Установленный сайт открывается настоящим окном.
+#[tauri::command]
+async fn webapps_open_ephemeral(
+    app: AppHandle,
+    windows: tauri::State<'_, crate::webapps::window::AppWindows>,
+    params: WebappsOpenEphemeralParams,
+) -> Result<(), String> {
+    windows.open_ephemeral(&app, &params.url, &params.title)
+}
+
 fn proxy_settings(cfg: &proxy::ProxyConfig, dir: &std::path::Path) -> ProxySettings {
     ProxySettings {
         enabled: cfg.enabled,
@@ -4127,6 +4151,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         webapps_list,
         webapps_remove,
         webapps_open,
+        webapps_open_ephemeral,
         updater_status,
         updater_check,
         updater_install,

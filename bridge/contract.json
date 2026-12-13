@@ -6861,6 +6861,28 @@
       },
       "result": null
     },
+    "webapps.open_ephemeral": {
+      "handler": "webapps_open_ephemeral",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры webapps.open_ephemeral (duopulse-268): «открыть в новом окне» из контекстного меню закладки — окно приложения без установки webapp.",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url"
+        ],
+        "title": "WebappsOpenEphemeralParams",
+        "type": "object"
+      },
+      "result": null
+    },
     "webapps.remove": {
       "handler": "webapps_remove",
       "params": {

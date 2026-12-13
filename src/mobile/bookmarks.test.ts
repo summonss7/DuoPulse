@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}
 import {
   bmBarEnabled,
   bmSortModeOf,
+  bookmarkMenuItems,
   dropTargetOf,
   folderRowsForView,
   hostLabel,
@@ -416,6 +417,15 @@ const g267 = (
   count,
   sortBy: "manual",
   isDefault: false,
+});
+
+describe("bookmarkMenuItems (duopulse-268: long-press закладки — меню «как на компьютере»)", () => {
+  it("строка экрана: открыть / переименовать / перетащить / удалить", () => {
+    expect(bookmarkMenuItems(true)).toEqual(["open", "rename", "drag", "delete"]);
+  });
+  it("чип строки под адресом: без «Перетащить» (тяги на строке нет)", () => {
+    expect(bookmarkMenuItems(false)).toEqual(["open", "rename", "delete"]);
+  });
 });
 
 describe("folderRowsForView (duopulse-267)", () => {

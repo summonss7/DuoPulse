@@ -7,7 +7,8 @@
 //   2) UI: кнопка «Закладки» на стартовом экране → экран с чипами, «+»
 //      с листом-вводом (duopulse-267), строка закладки (✎/✕), звёздочка
 //      в шапке открытого видео — шит выбора группы + «Новая группа…»;
-//   3) сенсорное перекладывание: long-press (350 мс) по строке → pointermove
+//   3) сенсорное перекладывание: long-press (350 мс) по строке — МЕНЮ
+//      закладки (duopulse-268), пункт «Перетащить» взводит тягу → pointermove
 //      на чип группы → pointerup — синтетические PointerEvent (слушатели
 //      DOM-уровня, как DragEvent в 099): из вида группы — перенос, из «Все» —
 //      добавление (много-членство);
@@ -22,11 +23,19 @@
 //      b) папки-группы — строками над списком (тап — вход, data-drop —
 //         цель тяги, сами не тянутся);
 //      c) РЕАЛЬНЫЕ тачи: adb input tap/motionevent/text — долгое нажатие
-//         по строке активирует тягу живым пальцем (нативный long-press
-//         WebView с user-select:none не отбирает жест), перенос на папку-
-//         строку, ввод нового имени живой клавиатурой и тап «Сохранить».
-//         Синтетика DOM-событий этого не ловила — потому жалоба и дошла
-//         до карточки: стенд зелёный, на телефоне не работало.
+//         по строке открывает МЕНЮ (duopulse-268), живой тап «Перетащить»
+//         взводит тягу, прикосновение к строке тянет живым пальцем
+//         (нативный long-press WebView с user-select:none не отбирает
+//         жест), перенос на папку-строку, ввод нового имени живой
+//         клавиатурой и тап «Сохранить». Синтетика DOM-событий этого не
+//         ловила — потому жалоба и дошла до карточки: стенд зелёный,
+//         на телефоне не работало.
+//   7) duopulse-268 (пожелание «подержал палец на иконке избранного — меню
+//      удалить/переименовать/перетащить/открыть, как на компьютере»):
+//      меню long-press закладки — 4 пункта, «Открыть в новой вкладке»
+//      закрывает экран и открывает адрес, «Переименовать…» — лист-ввод
+//      (механика 267), «Удалить» — сносит закладку из Core; long-press
+//      чипа строки под адресом — меню без «Перетащить» (тяги на строке нет).
 // Приложение и adb-форвард должны быть уже подняты (стенд их не запускает —
 // эмулятор/устройство выбирает запускающий):
 //   adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>
@@ -264,8 +273,10 @@ const main = async () => {
   check("✎ переименовывает закладку (лист: поле + «Сохранить», строка не ломается)", ren === "ок" && v.bookmarks.find((b) => b.url.includes("bbbbbbbbbbb"))?.title === "Прилив у скал", String(ren));
 
   // ── 3. сенсорное перекладывание (синтетические PointerEvent) ─────────
-  // тяга: long-press по строке → палец на чип группы (id) → отпускание;
-  // duopulse-267: цель — селектор (чип группы или строка-папка в списке)
+  // duopulse-268: long-press по строке открывает МЕНЮ закладки (как на
+  // компьютере); тяга — после пункта «Перетащить» (armed): следующее
+  // прикосновение к строке стартует тягу сразу; duopulse-267: цель —
+  // селектор (чип группы или строка-папка в списке)
   const drag = async (urlSub, targetSel) => cdp.eval(`(async () => {
     const row = [...document.querySelectorAll(".m-bm-row[data-url]")].find((r) => r.dataset.url.includes("${urlSub}"));
     const chip = document.querySelector(${JSON.stringify(targetSel)});
@@ -275,7 +286,18 @@ const main = async () => {
       el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 7, isPrimary: true, pointerType: "touch", button: 0 }));
     pe("pointerdown", r.x + 30, r.y + 12, row);
     await new Promise((res) => setTimeout(res, ${350 + 120}));
-    const dbg = window.__bmDebug();
+    let dbg = window.__bmDebug();
+    if (!dbg.sheetOpen) return "меню long-press не открылось";
+    const dragItem = [...document.querySelectorAll(".m-sheet-item")].find((x) =>
+      ["Перетащить", "Drag", "Перетягнути", "Trage", "Presunúť", "سحب"].includes(x.textContent.trim()));
+    if (!dragItem) return "в меню нет пункта «Перетащить»: " + [...document.querySelectorAll(".m-sheet-item")].map((x) => x.textContent.trim()).join("/");
+    dragItem.click();
+    await new Promise((res) => setTimeout(res, 150));
+    dbg = window.__bmDebug();
+    if (!dbg.armed) return "режим тяги не взведён";
+    pe("pointerdown", r.x + 30, r.y + 12, row);
+    await new Promise((res) => setTimeout(res, 60));
+    dbg = window.__bmDebug();
     if (!dbg.drag) return "тяга не активировалась";
     pe("pointermove", r.x + 32, r.y + 8, window);
     pe("pointermove", c.x + c.width / 2, c.y + c.height / 2, window);
@@ -296,7 +318,7 @@ const main = async () => {
 
   v = await drag("bbbbbbbbbbb", `.m-bm-chip[data-drop="${MOUNT}"]`);
   await sleep(450);
-  check("long-press тяга активна и чип-цель подсвечен", typeof v === "object" && v.marked === true, JSON.stringify(v));
+  check("меню long-press → «Перетащить» → тяга, чип-цель подсвечен", typeof v === "object" && v.marked === true, JSON.stringify(v));
   v = await cdp.eval(`window.__bmDebug()`);
   check("перенос из «Море» в «Горы»: вид «Море» опустел", v.sel === SEA && v.bookmarks.length === 0, JSON.stringify(v.bookmarks?.length));
   v = await cdp.eval(`(async () => ${INVOKE}("history_bookmark_list", { params: { query: null, groupId: ${MOUNT}, offset: 0, limit: 50 } }))()`);
@@ -409,6 +431,7 @@ const main = async () => {
   // поле чистим (живой пользователь — стёр бы пальцем), печатает живая клавиатура:
   // input text — только ASCII, пробел — %s
   await cdp.eval(`document.querySelector(".m-sheet-input").value = ""`);
+  await sleep(600); // IME/focus успевают: под нагрузкой машины первый символ input text терялся
   adbShell("input", "text", "Waves%stide%s267");
   await sleep(500);
   v = await cdp.eval(`document.querySelector(".m-sheet-input")?.value ?? null`);
@@ -430,15 +453,40 @@ const main = async () => {
   const kbGone = await waitFor(`window.innerHeight >= ${fullH - 50}`, 5000);
   check("клавиатура сложилась: WebView вернул полный рост (adjustResize отыграл)", kbGone === true, "");
 
-  // живой long-press по строке → тяга на строку-папку «Море» → отпускание
+  // живой long-press по строке → МЕНЮ закладки (268) → живой тап «Перетащить»
+  // → живая тяга на строку-папку «Море» → отпускание
+  const DRAG_WORDS = ["Перетащить", "Drag", "Перетягнути", "Trage", "Presunúť", "سحب"];
   const src = await rect('.m-bm-row[data-url*="aaaaaaaaaaa"] .m-bm-main');
   const dst = await rect(`.m-bm-folder[data-drop="${SEA}"]`);
   const [x1, y1] = phys(center(src));
   const [x2, y2] = phys(center(dst));
   adbShell("input", "motionevent", "DOWN", String(x1), String(y1));
   await sleep(650); // > LONG_PRESS_MS(350): нативный long-press обязан проиграть паре
+  v = await cdp.eval(`window.__bmDebug()`);
+  check("живой палец: долгое нажатие открывает МЕНЮ закладки (user-select:none отыграл)",
+    v.sheetOpen === true, JSON.stringify({ sheetOpen: v.sheetOpen }));
+  // отпускаем палец ДОГМЕННОГО нажатия: без UP следующий input tap — второй
+  // палец мультитача, click по пункту листа не доедет (down был по строке
+  // под появившимся бекдропом — click ни на бекдропе, ни на строке не сработает)
+  adbShell("input", "motionevent", "UP", String(x1), String(y1));
+  await sleep(300);
+  const armBtn = await cdp.eval(`(() => {
+    const item = [...document.querySelectorAll(".m-sheet-wrap:not([hidden]) .m-sheet-item")].find((x) =>
+      ${JSON.stringify(DRAG_WORDS)}.includes(x.textContent.trim()));
+    if (!item) return null;
+    const r = item.getBoundingClientRect();
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+  })()`);
+  check("в меню есть пункт «Перетащить»", !!armBtn, "");
+  const [ax, ay] = phys(armBtn); // {x,y} объект — не массив: css.x массива = undefined → NaN
+  adbShell("input", "tap", String(ax), String(ay)); // живой тап по пункту листа
+  await sleep(300);
+  v = await cdp.eval(`window.__bmDebug().armed`);
+  check("живой тап «Перетащить» взводит тягу (armed)", typeof v === "string" && v.includes("aaaaaaaaaaa"), String(v));
+  adbShell("input", "motionevent", "DOWN", String(x1), String(y1));
+  await sleep(250);
   v = await cdp.eval(`window.__bmDebug().drag`);
-  check("живой палец: долгое нажатие активирует тягу (user-select:none отыграл)",
+  check("живой палец: прикосновение к строке стартует тягу (без повторного долгого нажатия)",
     v === true, String(v));
   const steps = 12;
   for (let i = 1; i <= steps; i++) {
@@ -459,6 +507,83 @@ const main = async () => {
   })()`);
   check("живой палец: закладка перетащена в папку «Море» (много-членство: Горы+Избранное+Море)",
     JSON.stringify(v.groups) === JSON.stringify(["Горы", "Избранное", "Море"]), JSON.stringify(v));
+
+  // ── 3c. duopulse-268: меню закладки — пункты, «Открыть», «Переименовать»,
+  // «Удалить»; long-press чипа строки под адресом — без «Перетащить» ──
+  const MENU_WORDS = {
+    open: ["Открыть в новой вкладке", "Open in a new tab", "Відкрити в новій вкладці", "Deschide într-o filă nouă", "Otvoriť v novej karte", "فتح في علامة تبويب جديدة"],
+    rename: ["Переименовать…", "Rename…", "Перейменувати…", "Redenumește…", "Premenovať…", "إعادة تسمية…"],
+    delete: ["Удалить закладку", "Delete bookmark", "Видалити закладку", "Șterge marcajul", "Zmazať záložku", "حذف الإشارة المرجعية"],
+  };
+  const allMenuWords = [...MENU_WORDS.open, ...MENU_WORDS.rename, ...MENU_WORDS.delete, ...DRAG_WORDS];
+  // пункты ТОЛЬКО видимого листа (в DOM живут скрытые листы вкладок/истории/VPN)
+  const VISIBLE_SHEET = ".m-sheet-wrap:not([hidden]) .m-sheet-item";
+  const openBmMenu = (urlSub) => cdp.eval(`(async () => {
+    const row = [...document.querySelectorAll(".m-bm-row[data-url]")].find((r) => r.dataset.url.includes("${urlSub}"));
+    const r = row.getBoundingClientRect();
+    row.dispatchEvent(new PointerEvent("pointerdown", { clientX: r.x + 30, clientY: r.y + 12, bubbles: true, pointerId: 9, isPrimary: true, pointerType: "touch", button: 0 }));
+    await new Promise((res) => setTimeout(res, ${350 + 120}));
+    return window.__bmDebug().sheetOpen
+      ? [...document.querySelectorAll(${JSON.stringify(VISIBLE_SHEET)})].map((x) => x.textContent.trim())
+      : null;
+  })()`);
+  v = await openBmMenu("bbbbbbbbbbb");
+  check("меню закладки: 4 пункта (открыть/переименовать/перетащить/удалить)",
+    Array.isArray(v) && v.length === 4 && v.every((t) => allMenuWords.includes(t)),
+    JSON.stringify(v));
+  // «Открыть в новой вкладке» — закрывает экран и открывает адрес (как тап)
+  v = await cdp.eval(`(() => {
+    const item = [...document.querySelectorAll('.m-sheet-wrap:not([hidden]) .m-sheet-item')].find((x) => ${JSON.stringify(MENU_WORDS.open)}.includes(x.textContent.trim()));
+    item.click();
+    return "ок";
+  })()`);
+  await sleep(400);
+  check("«Открыть в новой вкладке» закрывает экран (адрес уходит в navigate)",
+    (await cdp.eval(`window.__bmDebug().open`)) === false, String(v));
+  // экран снова — «Переименовать…» открывает лист-ввод (267-механика)
+  await cdp.eval(`document.querySelector(".m-bm-open")?.click() ?? document.querySelector("#mStart .m-bm-open")?.click()`);
+  await sleep(500);
+  v = await openBmMenu("bbbbbbbbbbb");
+  v = await cdp.eval(`(() => {
+    const item = [...document.querySelectorAll('.m-sheet-wrap:not([hidden]) .m-sheet-item')].find((x) => ${JSON.stringify(MENU_WORDS.rename)}.includes(x.textContent.trim()));
+    if (!item) return "нет пункта";
+    item.click();
+    return window.__bmDebug().sheetOpen
+      ? { input: !!document.querySelector(".m-sheet-input"), value: document.querySelector(".m-sheet-input")?.value ?? "" }
+      : "лист не открылся";
+  })()`);
+  check("«Переименовать…» из меню открывает лист-ввод с прежним названием",
+    typeof v === "object" && v.input === true, JSON.stringify(v));
+  await cdp.eval(`(() => { const c = [...document.querySelectorAll(".m-sheet-wrap:not([hidden]) .m-sheet-item")].find((x) => ["Отмена","Cancel","Скасувати","Anulează","Zrušiť","إلغاء"].includes(x.textContent.trim())); c?.click(); return "ок"; })()`);
+  await sleep(250);
+  // «Удалить закладку» — сносит закладку из Core
+  await openBmMenu("bbbbbbbbbbb");
+  v = await cdp.eval(`(() => {
+    const item = [...document.querySelectorAll(".m-sheet-wrap:not([hidden]) .m-sheet-item")].find((x) => ${JSON.stringify(MENU_WORDS.delete)}.includes(x.textContent.trim()));
+    item.click();
+    return "ок";
+  })()`);
+  await sleep(500);
+  v = await cdp.eval(`(async () => {
+    const all = await ${INVOKE}("history_bookmark_list", { params: { query: null, groupId: null, offset: 0, limit: 50 } });
+    return all.bookmarks.filter((b) => b.url.includes("bbbbbbbbbbb")).length;
+  })()`);
+  check("«Удалить закладку» из меню — закладки в Core нет", v === 0, String(v));
+  // long-press чипа строки под адресом: 3 пункта, без «Перетащить» (268)
+  v = await cdp.eval(`(async () => {
+    const chip = document.querySelector(".m-bmbar-chip[data-url]");
+    if (!chip) return "чипов нет";
+    const r = chip.getBoundingClientRect();
+    chip.dispatchEvent(new PointerEvent("pointerdown", { clientX: r.x + 5, clientY: r.y + 5, bubbles: true, pointerId: 11, isPrimary: true, pointerType: "touch", button: 0 }));
+    await new Promise((res) => setTimeout(res, ${350 + 120}));
+    return window.__bmDebug().sheetOpen
+      ? [...document.querySelectorAll(${JSON.stringify(VISIBLE_SHEET)})].map((x) => x.textContent.trim())
+      : null;
+  })()`);
+  check("long-press чипа строки под адресом — меню без «Перетащить» (тяги на строке нет)",
+    Array.isArray(v) && v.length === 3 && !v.some((t) => DRAG_WORDS.includes(t)),
+    JSON.stringify(v));
+  await cdp.eval(`(() => { const b = document.querySelector(".m-sheet-backdrop"); b?.click(); return "ок"; })()`);
 
   // ── 4. возврат на старт ───────────────────────────────────────────────
   // звёздочка в шапке открытого видео проверяется живым прогоном с реальным

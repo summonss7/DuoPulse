@@ -225,6 +225,7 @@ export interface DuoPulseBridgeContract {
   WebappsEntry: WebappsEntry;
   int64: Int64;
   WebappsOpenParams: WebappsOpenParams;
+  WebappsOpenEphemeralParams: WebappsOpenEphemeralParams;
   WebappsRemoveParams: WebappsRemoveParams;
   AdblockBlockedCount: AdblockBlockedCount;
   AdblockSiteException: AdblockSiteException;
@@ -2120,6 +2121,13 @@ export interface WebappsEntry {
  */
 export interface WebappsOpenParams {
   id: string;
+}
+/**
+ * Параметры webapps.open_ephemeral (duopulse-268): «открыть в новом окне» из контекстного меню закладки — окно приложения без установки webapp.
+ */
+export interface WebappsOpenEphemeralParams {
+  title: string;
+  url: string;
 }
 /**
  * Параметры webapps.remove.

@@ -26,7 +26,15 @@
 //      выбор «Переместить на уровень выше» эмулируется событием menu-action —
 //      «Документы» в корне;
 //   8) строка: drag своей папки ПРАВЕЕ последнего пункта — group_reorder
-//      в конец ряда (раньше дроп «в пустоту» молча ничего не делал).
+//      в конец ряда (раньше дроп «в пустоту» молча ничего не делал);
+//   9) duopulse-268 (жалоба «тяну закладку из группы на панель без группы
+//      — не получается»): кросс-webview drag ЗАКЛАДКИ из панели на ФОН
+//      строки (payload BM_DRAG_MIME с группой-источником) — прежде дроп мимо
+//      папок молча игнорировался; теперь фон подсвечивается (bm-drop-ungroup)
+//      и дроп снимает членство группы-источника — закладка безгрупповая;
+//  10) duopulse-268: меню bmchip «Открыть в новой вкладке» (активная вкладка
+//      с адресом) и «Открыть в новом окне» (ephemeral app-окно без установки:
+//      CDP-цель с адресом закладки; повтор — окно одно, фокус).
 // Скриншоты: %TEMP%/duopulse-242-*.png.
 // Результат: e2e/bookmarks/bm-drag242-last-run.json (gitignore, рантайм).
 //
@@ -500,6 +508,141 @@ try {
       snap8a.get(media.id).position < snap8a.get(work.id).position &&
       mediaLast,
     JSON.stringify({ drop: drop8, media: snap8.get(media.id) }),
+  );
+
+  // --- 9. duopulse-268: закладка из ПАНЕЛИ на ФОН строки = уйти из группы ------
+  // Жалоба: «тяну закладку из группы и помещаю на панель без группы — не
+  // получается» — прежде дроп внешней закладки мимо папок молча игнорировался.
+  step("кросс-webview: закладка «Задача 1» из панели на фон строки — уходит из группы");
+  // панель «Работы» с закладками: цель жива (после фазы 8 не закрывалась),
+  // нет — открываем кликом по папке (тумблер учитываем через URL цели)
+  let panelTarget = await (async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      return list.find((t) => t.type === "page" && /panel=bmfolder/.test(t.url)) ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (!panelTarget || !new RegExp(`group=${work.id}`).test(panelTarget.url)) {
+    await uiWs.evalIn(`(() => {
+      const w = [...document.querySelectorAll('#bmbar .bm-folder')].find(x => x.dataset.folder === String(${work.id}));
+      w?.click();
+      return 'ok';
+    })()`, false);
+    panelTarget = await waitFor(async () => {
+      try {
+        const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+        return list.find((t) => t.type === "page" && new RegExp(`panel=bmfolder.*group=${work.id}`).test(t.url)) ?? null;
+      } catch {
+        return null;
+      }
+    }, 15000);
+  }
+  let panelWs9 = panelTarget ? connect(panelTarget.webSocketDebuggerUrl) : null;
+  if (panelWs9) await panelWs9.send("Runtime.enable").catch(() => {});
+  const panelHasW1 = await waitFor(
+    () => panelWs9.evalIn(`(() => [...document.querySelectorAll('.bm-row[data-url]')].some(x => x.dataset.url === 'https://w1.example/') ? 1 : null)()`, false).then((v) => v ?? null),
+    12000,
+  );
+  check("панель «Работы» показывает закладки группы", panelHasW1 === 1, String(panelHasW1));
+
+  const bg9 = await uiWs.evalIn(`(() => {
+    const items = [...document.querySelectorAll('#bmbar .bm-item')];
+    const last = items[items.length - 1];
+    const r = last.getBoundingClientRect();
+    return { x: Math.round(r.right + 30), y: Math.round(r.top + r.height / 2) };
+  })()`, false);
+  // dragstart — в панели (источник), dragover/drop — в строке со своим
+  // DataTransfer, несущим payload закладки с группой-источником (OLE-эмуляция)
+  await panelWs9.evalIn(`(() => {
+    const row = [...document.querySelectorAll('.bm-row[data-url]')].find(x => x.dataset.url === 'https://w1.example/');
+    if (!row) return 'no-row';
+    const dt = new DataTransfer();
+    row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    return 'ok';
+  })()`, false);
+  const cross9 = await uiWs.evalIn(`(() => {
+    const bar = document.getElementById('bmbar');
+    const dt = new DataTransfer();
+    dt.setData('application/x-duopulse-bm', ${JSON.stringify(JSON.stringify({ url: "https://w1.example/", group: work.id }))});
+    bar.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: ${bg9.x}, clientY: ${bg9.y} }));
+    const marked = bar.classList.contains('bm-drop-ungroup');
+    bar.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: ${bg9.x}, clientY: ${bg9.y} }));
+    return marked ? 'marked' : 'not-marked';
+  })()`, false);
+  await panelWs9.evalIn(`(() => { document.dispatchEvent(new DragEvent('dragend')); return 'ok'; })()`, false);
+  await sleep(1500);
+  // bookmarkList — промисы: evalIn с awaitPromise (false = значение потеряно)
+  const ung = await uiWs.evalIn(`${H}.bookmarkList(${JSON.stringify({ query: null, groupId: -1, offset: 0, limit: 50 })})`);
+  const inWorkParams = JSON.stringify({ query: null, groupId: work.id, offset: 0, limit: 50 });
+  const inWork = await uiWs.evalIn(`${H}.bookmarkList(${inWorkParams})`);
+  const w1AllParams = JSON.stringify({ query: null, groupId: null, offset: 0, limit: 50 });
+  const w1Groups = await uiWs.evalIn(`(async () => {
+    const all = await ${H}.bookmarkList(${w1AllParams});
+    return all.bookmarks.find((b) => b.url === 'https://w1.example/')?.groups.map((g) => g.name) ?? 'нет в Core';
+  })()`);
+  const w1Ung = (ung?.bookmarks ?? []).some((b) => b.url === "https://w1.example/");
+  const w1InWork = (inWork?.bookmarks ?? []).some((b) => b.url === "https://w1.example/");
+  check(
+    "дроп закладки на фон строки: подсветка, членство «Работы» снято — безгрупповой чип",
+    cross9 === "marked" && w1Ung && !w1InWork,
+    JSON.stringify({ cross: cross9, w1Ung, w1InWork, groups: w1Groups }),
+  );
+
+  // --- 10. duopulse-268: меню bmchip — «Открыть в новой вкладке» и «в новом окне»
+  // Пункты выбирются событием menu-action (как у Core; фаза 7): opentab —
+  // активная вкладка с адресом; openwin — ephemeral app-окно без установки:
+  // его webview появляется CDP-целью с адресом закладки, повтор — окно одно.
+  step("меню bmchip: opentab — новая вкладка, openwin — ephemeral окно (цель CDP)");
+  const tabsBefore = await uiWs.evalIn(`window.__duopulse.tabs.list()`);
+  await uiWs.evalIn(
+    `window.__TAURI_INTERNALS__.invoke('plugin:event|emit', ${JSON.stringify({
+      event: "menu-action",
+      payload: { menu: "bmchip", act: "opentab", url: "https://a.example/" },
+    })})`,
+  );
+  const tabAfter = await waitFor(async () => {
+    try {
+      const tl = await uiWs.evalIn(`window.__duopulse.tabs.list()`);
+      return tl?.tabs.some((t) => t.url === "https://a.example/") ? tl : null;
+    } catch {
+      return null;
+    }
+  }, 10000);
+  check(
+    "«Открыть в новой вкладке»: вкладка с адресом закладки",
+    !!tabAfter && tabAfter.tabs.length === tabsBefore.tabs.length + 1,
+    JSON.stringify({ before: tabsBefore.tabs.length, after: tabAfter?.tabs.length ?? "?" }),
+  );
+  await uiWs.evalIn(
+    `window.__TAURI_INTERNALS__.invoke('plugin:event|emit', ${JSON.stringify({
+      event: "menu-action",
+      payload: { menu: "bmchip", act: "openwin", url: "https://a.example/" },
+    })})`,
+  );
+  const winTargets = await waitFor(async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      const hits = list.filter((t) => t.type === "page" && /^https?:\/\/a\.example\//.test(t.url));
+      return hits.length >= 1 ? hits : null;
+    } catch {
+      return null;
+    }
+  }, 15000);
+  await uiWs.evalIn(
+    `window.__TAURI_INTERNALS__.invoke('plugin:event|emit', ${JSON.stringify({
+      event: "menu-action",
+      payload: { menu: "bmchip", act: "openwin", url: "https://a.example/" },
+    })})`,
+  );
+  await sleep(1500);
+  const listAgain = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+  const winAfter = listAgain.filter((t) => t.type === "page" && /^https?:\/\/a\.example\//.test(t.url));
+  check(
+    "«Открыть в новом окне»: ephemeral app-окно поднялось (CDP-цель), повтор — окно одно",
+    !!winTargets && winAfter.length === winTargets.length && winAfter.length >= 1,
+    JSON.stringify({ first: winTargets?.length ?? 0, after: winAfter.length }),
   );
 
   // --- скриншот бара ------------------------------------------------------------
