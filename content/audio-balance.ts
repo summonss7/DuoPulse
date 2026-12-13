@@ -15,7 +15,8 @@
 // новые и пересозданные элементы), один AudioContext и один merger8 →
 // destination на документ; смена настроек — перестройка рёбер без
 // перезагрузки страницы. Отладочный снапшот для e2e/диагностики —
-// window.__duopulseAudio {enabled, outChannels, hooked, srcChannels, edges}.
+// window.__duopulseAudio {enabled, outChannels, destChannels, hooked,
+// srcChannels, edges}.
 
 /** Усиление каналов, % (0–200; 100 — без изменения). */
 export interface AudioGains {
@@ -189,6 +190,8 @@ export function readAudioDefaults(
 export interface AudioBalanceDebug {
   enabled: boolean;
   outChannels: number;
+  /** Фактический канал destination (duopulse-270: рантайм мог не принять подъём). */
+  destChannels: number;
   hooked: number;
   srcChannels: number;
   edges: MatrixEdge[];
@@ -216,6 +219,7 @@ export function installAudioBalance(
   const debug: AudioBalanceDebug = {
     enabled: config.applyToPlayback,
     outChannels: 0,
+    destChannels: 0,
     hooked: 0,
     srcChannels: 0,
     edges: [],
@@ -232,8 +236,18 @@ export function installAudioBalance(
         return false;
       }
       merger = ctx.createChannelMerger(8);
-      merger.connect(ctx.destination);
       outChannels = Math.max(2, Math.min(ctx.destination.maxChannelCount || 2, 8));
+      // duopulse-270: дефолт destination.channelCount=2 (по спеке) даже при
+      // 5.1/7.1-устройстве — без явного значения рёбра матрицы в центр/саб/
+      // тыл сводились во фронты («играют только фронты»). Выше maxChannelCount
+      // поднимать нельзя (IndexSizeError), стерео получает то же 2 — нейтрально.
+      try {
+        ctx.destination.channelCount = outChannels;
+      } catch {
+        /* рантайм не принял — остаёмся на текущем канале, видно в destChannels */
+      }
+      debug.destChannels = ctx.destination.channelCount;
+      merger.connect(ctx.destination);
     }
     return merger !== null;
   };

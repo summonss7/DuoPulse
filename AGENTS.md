@@ -697,5 +697,35 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   Win32-функции резолвить LoadLibrary+GetProcAddress с деградацией. Результат —
   e2e/webapps/install-smoke-last-run.json (gitignore, рантайм-артефакт).
 
+- `e2e/settings/audio-channels.mjs` — стенд секции «Звук 5.1/7.1» настроек
+  (карточка 270, жалоба «аудиокарта 5.1, а играют только фронты»): debug-exe +
+  CDP (порт 9241) + vite 5173 + локальное видео (ffmpeg-тон в %TEMP%). Диагноз
+  по железу хозяина: WASAPI-пробники (e2e/m0-audio/wasapi-check.ps1 + разовый
+  IsFormatSupported) — устройство 5.1/7.1 ПОДДЕРЖИВАЕТ, но текущий формат
+  устройства СТЕРЕО (mask 0x3): Windows «Настройка динамиков» слетела на
+  стерео (вероятно, драйвер/обновление), браузеру отдаётся 2 канала — это
+  первопричина жалобы; отдельно найден скрытый баг DuoPulse: destination.
+  channelCount WebAudio по спеке дефолт 2 даже при 5.1-устройстве — тон
+  центра/саба/тыла сводился во фронты, «свои» кнопки молчали бы и при
+  правильно настроенной Windows. Фикс: контекст поднимается до
+  min(maxChannelCount,8) (settings.ts + content/audio-balance.ts), диагностика
+  показывает фактический выход контекста («· сейчас звук идёт в N кан.»),
+  снапшот __duopulseSettingsAudio {seq,max,channelCount,sampleRate} (seq —
+  пересоздание контекста кнопкой «Проверить устройство»). 12 проверок:
+  секция поднялась, снапшот=контрольному AudioContext, channelCount=min(max,8),
+  кнопки за пределами раскладки disabled, предупреждение стерео ровно при
+  max<6, тон фронта живым кликом, disabled-кнопка молчит, «Все по очереди»
+  до конца, «Проверить устройство» пересоздаёт контекст (seq+1), контентная
+  вкладка: бандл __duopulseAudio жив/applyToPlayback по дефолту выкл, живое
+  включение чекбоксом (settings.apply → eval_all_tabs_event
+  duopulse-audio-set) хукнет видео с destChannels===outChannels и матрицей
+  апмикса (gains 100: фронты бит-точно, центр/саб по 0.5·базы, тыл — база),
+  настройка сохранена в профиль (settings.get_all). Ловушки: у инпута нет
+  textContent — «Применять к видео» кликается по label.set-check; muted-
+  autoplay в WebView2 разрешён без жеста, но AudioContext требует жест —
+  клики Input.dispatchMouseEvent (trusted). Результат —
+  e2e/settings/audio-channels-last-run.json (gitignore, рантайм-артефакт).
+  Чистка — деревом: taskkill /T на vite и app (грабли 239).
+
 Новые временные файлы в корне не накапливать: одноразовое — `%TEMP%`, постоянное — `e2e/`.
 <!-- /E2E-ИНСТРУМЕНТЫ -->

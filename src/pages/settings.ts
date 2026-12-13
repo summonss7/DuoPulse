@@ -792,11 +792,25 @@ export function initSettingsPage(): void {
   audioResetRow.append(audioReset, audioStatus);
 
   /** (Пере)создать AudioContext и перерисовать диагностику/кнопки теста. */
+  let audioCtxSeq = 0;
   const renderAudioDiag = async (): Promise<void> => {
     if (!audioCtx) {
       try {
         audioCtx = new AudioContext();
+        audioCtxSeq += 1;
         testMerger = audioCtx.createChannelMerger(8);
+        // duopulse-270: дефолт destination.channelCount=2 (по спеке) даже при
+        // 5.1/7.1-устройстве — без явного значения тон центра/саба/тыла
+        // сводился во фронты и «не игал» своей колонки. Выше maxChannelCount
+        // поднимать нельзя (IndexSizeError), стерео получает то же 2.
+        try {
+          audioCtx.destination.channelCount = Math.max(
+            2,
+            Math.min(audioCtx.destination.maxChannelCount || 2, 8),
+          );
+        } catch {
+          /* рантайм не принял — фактический канал покажет диагностика ниже */
+        }
         testMerger.connect(audioCtx.destination);
       } catch {
         audioDiag.textContent = t("WebAudio недоступен — тест не сработает");
@@ -816,6 +830,19 @@ export function initSettingsPage(): void {
       layout,
       hz: audioCtx.sampleRate,
     });
+    // duopulse-270: честная строка при расхождении — контекст не смог
+    // подняться до каналов устройства, показываем, сколько звучит.
+    const outCh = audioCtx.destination.channelCount;
+    if (outCh < max) {
+      audioDiag.textContent += " " + t("· сейчас звук идёт в {n} кан.", { n: outCh });
+    }
+    // Снапшот секции для e2e/диагностики (как __duopulseAudio в контенте).
+    (window as unknown as { __duopulseSettingsAudio?: unknown }).__duopulseSettingsAudio = {
+      seq: audioCtxSeq,
+      max,
+      channelCount: outCh,
+      sampleRate: audioCtx.sampleRate,
+    };
     audioStereoWarn.hidden = max >= 6;
     for (const [idx, btn] of audioTestButtons.entries()) {
       btn.disabled = idx >= max;

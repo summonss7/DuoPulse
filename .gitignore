@@ -121,3 +121,6 @@ e2e/webapps/install-smoke-last-run.json
 # Рантайм-артефакты стендов просмотрщика документов Word (этап 1 duopulse-264)
 e2e/page/docs-last-run.json
 e2e/mobile/docs-smoke-last-run.json
+
+# Рантайм-артефакт стенда секции «Звук 5.1/7.1» (e2e/settings/audio-channels.mjs, duopulse-270)
+e2e/settings/audio-channels-last-run.json

@@ -952,6 +952,7 @@ export const dict: Record<string, string> = {
   "стерео (2 канала)": "stereo (2 kanály)",
   "{n} каналов": "{n} kanálov",
   "Устройство вывода для браузера: {layout}, {hz} Гц": "Výstupné zariadenie pre prehliadač: {layout}, {hz} Hz",
+  "· сейчас звук идёт в {n} кан.": "· zvuk teraz vychádza v {n} kanáloch",
   "Устройство стерео: тон выйдет из обоих фронтов — включите 5.1/7.1 в настройках звука Windows":
     "Stereo zariadenie: tón vyjde z oboch predných reproduktorov — zapnite 5.1/7.1 v nastaveniach zvuku Windows",
   "Канал есть только в раскладке 7.1": "Kanál existuje iba v rozložení 7.1",
