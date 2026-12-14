@@ -2041,6 +2041,10 @@ object MobileWebHelper {
     // Файловые загрузки (duopulse-156): клик по ссылке на файл качает
     // системный DownloadManager (куки/UA сессии, прогресс в шторке), сбой —
     // фолбэк внешним браузером; прежде клик просто молчал.
+    // duopulse-272 (жалоба «нажимаю скачать — никакой реакции, а файл
+    // скачался»): видимый старт (LENGTH_LONG) + отслеживание финала —
+    // DownloadManager молчит внутри приложения, итог докладывается тостом
+    // (завершена/не удалась), см. watchDownload.
     wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
       val a = MainActivity.current
       if (a == null) { openInBrowserSafe(url); return@setDownloadListener }
@@ -2054,8 +2058,9 @@ object MobileWebHelper {
         req.setTitle(name)
         req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
         val dm = a.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        dm.enqueue(req)
-        Toast.makeText(a, "Загрузка началась: $name", Toast.LENGTH_SHORT).show()
+        val id = dm.enqueue(req)
+        Toast.makeText(a, "Загрузка началась: $name", Toast.LENGTH_LONG).show()
+        watchDownload(a, dm, id, name)
       } catch (e: Exception) {
         Log.d(TAG, "download-fallback: $url ${e.message}")
         openInBrowserSafe(url)
@@ -2087,6 +2092,52 @@ object MobileWebHelper {
     act.onBackPressedDispatcher.addCallback(act, backCallback)
     overlay = ov
     return ov
+  }
+
+  /** duopulse-272: отслеживание финала системной загрузки (DownloadManager
+   *  из web-оверлея): прогресс живёт только в шторке уведомлений, внутри
+   *  приложения загрузка была невидима после стартового тоста (жалоба
+   *  «нажимаю скачать — никакой реакции, а файл скачался» — квитанции PDF
+   *  на dmsu.gov.ua). Фоновая нить опрашивает статус (шаг 1 с, потолок
+   *  10 минут), итог — тост в UI-нити: завершена/не удалась. Оверлей к
+   *  финалу уже закрыт (активити мертво) — runOnUiThread тихо не исполнит
+   *  тост, это честная деграда; сбой опроса — нить гасится без шума. */
+  private fun watchDownload(act: MainActivity, dm: DownloadManager, id: Long, name: String) {
+    Thread {
+      val q = DownloadManager.Query().setFilterById(id)
+      var left = 600
+      while (left-- > 0) {
+        try {
+          dm.query(q).use { c ->
+            if (c != null && c.moveToFirst()) {
+              val col = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+              if (col >= 0) {
+                when (c.getInt(col)) {
+                  DownloadManager.STATUS_SUCCESSFUL -> {
+                    act.runOnUiThread {
+                      Toast.makeText(act, "Загрузка завершена: $name", Toast.LENGTH_LONG).show()
+                    }
+                    return@Thread
+                  }
+                  DownloadManager.STATUS_FAILED -> {
+                    act.runOnUiThread {
+                      Toast.makeText(act, "Загрузка не удалась: $name", Toast.LENGTH_LONG).show()
+                    }
+                    return@Thread
+                  }
+                }
+              }
+            }
+          }
+        } catch (e: Exception) {
+          return@Thread
+        }
+        try { Thread.sleep(1000) } catch (e: InterruptedException) { return@Thread }
+      }
+    }.apply {
+      setName("duopulse-dl-watch")
+      isDaemon = true
+    }.start()
   }
 
   /** Инжекция пейлоада детекта формы логина (duopulse-165): источник — Core
