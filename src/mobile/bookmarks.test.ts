@@ -551,4 +551,46 @@ describe("MobileBookmarks: лист-ввод вместо инлайн (duopulse
     expect(document.querySelector(".m-sheet-input")).toBeNull(); // лист закрыт
     inst.closeView();
   });
+
+  it("пустое имя закладки сохраняется — иконка без имени, как на Windows (duopulse-271)", async () => {
+    const { inst, api } = make();
+    await inst.openView();
+    const row = [...document.querySelectorAll<HTMLElement>(".m-bm-row")].find(
+      (r) => r.dataset.url === "https://tide.example/",
+    )!;
+    row.querySelector(".m-bm-act")!.dispatchEvent(new Event("click", { bubbles: true })); // ✎
+    const input = document.querySelector<HTMLInputElement>(".m-sheet-input")!;
+    input.value = "   "; // пробелы = пустое имя после trim
+    const save = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find(
+      (b) => b.textContent === "Сохранить",
+    )!;
+    save.dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    await settle();
+    expect(api.history.bookmarkUpdate).toHaveBeenCalledWith({
+      url: "https://tide.example/",
+      title: "",
+    });
+    expect(document.querySelector(".m-sheet-input")).toBeNull();
+    inst.closeView();
+  });
+
+  it("пустое имя ГРУППЫ по-прежнему запрещено (безымянная не отличима)", async () => {
+    const { inst, api } = make();
+    await inst.openView();
+    const plus = [...document.querySelectorAll<HTMLElement>(".m-bm-chip")].find(
+      (c) => c.textContent === "+",
+    )!;
+    plus.dispatchEvent(new Event("click", { bubbles: true }));
+    const input = document.querySelector<HTMLInputElement>(".m-sheet-input")!;
+    input.value = "   ";
+    const create = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find(
+      (b) => b.textContent === "Создать группу",
+    )!;
+    create.dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    expect(api.history.groupAdd).not.toHaveBeenCalled();
+    expect(document.querySelector(".m-sheet-input")).toBeNull(); // лист закрылся без записи
+    inst.closeView();
+  });
 });

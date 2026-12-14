@@ -166,6 +166,26 @@ body {
   align-items: center;
   color: #9a8fd8;
 }
+/* Иконка сайта во вкладке (duopulse-271, п.2) — как в Chrome: фавикон слева
+   от заголовка; контейнер скрыт, пока иконка не пришла (applyFavicon ставит
+   has-fav по load) — пустой флекс не раздвигает вкладку лишним gap. */
+.tab-fav {
+  display: none;
+  flex: none;
+  align-items: center;
+  width: 14px;
+  height: 14px;
+}
+.tab-fav.has-fav {
+  display: inline-flex;
+}
+.tab-fav .bm-fav {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  object-fit: contain;
+  opacity: 1;
+}
 .tab[data-sleeping="true"]:hover:not(.active) {
   color: var(--text-primary);
 }

@@ -52,9 +52,12 @@ pub struct VisitRow {
 const DEDUP_MS: i64 = 60_000;
 
 /// TTL кэша фавиконов (duopulse-161): позитив — 30 дней (ребрендинг сайта
-/// подтянется сам), негатив «иконки нет» — 7 дней.
+/// подтянется сам), негатив «иконки нет» — сутки (duopulse-271, п.2: 7 дней
+/// хоронили иконку из-за разового Miss — WAF-челлендж живого дня, старая
+/// сборка без apex-фолбэка duopulse-268; конвейер чинят, а буква-бейдж
+/// оставалась до недели — Артём: «всё равно не подтягивает»).
 const FAVICON_OK_MS: i64 = 30 * 24 * 3600 * 1000;
-const FAVICON_ERR_MS: i64 = 7 * 24 * 3600 * 1000;
+const FAVICON_ERR_MS: i64 = 24 * 3600 * 1000;
 /// Негатив «сайт не дошёл» (duopulse-235: офлайн, обрыв, таймаут коннекта):
 /// «иконки нет» сайт не говорил — повторяем скоро, не через неделю.
 const FAVICON_RETRY_MS: i64 = 10 * 60 * 1000;
@@ -1909,9 +1912,14 @@ impl HistoryStore {
                     // отправителя убежали вперёд) не откатывает локальную
                     // правку — иначе каждый круг возвращал чужой титул,
                     // а своё переименование не доживало до push.
+                    // duopulse-271 (п.1+п.3): пустой заголовок — легальное
+                    // переименование (закладка-иконка без имени, как в Chrome),
+                    // а не мусор: отказ вёл бы к вечным качелям — приёмник
+                    // сбрасывал правку и контр-пушем возвращал облаку старое
+                    // название, каждая сторона держала своё.
                     let now = now_ms();
                     let future = b.updated_at > now + SKEW_ALLOW_MS;
-                    if !future && b.updated_at > updated && !b.title.is_empty() && b.title != title {
+                    if !future && b.updated_at > updated && b.title != title {
                         tx.execute(
                             "UPDATE bookmarks SET title = ?1, updated_at = ?2 WHERE id = ?3",
                             rusqlite::params![b.title, b.updated_at, id],
@@ -5056,6 +5064,67 @@ mod tests {
         assert_eq!(
             title, "Мой ERP",
             "локальная правка не отбивается облаком с расходящимися часами"
+        );
+    }
+
+    /// duopulse-271 (п.1+п.3): переименование в ПУСТОЕ имя (закладка-иконка
+    /// без подписи, как в Chrome) обязано синкронизироваться — прежний merge
+    /// молча сбрасывал пустой заголовок приёмником и контр-пушем возвращал
+    /// облаку старое название: устройства качались вечно, у каждого своё.
+    #[test]
+    fn sync_doc_rename_to_empty_title_applies_and_settles() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let url = "https://chat.example/";
+        let past = now_ms() - 3_600_000; // час назад, метки без «будущего»
+        let doc = BookmarkSyncDoc {
+            v: 1,
+            bookmarks: vec![SyncBookmark {
+                url: url.into(),
+                title: "Чат".into(),
+                added_at: past,
+                updated_at: past + 1,
+                groups: vec!["Избранное".into()],
+                members: vec![SyncMember {
+                    group: "Избранное".into(),
+                    added_at: past,
+                }],
+            }],
+            groups: vec![SyncGroup {
+                name: "Избранное".into(),
+                sort_by: "manual".into(),
+                created_at: 1,
+                parent: None,
+                parent_at: 0,
+            }],
+            tombstones: vec![],
+        };
+        a.merge_sync_doc(&doc).unwrap();
+        b.merge_sync_doc(&doc).unwrap();
+        // машина «a» переименовала в пустое имя (иконка без подписи)
+        a.bookmark_update(url, "").unwrap();
+        let a_doc = a.export_sync_doc().unwrap();
+        assert!(
+            !doc_same_as_remote(&a, &doc, &a_doc),
+            "пустое переименование — расхождение, круг обязан push"
+        );
+        // машина «b» вливает: пустой титул — легальная правка, не мусор
+        let st = b.merge_sync_doc(&a_doc).unwrap();
+        assert_eq!(st.applied, 1, "пустое переименование применяется");
+        let title = b
+            .bookmark_list("", GroupFilter::All, 0, 10)
+            .unwrap()
+            .0[0]
+            .title
+            .clone();
+        assert_eq!(title, "", "закладка-иконка без имени доехала до второй машины");
+        // круг устаканился: повторный merge того же документа — без применений
+        // (прежде здесь начинались качели: b держал старый титул и пуш его назад)
+        let st2 = b.merge_sync_doc(&a_doc).unwrap();
+        assert_eq!((st2.applied, st2.removed), (0, 0));
+        assert!(
+            doc_same_as_remote(&b, &a_doc, &b.export_sync_doc().unwrap()),
+            "документы машин сходятся — контр-пуш не нужен"
         );
     }
 

@@ -74,6 +74,9 @@ mod yt_fallback;
 mod translate;
 mod translate_menu;
 mod updater;
+// Геометрия главного окна (duopulse-271, п.4): размер/позиция/развёрнутость
+// переживают закрытие — profile/window.json, чистые функции + память сессии.
+mod window_state;
 // Установка сайтов как приложения (этап 1 duopulse-243): стор web_apps,
 // кэш меты по вкладке, иконки, ярлыки .lnk (COM) — Windows-механика,
 // мобильная ветка — этап 3 (CARDS/250).
@@ -154,6 +157,30 @@ fn start_file_arg() -> Option<tauri::Url> {
     shell_arg_url(&std::env::args().collect::<Vec<_>>(), "")
 }
 
+/// Стартовая геометрия из DUOPULSE_E2E_WINDOW=x,y,w,h — только для e2e-смоуков
+/// (окно в предсказуемом месте без SetWindowPos извне: mixed-DPI SetWindowPos
+/// на не-aware окно делал его гигантом, живой прогон duopulse-271). Битый
+/// формат — тихий None, стартуем с конструктора по умолчанию.
+fn e2e_window_from_env() -> Option<window_state::Placement> {
+    let raw = std::env::var("DUOPULSE_E2E_WINDOW").ok()?;
+    let nums: Vec<f64> = raw
+        .split(',')
+        .map(|s| s.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if nums.len() != 4 {
+        return None;
+    }
+    let p = window_state::Placement {
+        x: nums[0],
+        y: nums[1],
+        width: nums[2],
+        height: nums[3],
+        maximized: false,
+    };
+    p.usable().then_some(p)
+}
+
 /// Поднять окно браузера (duopulse-255): setup — обычный старт, а меню
 /// app-окна («Открыть в DuoPulse»/«Сохранённые пароли…»), single-instance
 /// без main и деграда handle_new_window при закрытом main — создают его
@@ -167,9 +194,18 @@ pub(crate) fn ensure_main_window(
     if let Some(window) = app.get_webview_window("main") {
         return Ok(window);
     }
+    // Прежняя геометрия окна (duopulse-271, п.4): размер/позиция/развёрнутость
+    // при последнем закрытии — окно открывается таким, каким его закрыли
+    // (как у Chrome); нет файла — конструктор по умолчанию. DUOPULSE_E2E_
+    // WINDOW (x,y,w,h) — стартовый дефолт e2e-смоуков (без window.json);
+    // сохранённая геометрия всегда важнее (проверяется именно восстановление).
+    let saved = window_state::load(&crate::proxy::profile_dir()).filter(|p| p.usable());
+    if let Some(p) = &saved {
+        window_state::note_normal(p.x, p.y, p.width, p.height);
+    }
     // Тот же конструктор, что у setup (заголовок с версией/датой сборки,
     // дроп-файлы вкладкой, язык UI до скриптов, аргументы окружения).
-    let window = tauri::WebviewWindowBuilder::new(
+    let mut builder = tauri::WebviewWindowBuilder::new(
         app,
         "main",
         tauri::WebviewUrl::App("index.html".into()),
@@ -202,9 +238,36 @@ pub(crate) fn ensure_main_window(
     .initialization_script(crate::settings::ui_lang_script(
         &crate::proxy::profile_dir(),
     ))
-    .additional_browser_args(startup_proxy_args())
-    .build()
-    .map_err(|e| format!("создание окна main: {e}"))?;
+    .additional_browser_args(startup_proxy_args());
+    if let Some(p) = &saved {
+        builder = builder.position(p.x, p.y).inner_size(p.width, p.height);
+    } else if let Some(p) = e2e_window_from_env() {
+        builder = builder.position(p.x, p.y).inner_size(p.width, p.height);
+    }
+    let window = builder
+        .build()
+        .map_err(|e| format!("создание окна main: {e}"))?;
+    // Развёрнутость — maximize() после build: снимок разворота в size/position
+    // не хранится, «нормальная» геометрия уже подана билдеру — «свернуть»
+    // вернёт прежний размер, не гиганта.
+    if saved.map(|p| p.maximized).unwrap_or(false) {
+        let _ = window.maximize();
+    }
+    // Сохранённая позиция могла остаться за отключённым монитором — окно,
+    // которого не видно ни на одном, возвращаем на основной (паттерн
+    // webapps/window.rs).
+    if window.current_monitor().ok().flatten().is_none() {
+        if let Ok(Some(primary)) = app.primary_monitor() {
+            let pos = primary.position();
+            let size = primary
+                .size()
+                .to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
+            let _ = window.set_position(tauri::LogicalPosition::new(
+                pos.x as f64 + (size.width - 1360.0) / 2.0,
+                pos.y as f64 + (size.height - 860.0) / 2.0,
+            ));
+        }
+    }
     // Дочерние webview вкладок делят окружение — живая сессия восстано-
     // вливается как при старте; first_url подменяет первую вкладку (как PDF
     // из argv: init сам поднимает активной при живой сессии). Мёртвые записи
@@ -215,9 +278,21 @@ pub(crate) fn ensure_main_window(
     manager.reset_closed();
     manager.init(app, first_url.map(|u| u.to_string()))?;
     manager.spawn_restore_materialize(app);
-    // Геометрия вкладок реагирует на ресайз (как в setup)
+    // Геометрия вкладок реагирует на ресайз (как в setup); Resized/Moved копят
+    // нормальные границы окна в память (duopulse-271), CloseRequested пишет
+    // их на диск — окно откроется таким, каким его закрыли.
     let app_ev = app.clone();
+    let w_ev = window.clone();
     window.on_window_event(move |event| {
+        let kind = match event {
+            tauri::WindowEvent::Resized(_) => "Resized",
+            tauri::WindowEvent::Moved(_) => "Moved",
+            tauri::WindowEvent::CloseRequested { .. } => "CloseRequested",
+            tauri::WindowEvent::Destroyed => "Destroyed",
+            tauri::WindowEvent::Focused(_) => "Focused",
+            tauri::WindowEvent::ScaleFactorChanged { .. } => "ScaleChanged",
+            _ => "other",
+        };
         if let tauri::WindowEvent::Resized(_) = event {
             chrome_panel::close_on_main_geometry_change(&app_ev);
             app_ev.state::<tabs::TabManager>().relayout(&app_ev);
@@ -225,9 +300,77 @@ pub(crate) fn ensure_main_window(
         if let tauri::WindowEvent::Moved(_) = event {
             chrome_panel::close_on_main_geometry_change(&app_ev);
         }
+        note_main_geometry(&w_ev, kind);
+        if let tauri::WindowEvent::CloseRequested { .. } = event {
+            save_main_geometry(&w_ev);
+        }
     });
     let _ = window.show();
     Ok(window)
+}
+
+/// Запомнить нормальные границы окна (duopulse-271, п.4): только когда окно
+/// не развёрнуто и не свёрнуто — под разворотом inner_size это размер экрана
+/// (после рестарта «свернуть» дало бы гиганта), свёрнутое шлёт Resized(0×0)
+/// (грабля duopulse-195). Разворот ловится и по факту окна, и по покрытию:
+/// при переходе в maximize событие Moved приходит ДО WM_SIZE, пока
+/// is_maximized ещё false (живой смоук поймал подмену нормальных границ
+/// размером экрана) — окно, покрывающее ≥98% своего монитора, развёрнуто.
+/// Пишем в память сессии — на диск только при закрытии.
+fn note_main_geometry(window: &tauri::WebviewWindow<tauri::Wry>, kind: &str) {
+    let (Ok(size), Ok(pos), Ok(maximized)) =
+        (window.inner_size(), window.outer_position(), window.is_maximized())
+    else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical = size.to_logical::<f64>(scale);
+    let pos_logical = pos.to_logical::<f64>(scale);
+    // e2e-диагностика гонки maximize (duopulse-271): лог событий окна
+    if std::env::var_os("DUOPULSE_E2E_LOG_GEOMETRY").is_some() {
+        let mon = window.current_monitor().ok().flatten()
+            .map(|m| (m.size().width, m.size().height));
+        eprintln!(
+            "[geometry] {kind} max={maximized} inner={size:?} outer_pos={pos:?} logical={logical:?} scale={scale} mon={mon:?}"
+        );
+    }
+    if maximized || size.width == 0 || size.height == 0 {
+        return;
+    }
+    if maximized_covers_screen(window, &size) {
+        return;
+    }
+    window_state::note_normal(pos_logical.x, pos_logical.y, logical.width, logical.height);
+}
+
+/// Разворот, пойманный по покрытию: окно, покрывающее ≥90% монитора по ОБЕИМ
+/// осям — не «нормальные» границы (полный монитор не берём: maximize — это
+/// рабочая область минус панели, живой лог duopulse-271: окно 1920×1111 при
+/// мониторе 1920×1200 — 92.6%, порог 98% его пропускал; панели редко >10%,
+/// а окно ≥90%×90% и вручную тянуть на экран бессмысленно — «свернуть»
+/// обязано вернуть прежнее, а не почти-экран). Сравнение в системных
+/// координатах (виртуализация DPI хоста их не сводит с LogicalSize).
+/// monitor неизвестен (переход между экранами) — не пишем.
+fn maximized_covers_screen(window: &tauri::WebviewWindow<tauri::Wry>, size: &tauri::PhysicalSize<u32>) -> bool {
+    let Some(Some(monitor)) = window.current_monitor().ok() else {
+        return true; // монитор неизвестен — границам не доверяем
+    };
+    let mon = monitor.size();
+    size.width as f64 >= mon.width as f64 * 0.90 && size.height as f64 >= mon.height as f64 * 0.90
+}
+
+/// Сохранить геометрию при закрытии окна (duopulse-271, п.4): развёрнутость —
+/// по факту окна, нормальные границы — накопленные за сессию. Вызывается из
+/// CloseRequested (окно ещё живо, геометрия читается) и страховочно из
+/// ExitRequested (закрытие не крестиком: app.exit/restart — main мог уйти
+/// раньше, тогда вызывающий молча не находит окно).
+fn save_main_geometry(window: &tauri::WebviewWindow<tauri::Wry>) {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let p = window_state::closing(maximized);
+    if !p.usable() {
+        return; // за сессию ни одного нормального кадра — нечего портить
+    }
+    window_state::save(&crate::proxy::profile_dir(), p);
 }
 
 /// Критерий M0: сетевой перехват через WebView2 WebResourceRequested.
@@ -2235,6 +2378,13 @@ fn main() {
                 // Запись идемпотентна — менеджер вкладок в момент выхода ещё жив,
                 // состояние списка не меняется между событиями.
                 app.state::<tabs::TabManager>().persist_session();
+                // Геометрия главного окна (duopulse-271, п.4): закрытие не
+                // крестиком (app.exit/restart) — страховочная запись; main,
+                // закрытый крестиком, уже записал геометрию в CloseRequested,
+                // здесь запись идемпотентно повторяет её (или тихо skip).
+                if let Some(main) = app.get_webview_window("main") {
+                    save_main_geometry(&main);
+                }
                 // Приватность (задача 5.1): очищать историю при выходе —
                 // настройка privacy.clearHistoryOnExit; вся история (диапазон
                 // до «будущего»), закладки не трогаются (как на странице

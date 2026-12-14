@@ -880,7 +880,10 @@ export class MobileBookmarks {
   /** Переименование закладки — нижний лист с «Сохранить»/«Отмена»
    *  (duopulse-267): прежний инлайн-инпут в строке не прятал кнопку открытия
    *  (display:flex перебивал [hidden] — грабля проекта) и терял правку по
-   *  blur, из-за чего на живом устройстве переименование не складывалось. */
+   *  blur, из-за чего на живом устройстве переименование не складывалось.
+   *  (duopulse-271): пустое имя разрешено — закладка остаётся значком без
+   *  подписи (чип строки — иконка, как на Windows; Core давно принимает,
+   *  см. bookmark_update_allows_empty_title). */
   private editBookmarkTitle(b: { url: string; title: string }): void {
     this.openTextSheet({
       title: t("Переименовать закладку"),
@@ -888,6 +891,7 @@ export class MobileBookmarks {
       placeholder: t("Новое название"),
       hint: hostLabel(b.url),
       save: t("Сохранить"),
+      allowEmpty: true,
       onSubmit: (title) =>
         this.api.history
           .bookmarkUpdate({ url: b.url, title })
@@ -899,13 +903,17 @@ export class MobileBookmarks {
   /** Нижний лист с полем ввода и кнопками «Сохранить»/«Отмена» (duopulse-267):
    *  общая замена инлайн-вводов. Явная кнопка вместо «нажми Enter или потеряешь
    *  правку по blur» — тап мимо поля на живом устройстве отбрасывал введённое.
-   *  Enter тоже сохраняет, Escape/«Отмена» — закрывают, blur ничего не роняет. */
+   *  Enter тоже сохраняет, Escape/«Отмена» — закрывают, blur ничего не роняет.
+   *  allowEmpty (duopulse-271) — пустой ввод разрешён закладке (иконка без
+   *  имени, как на Windows); папкам остаётся запрет — безымянная группа
+   *  не отличается от других. */
   private openTextSheet(opts: {
     title: string;
     value: string;
     placeholder: string;
     hint?: string;
     save: string;
+    allowEmpty?: boolean;
     onSubmit: (text: string) => Promise<unknown>;
   }): void {
     this.closeSheet();
@@ -922,7 +930,7 @@ export class MobileBookmarks {
     const save = (): void => {
       const text = input.value.trim();
       this.closeSheet();
-      if (!text || text === opts.value) return;
+      if ((!text && !opts.allowEmpty) || text === opts.value) return;
       void opts.onSubmit(text);
     };
     input.addEventListener("keydown", (ev) => {

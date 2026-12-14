@@ -359,6 +359,23 @@ const bookmarks = new MobileBookmarks({
   },
 });
 
+// duopulse-271 (п.3, «с Windows переименования не синкронизируются»):
+// возврат приложения из фона — тоже тихий круг синка. Android замораживает
+// фонового воркера, «открыл» DuoPulse из недавних — это onResume, не рестарт:
+// круг на старте не случился, экран закладок можно не открывать — старые
+// названия висели, пока не поменяла сама мобильная. Kotlin дёргает хук из
+// onResume; троттлинг — как у экрана закладок (45 с), чтобы частые
+// переключения приложений не долбили облако кругами.
+{
+  let lastResumePullAt = 0;
+  (window as { __duopulseMobileSyncNow?: () => void }).__duopulseMobileSyncNow = () => {
+    const now = Date.now();
+    if (now - lastResumePullAt < 45_000) return;
+    lastResumePullAt = now;
+    void invoke("aila_sync_now").catch(() => undefined);
+  };
+}
+
 // ── История посещений (duopulse-156, паритет с десктопом): визиты видео-
 // вкладок пишет onTabActive ниже, страницы web-оверлея — хук
 // __duopulseVisit (Kotlin onPageFinished); лист «История» — из меню «⋮».

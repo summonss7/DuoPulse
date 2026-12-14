@@ -136,6 +136,17 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     MobileMediaHelper.onActivityResume()
+    // duopulse-271 (п.3, «переименовал на Windows — на телефоне старое»):
+    // возврат из фона — тихий круг синка закладок. «Открыл» DuoPulse из
+    // недавних — это onResume, не рестарт: круг на старте не случился, а
+    // фоновый воркер Android заморозил — переименования с десктопа лежали
+    // в облаке, пока не откроешь экран закладок (268). Хук с троттлингом —
+    // в UI-webview (mobile.ts), webview ещё не готов — тихо, стартовый
+    // круг и так делает restore.
+    try {
+      tauriWebView?.evaluateJavascript(
+        "window.__duopulseMobileSyncNow && window.__duopulseMobileSyncNow()", null)
+    } catch (e: Exception) { /* не смертельно */ }
   }
 
   // duopulse-217: window.DuopulseUi из UI-webview (виден и кросс-доменным

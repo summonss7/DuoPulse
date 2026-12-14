@@ -18,6 +18,7 @@ import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
 import type { TabInfo, TabsListResult } from "../bridge";
 import { t } from "../i18n";
+import { applyFavicon } from "./bmbar";
 import { onOverlayMenuAction, openOverlayMenu } from "./overlay-menu";
 import { dropBeforeId, tabReorder } from "./tab-drag";
 import { tabMenuDisabled } from "./tab-menu";
@@ -87,6 +88,16 @@ function render(): void {
         moon.innerHTML =
           '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.5A6 6 0 1 1 6.5 2.5a4.7 4.7 0 0 0 7 7z"/></svg>';
         el.append(moon);
+      }
+      if (!tab.incognito) {
+        // Иконка сайта во вкладке — как в Chrome (duopulse-271, п.2): конвейер
+        // закладочной строки (кэш Core, apex-фолбэки duopulse-268); инкогнито —
+        // вместо иконки значок-шпион (приватность), фавикона нет — только
+        // заголовок (пустой контейнер не занимает места, .tab-fav скрыт).
+        const fav = document.createElement("span");
+        fav.className = "tab-fav";
+        applyFavicon(fav, tab.url);
+        el.append(fav);
       }
       const title = document.createElement("span");
       title.className = "tab-title";
