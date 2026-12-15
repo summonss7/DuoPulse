@@ -6,6 +6,8 @@
 // duopulse-189: контекстные меню стали нативными popup'ами (ui_menu_open):
 // правый клик шлёт команду с payload, выбор возвращается событием
 // menu-action в панель — тест эмулирует выбор дёрганьем колбека listen.
+// duopulse-273: строке закладки добавлены «Открыть в новой вкладке/окне»
+// (паритет с чипом строки 268) — исполнение tabs.open / webapps.openEphemeral.
 import { describe, expect, it, vi } from "vitest";
 
 const { invokes, menuCbs } = vi.hoisted(() => ({
@@ -40,9 +42,19 @@ const bm = vi.hoisted(() => ({
   bookmarkUpdate: vi.fn(),
   favicon: vi.fn(),
 }));
+// duopulse-273: opentab/openwin строки панели — tabs.open / webapps.openEphemeral
+const tw = vi.hoisted(() => ({
+  tabsOpen: vi.fn(),
+  webappsEphemeral: vi.fn(),
+}));
 // events — карта контракта (duopulse-258: панель слушает history:changed)
 vi.mock("../bridge", () => ({
-  bridge: { history: bm, events: { historyChanged: "history:changed" } },
+  bridge: {
+    history: bm,
+    events: { historyChanged: "history:changed" },
+    tabs: { open: tw.tabsOpen },
+    webapps: { openEphemeral: tw.webappsEphemeral },
+  },
 }));
 import { canNestSections, openBmFolderPanel, panelReorder } from "./bm-folder-panel";
 
@@ -301,5 +313,57 @@ describe("duopulse-242: меню подпапки и вынос из вложе�
     input.value = "ИИ";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await vi.waitFor(() => expect(bm.groupRename).toHaveBeenCalledWith({ id: 19, name: "ИИ" }));
+  });
+});
+
+describe("duopulse-273: закладка в папке — «Открыть в новой вкладке/новом окне»", () => {
+  it("правый клик по строке — меню bmrow; opentab — вкладка и панель закрыта, openwin — ephemeral-окно с именем", async () => {
+    const groups = [
+      { id: 7, name: "Network", parentId: null, depth: 1, position: 1, sortBy: "manual", count: 1, isDefault: false },
+    ];
+    bm.groupList.mockImplementation(() => Promise.resolve({ groups }));
+    bm.bookmarkList.mockResolvedValue({
+      bookmarks: [{ url: "https://m.example/", title: "Документация", addedAt: 1 }],
+      total: 1,
+    });
+    bm.favicon.mockResolvedValue({ icon: null });
+    window.history.replaceState(null, "", "/?panel=bmfolder&group=7");
+    document.getElementById("bmFolder")!.replaceChildren();
+    openBmFolderPanel();
+    await vi.waitFor(() =>
+      expect(document.querySelector('.bm-row[data-url="https://m.example/"]')).toBeTruthy(),
+    );
+
+    // правый клик по строке закладки — нативное меню bmrow с адресом
+    document.querySelector(".bm-row[data-url]")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }),
+    );
+    expect(lastMenu()?.args.kind).toBe("bmrow");
+    expect(lastMenu()?.args.payload).toMatchObject({
+      url: "https://m.example/",
+      canNest: true,
+    });
+
+    // «Открыть в новой вкладке» — вкладка с адресом закладки (как средний
+    // клик), панель закрывается (ui_panel_close)
+    tw.tabsOpen.mockResolvedValue(undefined);
+    pickMenu({ menu: "bmrow", act: "opentab", url: "https://m.example/" });
+    await vi.waitFor(() =>
+      expect(tw.tabsOpen).toHaveBeenCalledWith({ url: "https://m.example/" }),
+    );
+    await vi.waitFor(() =>
+      expect([...invokes].some((i) => i.cmd === "ui_panel_close")).toBe(true),
+    );
+
+    // «Открыть в новом окне» — ephemeral-окно с url и именем закладки
+    // (пункт строит Core — здесь проверяем исполнение выбора панелью)
+    tw.webappsEphemeral.mockResolvedValue(undefined);
+    pickMenu({ menu: "bmrow", act: "openwin", url: "https://m.example/" });
+    await vi.waitFor(() =>
+      expect(tw.webappsEphemeral).toHaveBeenCalledWith({
+        url: "https://m.example/",
+        title: "Документация",
+      }),
+    );
   });
 });

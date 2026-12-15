@@ -35,6 +35,13 @@
 //  10) duopulse-268: меню bmchip «Открыть в новой вкладке» (активная вкладка
 //      с адресом) и «Открыть в новом окне» (ephemeral app-окно без установки:
 //      CDP-цель с адресом закладки; повтор — окно одно, фокус).
+//  11) duopulse-273 (жалоба «сверху такая кнопка есть, в папочках нету»):
+//      меню bmrow — та же пара пунктов у закладки ВНУТРИ папки: правый клик
+//      по строке панели поднимает нативное меню (#32768), исполнение —
+//      событием menu-action из панель-webview (как Core шлёт панельным
+//      меню): openwin — ephemeral-окно и панель закрылась (ui_panel_close,
+//      семантика «действие съело меню»); re-open панели → opentab — вкладка
+//      с адресом закладки.
 // Скриншоты: %TEMP%/duopulse-242-*.png.
 // Результат: e2e/bookmarks/bm-drag242-last-run.json (gitignore, рантайм).
 //
@@ -643,6 +650,153 @@ try {
     "«Открыть в новом окне»: ephemeral app-окно поднялось (CDP-цель), повтор — окно одно",
     !!winTargets && winAfter.length === winTargets.length && winAfter.length >= 1,
     JSON.stringify({ first: winTargets?.length ?? 0, after: winAfter.length }),
+  );
+
+  // --- 11. duopulse-273: меню bmrow — «Открыть в новой вкладке/новом окне»
+  // у закладки ВНУТРИ папки (жалоба: «те, что сверху, — есть, в папочках нету»).
+  // Факт нативного меню — окно #32768 (как фаза 7; перехват invoke невозможен);
+  // исполнение — событием menu-action ИЗ панель-webview (его слушает панель,
+  // Core шлёт панельным меню туда же). Порядок: openwin СНАЧАЛА — он закрывает
+  // панель (ui_panel_close, как клик по строке), opentab после re-open.
+  step("меню bmrow: правый клик по строке в папке — нативное меню; openwin/opentab");
+  let panelT11 = await (async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      return list.find((t) => t.type === "page" && new RegExp(`panel=bmfolder.*group=${work.id}`).test(t.url)) ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (!panelT11) {
+    await uiWs.evalIn(`(() => {
+      const w = [...document.querySelectorAll('#bmbar .bm-folder')].find(x => x.dataset.folder === String(${work.id}));
+      w?.click();
+      return 'ok';
+    })()`, false);
+    panelT11 = await waitFor(async () => {
+      try {
+        const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+        return list.find((t) => t.type === "page" && new RegExp(`panel=bmfolder.*group=${work.id}`).test(t.url)) ?? null;
+      } catch {
+        return null;
+      }
+    }, 15000);
+  }
+  check("панель «Работы» снова открыта (строка «Задача 2» в папке)", !!panelT11, panelT11?.url ?? "не дождались");
+  const panelWs11 = panelT11 ? connect(panelT11.webSocketDebuggerUrl) : null;
+  if (panelWs11) await panelWs11.send("Runtime.enable").catch(() => {});
+  const row11 = await waitFor(
+    () => panelWs11.evalIn(`(() => [...document.querySelectorAll('.bm-row[data-url]')].some(x => x.dataset.url === 'https://w2.example/') ? 1 : null)()`, false).then((v) => v ?? null),
+    12000,
+  );
+  let menu273 = "no-panel";
+  if (panelWs11 && row11 === 1) {
+    menu273 = await panelWs11.evalIn(`(() => {
+      const row = [...document.querySelectorAll('.bm-row[data-url]')].find(x => x.dataset.url === 'https://w2.example/');
+      const r = row.getBoundingClientRect();
+      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: Math.round(r.left + 4), clientY: Math.round(r.top + 4) });
+      row.dispatchEvent(ev);
+      return ev.defaultPrevented ? 'ok' : 'not-prevented';
+    })()`, false);
+  }
+  await sleep(1200); // popup материализуется в отдельном потоке
+  const menuWin273 = await run("powershell", [
+    "-NoProfile",
+    "-File",
+    path.join(ROOT, "e2e", "bookmarks", "dp242-menu.ps1"),
+    "-ProcId",
+    String(app.pid),
+    "-Mode",
+    "items",
+  ]).catch(() => "");
+  await run("powershell", ["-NoProfile", "-File", path.join(ROOT, "e2e", "bookmarks", "dp242-menu.ps1"), "-ProcId", String(app.pid), "-Mode", "close"]).catch(() => {});
+  await sleep(600);
+  check(
+    "правый клик по строке в папке — нативное меню bmrow открылось (#32768)",
+    menu273 === "ok" && String(menuWin273).includes("MENU hwnd"),
+    JSON.stringify({ menu273, menuWin273: String(menuWin273).trim() }),
+  );
+  // «Открыть в новом окне» — ephemeral-окно с адресом закладки ИЗ ПАПКИ;
+  // панель при этом закрылась (ui_panel_close — семантика «действие съело меню»)
+  const wins273before = await (async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      return list.filter((t) => t.type === "page" && /^https?:\/\/w2\.example\//.test(t.url));
+    } catch {
+      return null;
+    }
+  })();
+  if (panelWs11 && row11 === 1) {
+    await panelWs11.evalIn(
+      `window.__TAURI_INTERNALS__.invoke('plugin:event|emit', ${JSON.stringify({
+        event: "menu-action",
+        payload: { menu: "bmrow", act: "openwin", url: "https://w2.example/" },
+      })})`,
+    );
+  }
+  const win273 = await waitFor(async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      return list.find((t) => t.type === "page" && /^https?:\/\/w2\.example\//.test(t.url)) ?? null;
+    } catch {
+      return null;
+    }
+  }, 15000);
+  await sleep(1200); // ui_panel_close доезжает до Core
+  const panelGone273 = await (async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      return list.filter((t) => /panel=bmfolder/.test(t.url)).length;
+    } catch {
+      return -1;
+    }
+  })();
+  check(
+    "«Открыть в новом окне» из папки: ephemeral-окно поднялось, панель закрылась",
+    !!win273 && !(wins273before ?? []).length && panelGone273 === 0,
+    JSON.stringify({ win: win273?.url ?? null, before: wins273before?.length ?? "?", panelTargets: panelGone273 }),
+  );
+  // «Открыть в новой вкладке» — панель открываем заново (openwin её закрыл)
+  await uiWs.evalIn(`(() => {
+    const w = [...document.querySelectorAll('#bmbar .bm-folder')].find(x => x.dataset.folder === String(${work.id}));
+    w?.click();
+    return 'ok';
+  })()`, false);
+  const panelT11b = await waitFor(async () => {
+    try {
+      const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+      return list.find((t) => t.type === "page" && new RegExp(`panel=bmfolder.*group=${work.id}`).test(t.url)) ?? null;
+    } catch {
+      return null;
+    }
+  }, 15000);
+  const panelWs11b = panelT11b ? connect(panelT11b.webSocketDebuggerUrl) : null;
+  if (panelWs11b) await panelWs11b.send("Runtime.enable").catch(() => {});
+  const row11b = await waitFor(
+    () => panelWs11b.evalIn(`(() => [...document.querySelectorAll('.bm-row[data-url]')].some(x => x.dataset.url === 'https://w2.example/') ? 1 : null)()`, false).then((v) => v ?? null),
+    12000,
+  );
+  const tabs273before = await uiWs.evalIn(`window.__duopulse.tabs.list()`);
+  if (panelWs11b && row11b === 1) {
+    await panelWs11b.evalIn(
+      `window.__TAURI_INTERNALS__.invoke('plugin:event|emit', ${JSON.stringify({
+        event: "menu-action",
+        payload: { menu: "bmrow", act: "opentab", url: "https://w2.example/" },
+      })})`,
+    );
+  }
+  const tab273 = await waitFor(async () => {
+    try {
+      const tl = await uiWs.evalIn(`window.__duopulse.tabs.list()`);
+      return tl?.tabs.some((t) => t.url === "https://w2.example/") ? tl : null;
+    } catch {
+      return null;
+    }
+  }, 10000);
+  check(
+    "«Открыть в новой вкладке» из папки: вкладка с адресом закладки",
+    !!tab273 && !!tabs273before && tab273.tabs.length === tabs273before.tabs.length + 1,
+    JSON.stringify({ before: tabs273before?.tabs.length ?? "?", after: tab273?.tabs.length ?? "?", row: row11b ?? null }),
   );
 
   // --- скриншот бара ------------------------------------------------------------

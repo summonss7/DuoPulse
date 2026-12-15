@@ -594,3 +594,73 @@ describe("MobileBookmarks: лист-ввод вместо инлайн (duopulse
     inst.closeView();
   });
 });
+
+// ── duopulse-273: паритет с десктопом — закладка ВНУТРИ папки тоже имеет
+// long-press меню с «Открыть в новой вкладке» (десктоп получил те же пункты
+// в контекстном меню строки панели папки; жалоба Артёма была про десктоп,
+// «в мобильной приведи в соответствие»). Проверяем вид группы: pointerdown
+// → LONG_PRESS_MS → лист меню; выбор «Открыть в новой вкладке» закрывает
+// экран и открывает адрес (host.open = navigate(url, newTab)).
+describe("MobileBookmarks: long-press закладки в виде папки (duopulse-273)", () => {
+  const groups273 = [
+    { id: 1, name: "Избранное", position: 0, sortBy: "manual", isDefault: true, count: 0, parentId: null, depth: 1 },
+    { id: 2, name: "Море", position: 1, sortBy: "manual", isDefault: false, count: 1, parentId: null, depth: 1 },
+  ];
+  const api273 = () => ({
+    history: {
+      groupList: vi.fn().mockResolvedValue({ groups: groups273 }),
+      bookmarkList: vi.fn().mockImplementation(({ groupId }: { groupId: number | null }) =>
+        Promise.resolve(
+          groupId === 2
+            ? { bookmarks: [bm("https://tide.example/", "Прилив", 5)], total: 1 }
+            : { bookmarks: [], total: 0 },
+        ),
+      ),
+    },
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    document.body.innerHTML = `
+      <div id="mobile">
+        <div id="mUrlrow"><input id="mOmnibox"><button id="mGo"></button></div>
+        <main class="m-content">
+          <section id="mStart"><p class="m-hint"></p></section>
+        </main>
+      </div>`;
+  });
+
+  it("вид папки: long-press строки — меню с «Открыть в новой вкладке», выбор открывает адрес", async () => {
+    const opened: string[] = [];
+    const inst = new MobileBookmarks(
+      { currentVideo: () => null, open: (u: string) => opened.push(u), note: () => {} },
+      api273() as unknown as ConstructorParameters<typeof MobileBookmarks>[1],
+    );
+    await inst.openGroup(2); // внутри папки «Море»
+    const dbg = (window as unknown as { __bmDebug: () => { sel: unknown } }).__bmDebug();
+    expect(dbg.sel).toBe(2);
+    const row = [...document.querySelectorAll<HTMLElement>(".m-bm-row")].find(
+      (r) => r.dataset.url === "https://tide.example/",
+    )!;
+    expect(row).toBeTruthy(); // закладка отрисована в виде папки
+
+    // long-press (350 мс) — лист меню закладки открывается
+    row
+      .querySelector<HTMLElement>(".m-bm-main")!
+      .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 450));
+    const items = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].map(
+      (b) => b.textContent,
+    );
+    expect(items.join("\n")).toContain("Открыть в новой вкладке");
+
+    // выбор — экран закрывается, адрес открывается (как navigate(url, true))
+    const open = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find((b) =>
+      b.textContent?.includes("Открыть в новой вкладке"),
+    )!;
+    open.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(opened).toEqual(["https://tide.example/"]);
+    expect(document.querySelector(".m-sheet-item")).toBeNull(); // лист закрыт
+    inst.closeView();
+  });
+});

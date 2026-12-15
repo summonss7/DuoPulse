@@ -33,6 +33,10 @@
 // — в открытую папку/соседку/на уровень выше. Правый клик по подпапке — меню
 // bmsub: «Переименовать…» / «Переместить на уровень выше» / «Удалить папку»
 // (жалоба Артёма: «перетащил папку левее — зашла внутрь, назад не достать»).
+// duopulse-273: меню строки закладки получило «Открыть в новой вкладке» и
+// «Открыть в новом окне» — паритет с чипом строки (268; жалоба Артёма: «те,
+// что сверху, — есть, в папочках — нету»); исполнение то же, что средний
+// клик (вкладка) и webapps.open_ephemeral (окно без хрома), панель закрывается.
 // Группа — из ?group=<id> (передал открывший, ui_panel_open query).
 import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
@@ -349,6 +353,25 @@ export function initBmFolderPanel(): void {
     }
     const url = typeof a.url === "string" ? a.url : "";
     if (!url) return;
+    // duopulse-273: «Открыть в новой вкладке» и «Открыть в новом окне» — как у
+    // чипа строки (268, жалоба Артёма: «вверху такая кнопка есть, в папочках
+    // нету»): вкладка — tabs.open, окно — окно приложения без хрома
+    // (webapps.open_ephemeral, установленному сайту — его окно); панель
+    // закрывается, как после клика/среднего клика по строке.
+    if (a.act === "opentab") {
+      void bridge.tabs
+        .open({ url })
+        .then(closePanel)
+        .catch(err);
+      return;
+    }
+    if (a.act === "openwin") {
+      void bridge.webapps
+        .openEphemeral({ url, title: bmTitleByUrl.get(url) ?? "" })
+        .then(closePanel)
+        .catch(err);
+      return;
+    }
     if (a.act === "rename") {
       const row = [...panel().querySelectorAll<HTMLElement>(".bm-row[data-url]")].find(
         (el) => el.dataset.url === url,

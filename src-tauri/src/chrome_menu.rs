@@ -27,7 +27,9 @@
 //! «bmbar:sort:<режим>» (сортировка чипов строки) и
 //! «bmgroup:sort:<id группы>:<режим>» (живая сортировка папки) — duopulse-219,
 //! а также меню ПАНЕЛИ папки: «bmrow:section» / «bmrow:rename:<url>» /
-//! «bmrow:delete:<url>» / «bmsection:new» (duopulse-189) и меню подпапки
+//! «bmrow:delete:<url>» / «bmrow:opentab:<url>» / «bmrow:openwin:<url>»
+//! (duopulse-273 — паритет открытия с чипом строки 268) /
+//! «bmsection:new» (duopulse-189) и меню подпапки
 //! «bmsub:rename:<id>» / «bmsub:up:<id>» / «bmsub:delete:<id>» (duopulse-242)
 //! — их выбор
 //! уходит не в UI-webview, а в панель-webview (emit_to chrome-panel).
@@ -276,11 +278,35 @@ fn build_bmbar_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
 /// потолок, «Удалить закладку» выходил за нижнюю границу панель-webview и
 /// прятался за видео вкладки («прячется за видео на Ютубе»). Нативный popup
 /// (шаблон 086) живёт системным окном поверх всех webview — обрезки нет в
-/// принципе. Состав: «Создать раздел…» (если дерево позволяет), «Переименовать…»,
-/// «Удалить закладку»; адрес — в id пункта, выбор возвращается панель-webview.
+/// принципе. Состав: «Открыть в новой вкладке» и «Открыть в новом окне»
+/// первыми (duopulse-273 — паритет с чипом строки 268: жалоба Артёма
+/// «вверху такая кнопка есть, в папочках нету»), затем «Создать раздел…»
+/// (если дерево позволяет), «Переименовать…», «Удалить закладку»; адрес —
+/// в id пункта, выбор возвращается панель-webview.
 fn build_bmrow_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, String> {
     let menu = Menu::new(app).map_err(|e| format!("меню: {e}"))?;
     let url = payload.get("url").and_then(Value::as_str).unwrap_or("");
+    // duopulse-273: закладке в папке — те же пункты открытия, что чипу строки
+    // (268): новая вкладка (tabs_open) и окно приложения без хрома
+    // (webapps.open_ephemeral — без установки, как app-окна Chrome).
+    menu.append(&item(
+        app,
+        &format!("bmrow:opentab:{url}"),
+        "Открыть в новой вкладке",
+        true,
+        None,
+    )?)
+    .map_err(|e| format!("меню: {e}"))?;
+    menu.append(&item(
+        app,
+        &format!("bmrow:openwin:{url}"),
+        "Открыть в новом окне",
+        true,
+        None,
+    )?)
+    .map_err(|e| format!("меню: {e}"))?;
+    menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
+        .map_err(|e| format!("меню: {e}"))?;
     if payload.get("canNest").and_then(Value::as_bool).unwrap_or(false) {
         menu.append(&item(app, "bmrow:section", "Создать раздел…", true, None)?)
             .map_err(|e| format!("меню: {e}"))?;
@@ -802,6 +828,12 @@ pub fn emit_action(app: &AppHandle, id: &str) {
         serde_json::json!({ "menu": "bmrow", "act": "rename", "url": url })
     } else if let Some(url) = id.strip_prefix("bmrow:delete:") {
         serde_json::json!({ "menu": "bmrow", "act": "delete", "url": url })
+    } else if let Some(url) = id.strip_prefix("bmrow:opentab:") {
+        // duopulse-273: паритет с bmchip (268) — «открыть в новой вкладке /
+        // новом окне» и у закладок внутри папок (выбор — в панель-webview)
+        serde_json::json!({ "menu": "bmrow", "act": "opentab", "url": url })
+    } else if let Some(url) = id.strip_prefix("bmrow:openwin:") {
+        serde_json::json!({ "menu": "bmrow", "act": "openwin", "url": url })
     } else if id == "bmsection:new" {
         serde_json::json!({ "menu": "bmsection", "act": "section" })
     } else if let Some(g) = id.strip_prefix("bmsub:rename:") {
