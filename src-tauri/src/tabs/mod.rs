@@ -571,7 +571,7 @@ impl TabManager {
     /// Закрытие последней инкогнито-вкладки чистит данные изолированной
     /// среды (карточка duopulse-096; best effort — см. incognito_data_dir).
     pub fn close(&self, app: &AppHandle, id: &str) -> Result<TabsListResult, String> {
-        let was_last_incognito = {
+        let (was_last_incognito, standby) = {
             let mut st = self.state.lock().expect("tabs: лок не отравлен");
             let index = st
                 .tabs
@@ -590,7 +590,14 @@ impl TabManager {
                     _ => Some(a),
                 };
             }
-            entry.incognito && !st.tabs.iter().any(|t| t.incognito)
+            // Каким стал новый активный (duopulse-275): close переводит соседа
+            // в активные МИМО activate — ленивый (webview не создан) и спящий
+            // не готовы к показу, состояние чинится после снятия лока ниже.
+            let standby = st
+                .active
+                .and_then(|i| st.tabs.get(i))
+                .map(|t| (t.id.clone(), t.lazy, t.sleeping));
+            (entry.incognito && !st.tabs.iter().any(|t| t.incognito), standby)
         };
         // Закрыта вкладка-владелец HTML-fullscreen (карточка 062) — выходим
         // из fullscreen: вебview уничтожается и события выхода можно не ждать.
@@ -621,6 +628,26 @@ impl TabManager {
             });
         }
         self.apply_visibility(app);
+        // Новый активный обязан быть готов к показу (duopulse-275): ленивый
+        // сосед восстановленной сессии материализуем — иначе контент пуст до
+        // Enter в адресной строке (жалоба «страница не подгружается»);
+        // спящего будим — close не проходит через activate с его Resume.
+        if let Some((active_id, lazy, sleeping)) = standby {
+            if sleeping {
+                if let Err(e) = self.wake_by_id(app, &active_id) {
+                    eprintln!("tabs: пробуждение активной после закрытия: {e}");
+                }
+            }
+            if lazy {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let manager = app.state::<TabManager>();
+                    if let Err(e) = manager.materialize(&app, &active_id) {
+                        eprintln!("tabs: материализация активной после закрытия: {e}");
+                    }
+                });
+            }
+        }
         Ok(self.finish(app))
     }
 

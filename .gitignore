@@ -57,6 +57,8 @@ e2e/perf/p08-trace-last.json
 
 # Рантайм-артефакт стенда памяти вкладок (e2e/tabs/mem-hang-probe.mjs, duopulse-115)
 e2e/tabs/mem-hang-last-run.json
+# Рантайм-артефакт стенда ленивых/спящих вкладок (e2e/tabs/lazy-wake-smoke.mjs, duopulse-275)
+e2e/tabs/lazy-wake-last-run.json
 e2e/subtitles/ass-last-run.json
 e2e/subtitles/ass-last-run.png
 

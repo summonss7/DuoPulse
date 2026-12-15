@@ -2402,11 +2402,27 @@ fn history_bmbar_reorder(
     res
 }
 
+/// nav.reload: перезагрузка активной вкладки. Ленивая вкладка восстановленной
+/// сессии (задача 1.6) — webview ещё не создан, eval некуда; кнопка «обновить»
+/// на непрогруженной странице обязана загружать её (duopulse-275: раньше
+/// молчала — «кнопочка перезагрузки не работает») — материализуем по
+/// сохранённому URL (создание webview — фоновой задачей, как tabs.activate:
+/// round-trip нельзя держать на потоке цикла событий, см. tabs::open).
 #[tauri::command]
-fn nav_reload(
+async fn nav_reload(
     app: AppHandle,
     manager: tauri::State<'_, crate::tabs::TabManager>,
 ) -> Result<(), String> {
+    if manager.active_is_lazy() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let manager = app.state::<crate::tabs::TabManager>();
+            if let Err(e) = manager.materialize_active(&app) {
+                eprintln!("tabs: reload ленивой вкладки: {e}");
+            }
+        });
+        return Ok(());
+    }
     eval_active(&app, &manager, "location.reload()")
 }
 
@@ -2426,7 +2442,8 @@ fn eval_active(
 ) -> Result<(), String> {
     match manager.active_webview(app) {
         // Ленивая вкладка сессии (задача 1.6): документа и истории ещё нет —
-        // back/forward/reload по ней нечего делать, это не ошибка.
+        // back/forward по ней нечего делать, это не ошибка (reload уходит
+        // материализацией раньше, duopulse-275).
         None if manager.active_is_lazy() => Ok(()),
         None => Err("активной вкладки нет".to_string()),
         Some(wv) => wv.eval(js).map_err(|e| format!("eval: {e}")),
