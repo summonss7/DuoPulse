@@ -270,4 +270,72 @@ mod tests {
         ));
         assert!(!is_docx_cache_path(""));
     }
+
+    /// Рекурсивный сбор .rs-файлов каталога (для аудита JNI-хелперов).
+    fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// duopulse-274: каждый Kotlin-хелпер, зовущийся из Rust по имени через
+    /// JNI (app_class(env, context, dev.duopulse.mobile.X)), обязан иметь
+    /// -keep-правило в gen/android/app/proguard-rules.pro — без Java-ссылок
+    /// R8 вырезает класс в release (грабля 083/102/…/264: у MobileDocxHelper
+    /// забыли — каждый старт release-APK тостил «DOCX: helper: Java exception
+    /// was thrown»). Аудит идёт по исходникам: новый хелпер без keep роняет
+    /// тест сразу, а не в поле у Артёма.
+    #[test]
+    fn jni_helpers_have_proguard_keeps() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut sources = Vec::new();
+        rust_sources(&manifest.join("src"), &mut sources);
+        assert!(!sources.is_empty(), "исходники crate найдены");
+        // паттерн собирается из кусков: цельный в литерале — и тест находил
+        // бы сам себя (needle, этот комментарий, format ниже)
+        let pkg = "dev.duopulse.";
+        let sub = "mobile.";
+        let needle = format!("\"{pkg}{sub}");
+        let mut referenced: Vec<String> = Vec::new();
+        for path in &sources {
+            let Ok(code) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let mut rest = code.as_str();
+            while let Some(pos) = rest.find(&needle) {
+                let after = &rest[pos + needle.len()..];
+                let Some(end) = after.find('"') else {
+                    break;
+                };
+                let class = format!("{pkg}{sub}{}", &after[..end]);
+                if !referenced.contains(&class) {
+                    referenced.push(class);
+                }
+                rest = &rest[pos + needle.len() + end..];
+            }
+        }
+        assert!(
+            referenced.iter().any(|c| c.ends_with("MobileDocxHelper")),
+            "аудит видит классы из src/"
+        );
+        let proguard =
+            std::fs::read_to_string(manifest.join("gen/android/app/proguard-rules.pro"))
+                .expect("proguard-rules.pro доступен");
+        for class in &referenced {
+            let keep = format!("-keep class {class} ");
+            assert!(
+                proguard.contains(&keep),
+                "JNI-хелпер {class} зовётся из Rust, но не имеет -keep в \
+                 proguard-rules.pro — R8 вырежет его в release"
+            );
+        }
+    }
 }

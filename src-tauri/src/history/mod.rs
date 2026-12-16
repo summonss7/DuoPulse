@@ -264,6 +264,44 @@ impl HistoryStore {
         if !has_column(&conn, "sync_tombstones", "renamed_to")? {
             conn.execute("ALTER TABLE sync_tombstones ADD COLUMN renamed_to TEXT", [])?;
         }
+        // duopulse-274: у существующих закладок, добавленных при
+        // непросмотренных уведомлениях YouTube, срезаем префикс «(N) » и
+        // поднимаем updated_at — свежая правка выигрывает слияние синка
+        // (LWW, duopulse-111) и уезжает на другие машины уже очищенной,
+        // вытесняя там загрязнённый заголовок. Идемпотентно: чистые
+        // заголовки под шаблон не попадают.
+        {
+            let now = now_ms();
+            let dirty: Vec<(i64, String)> = {
+                let mut stmt = conn
+                    .prepare("SELECT id, title FROM bookmarks WHERE title LIKE '(%'")?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows.into_iter()
+                    .filter_map(|(id, title)| {
+                        let clean = strip_notification_prefix(&title);
+                        if clean != title {
+                            Some((id, clean.to_string()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+            for (id, clean) in dirty {
+                conn.execute(
+                    "UPDATE bookmarks SET title = ?1, updated_at = ?3 WHERE id = ?2",
+                    rusqlite::params![clean, id, now],
+                )?;
+                conn.execute(
+                    "UPDATE search SET title = ?1 WHERE source = 'bookmark' AND ref = ?2",
+                    rusqlite::params![clean, id],
+                )?;
+            }
+        }
         // Миграция плоского списка (карточка duopulse-058): групп ещё не было —
         // создаётся «Избранное» (is_default, туда же падают Ctrl+D и звёздочка
         // без выбора) и все существующие закладки становятся её членами в
@@ -715,6 +753,11 @@ impl HistoryStore {
         member: Option<i64>,
         added_at: i64,
     ) -> Result<(i64, bool), String> {
+        // duopulse-274: заголовок приходит из document.title активной
+        // вкладки — срезаем счётчик уведомлений «(N) », чтобы закладка не
+        // наследовала его (единая точка: звёздочка/Ctrl+D, меню, история,
+        // мобильная ветка и импорт профиля)
+        let title = strip_notification_prefix(title);
         let existing: Option<i64> = tx
             .query_row("SELECT id FROM bookmarks WHERE url = ?1", [url], |r| {
                 r.get(0)
@@ -1890,6 +1933,10 @@ impl HistoryStore {
             if url.is_empty() {
                 continue;
             }
+            // duopulse-274: старая версия на другой машине могла положить в
+            // облако заголовок со счётчиком уведомлений «(N) » — принимаем
+            // его уже очищенным, чтобы мусор не возвращался кругами синка
+            let rtitle = strip_notification_prefix(&b.title);
             if deleted_at(&tomb, TOMBSTONE_BOOKMARK, url).is_some_and(|d| d > b.added_at) {
                 continue;
             }
@@ -1919,15 +1966,15 @@ impl HistoryStore {
                     // название, каждая сторона держала своё.
                     let now = now_ms();
                     let future = b.updated_at > now + SKEW_ALLOW_MS;
-                    if !future && b.updated_at > updated && b.title != title {
+                    if !future && b.updated_at > updated && rtitle != title {
                         tx.execute(
                             "UPDATE bookmarks SET title = ?1, updated_at = ?2 WHERE id = ?3",
-                            rusqlite::params![b.title, b.updated_at, id],
+                            rusqlite::params![rtitle, b.updated_at, id],
                         )
                         .map_err(err_sql)?;
                         tx.execute(
                             "UPDATE search SET title = ?1 WHERE source = 'bookmark' AND ref = ?2",
-                            rusqlite::params![b.title, id],
+                            rusqlite::params![rtitle, id],
                         )
                         .map_err(err_sql)?;
                         stats.applied += 1;
@@ -1938,13 +1985,13 @@ impl HistoryStore {
                     tx.execute(
                         "INSERT INTO bookmarks(url, title, added_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4)",
-                        rusqlite::params![url, b.title, b.added_at, b.updated_at],
+                        rusqlite::params![url, rtitle, b.added_at, b.updated_at],
                     )
                     .map_err(err_sql)?;
                     let id = tx.last_insert_rowid();
                     tx.execute(
                         "INSERT INTO search(title, url, source, ref) VALUES (?1, ?2, 'bookmark', ?3)",
-                        rusqlite::params![b.title, url, id],
+                        rusqlite::params![rtitle, url, id],
                     )
                     .map_err(err_sql)?;
                     stats.applied += 1;
@@ -2403,6 +2450,38 @@ pub enum GroupFilter {
 pub const TOMBSTONE_BOOKMARK: &str = "bookmark";
 pub const TOMBSTONE_GROUP: &str = "group";
 pub const TOMBSTONE_MEMBER: &str = "member";
+
+/// duopulse-274: YouTube (и другие сайты) вешают на document.title счётчик
+/// непросмотренных уведомлений — префикс «(N) » (бейдж колокольчика; как в
+/// заголовке вкладки Chrome). Добавленная в это время закладка наследовала
+/// мусорный префикс («(3) Название — YouTube»). Срезаем РОВНО ОДИН ведущий
+/// «(<1–3 цифры>)» перед пробелом: счётчик уведомлений реально не дорастает
+/// до четырёх знаков, поэтому настоящие названия, начинающиеся с года в
+/// скобках («(1999) год…»), не задеты; срез один — страница каждый раз
+/// переписывает заголовок целиком, наложений двух префиксов не бывает.
+fn strip_notification_prefix(title: &str) -> &str {
+    let Some(rest) = title.strip_prefix('(') else {
+        return title;
+    };
+    let Some(close) = rest.find(')') else {
+        return title;
+    };
+    let digits = &rest[..close];
+    if digits.is_empty()
+        || digits.len() > 3
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return title;
+    }
+    let after = &rest[close + 1..];
+    let trimmed = after.trim_start();
+    // префикс обязан отделяться пробелом и оставлять непустой заголовок —
+    // «(500)Days» без пробела и «(1) » без названия не срезаем
+    if trimmed.len() == after.len() || trimmed.is_empty() {
+        return title;
+    }
+    trimmed
+}
 
 /// Ключ надгробия снятия членства: группы в документе адресуются именами,
 /// закладки — url; разделитель ␟ (U+001F) в именах и url не встречается.
@@ -3297,6 +3376,219 @@ mod tests {
             "третий — снова добавить"
         );
         assert!(store.is_bookmarked(url));
+    }
+
+    /// duopulse-274: updated_at закладки напрямую из БД (строка списка его
+    /// не несёт, а миграция/синк поднимают именно его).
+    fn bookmark_updated_at(store: &HistoryStore, url: &str) -> i64 {
+        let conn = store.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT updated_at FROM bookmarks WHERE url = ?1",
+            [url],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// duopulse-274: срез счётчика уведомлений «(N) » из заголовков
+    /// закладок. Один префикс, 1–3 цифры, за ним обязан быть пробел —
+    /// названия вроде «(1999) год…» (год) не задеты.
+    #[test]
+    fn notification_prefix_rules() {
+        let f = strip_notification_prefix;
+        // счётчик YouTube перед названием — срезается, суффикс сайта живёт
+        assert_eq!(f("(1) Песня — YouTube"), "Песня — YouTube");
+        assert_eq!(f("(15) Видео № 300"), "Видео № 300");
+        // неразрывный пробел после скобки — тоже префикс
+        assert_eq!(f("(2)\u{00A0}Заголовок"), "Заголовок");
+        // срез ровно один: название, начинающееся со скобок, пережило
+        // счётчик поверх него
+        assert_eq!(f("(3) (500) дней лета — YouTube"), "(500) дней лета — YouTube");
+        // год в скобках (4 цифры) и глубинные скобки — не префикс
+        assert_eq!(f("(1999) год — рецензия"), "(1999) год — рецензия");
+        assert_eq!(f("Название (3) с цифрами"), "Название (3) с цифрами");
+        // без цифр/закрывающей/пробела и пустой остаток — не трогаем
+        assert_eq!(f("(без цифр) название"), "(без цифр) название");
+        assert_eq!(f("(1)без пробела"), "(1)без пробела");
+        assert_eq!(f("(1) "), "(1) ");
+        assert_eq!(f("Обычное название"), "Обычное название");
+    }
+
+    /// duopulse-274: добавление закладки (звёздочка/Ctrl+D/история/мобильная
+    /// ветка — все пути через bookmark_add_tx) не наследует «(N) ».
+    #[test]
+    fn bookmark_add_strips_notification_prefix() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        store
+            .bookmark_add_to("https://www.youtube.com/watch?v=a", "(4) Видео — YouTube", None)
+            .unwrap();
+        store
+            .toggle_bookmark("https://www.youtube.com/watch?v=b", "(12)\u{00A0}Клип — YouTube")
+            .unwrap();
+        let (marks, _) = store.bookmark_list("", GroupFilter::All, 0, 100).unwrap();
+        for m in &marks {
+            assert!(
+                !m.title.starts_with('('),
+                "заголовок без префикса счётчика: {m:?}"
+            );
+        }
+        assert!(marks.iter().any(|m| m.title == "Видео — YouTube"));
+        assert!(marks.iter().any(|m| m.title == "Клип — YouTube"));
+        // индекс поиска тоже чист
+        assert!(store.search("видео youtube", 8).unwrap().iter().any(|h| h
+            .source
+            == HistorySource::Bookmark));
+        // пустой заголовок по-прежнему сохраняет прежний
+        store
+            .bookmark_add_to("https://www.youtube.com/watch?v=a", "", None)
+            .unwrap();
+        assert_eq!(
+            store
+                .bookmark_list("", GroupFilter::All, 0, 100)
+                .unwrap()
+                .0
+                .iter()
+                .find(|m| m.url == "https://www.youtube.com/watch?v=a")
+                .unwrap()
+                .title,
+            "Видео — YouTube"
+        );
+    }
+
+    /// duopulse-274: миграция существующих закладок при открытии профиля —
+    /// префикс срезан, updated_at поднят (правка уезжает синком на другие
+    /// машины и вытесняет там грязный заголовок), индекс обновлён, чистые
+    /// строки не тронуты, повторное открытие ничего не меняет.
+    #[test]
+    fn migration_strips_notification_prefix_in_existing_bookmarks() {
+        let dir = std::env::temp_dir().join(format!("duopulse-274-migrate-{}", std::process::id()));
+        let path = dir.join("duopulse.db");
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            // данные старой версии: добавлены при непросмотренных
+            // уведомлениях, updated_at = added_at («никогда не правились»)
+            let store = HistoryStore::open(&dir).unwrap();
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO bookmarks(url, title, added_at, updated_at)
+                 VALUES ('https://yt.example/1', '(5) Видео — YouTube', 1000, 1000),
+                        ('https://yt.example/2', 'Чистый заголовок', 2000, 2000);
+                 INSERT INTO search(title, url, source, ref)
+                 VALUES ('(5) Видео — YouTube', 'https://yt.example/1', 'bookmark',
+                         (SELECT id FROM bookmarks WHERE url = 'https://yt.example/1'));",
+            )
+            .unwrap();
+        }
+        let store = HistoryStore::open(&dir).unwrap();
+        let (marks, _) = store.bookmark_list("", GroupFilter::All, 0, 100).unwrap();
+        let polluted = marks.iter().find(|m| m.url == "https://yt.example/1").unwrap();
+        assert_eq!(polluted.title, "Видео — YouTube", "префикс срезан");
+        assert!(
+            bookmark_updated_at(&store, "https://yt.example/1") > 1000,
+            "updated_at поднят для синка"
+        );
+        let clean = marks.iter().find(|m| m.url == "https://yt.example/2").unwrap();
+        assert_eq!(clean.title, "Чистый заголовок");
+        assert_eq!(
+            bookmark_updated_at(&store, "https://yt.example/2"),
+            2000,
+            "чистая строка не тронута"
+        );
+        // индекс обновлён: старый текст с префиксом больше не ищется
+        assert!(store.search("видео youtube", 8).unwrap().iter().any(|h| h
+            .source
+            == HistorySource::Bookmark));
+        // идемпотентность: повторное открытие не поднимает время заново
+        let bumped = bookmark_updated_at(&store, "https://yt.example/1");
+        drop(store);
+        let store = HistoryStore::open(&dir).unwrap();
+        assert_eq!(
+            bookmark_updated_at(&store, "https://yt.example/1"),
+            bumped
+        );
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(dir.join("duopulse.db-wal"));
+        let _ = std::fs::remove_file(dir.join("duopulse.db-shm"));
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// duopulse-274: облачный документ старой версии несёт заголовок с «(N) »
+    /// — приёмник пишет очищенным (и апдейт существующей, и вставку новой),
+    /// иначе мусор возвращался бы кругами синка от ещё не обновлённых машин.
+    #[test]
+    fn sync_doc_from_old_version_arrives_without_prefix() {
+        let receiver = HistoryStore::open_in_memory().unwrap();
+        // локальная закладка со свежим заголовком: грязный облачный титул
+        // моложе, но пишется уже очищенным — как локальный, апдейта нет
+        receiver
+            .bookmark_add_to("https://yt.example/1", "Видео — YouTube", None)
+            .unwrap();
+        {
+            let conn = receiver.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE bookmarks SET updated_at = 1000 WHERE url = 'https://yt.example/1'",
+                [],
+            )
+            .unwrap();
+        }
+        // существующая и новая — обе с префиксом счётчика из облака
+        let doc = BookmarkSyncDoc {
+            v: 1,
+            bookmarks: vec![
+                SyncBookmark {
+                    url: "https://yt.example/1".into(),
+                    title: "(5) Видео — YouTube".into(),
+                    added_at: 900,
+                    updated_at: 5000,
+                    groups: vec![],
+                    members: vec![],
+                },
+                SyncBookmark {
+                    url: "https://yt.example/2".into(),
+                    title: "(7) Клип — YouTube".into(),
+                    added_at: 950,
+                    updated_at: 5000,
+                    groups: vec![],
+                    members: vec![],
+                },
+            ],
+            groups: vec![],
+            tombstones: vec![],
+        };
+        receiver.merge_sync_doc(&doc).unwrap();
+        let (marks, _) = receiver.bookmark_list("", GroupFilter::All, 0, 100).unwrap();
+        assert!(marks.iter().all(|m| !m.title.starts_with('(')));
+        assert!(marks.iter().any(|m| m.url == "https://yt.example/2"
+            && m.title == "Клип — YouTube"), "новая вставлена очищенной");
+        // мигрированная правка уезжает дальше синком уже без префикса:
+        // приёмник с грязной локальной строкой принимает чистый титул
+        let dirty = HistoryStore::open_in_memory().unwrap();
+        {
+            let conn = dirty.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO bookmarks(url, title, added_at, updated_at)
+                 VALUES ('https://yt.example/1', '(5) Видео — YouTube', 900, 900);
+                 INSERT INTO search(title, url, source, ref)
+                 VALUES ('(5) Видео — YouTube', 'https://yt.example/1', 'bookmark',
+                         (SELECT id FROM bookmarks WHERE url = 'https://yt.example/1'));",
+            )
+            .unwrap();
+        }
+        dirty
+            .merge_sync_doc(&receiver.export_sync_doc().unwrap())
+            .unwrap();
+        let (marks, _) = dirty.bookmark_list("", GroupFilter::All, 0, 100).unwrap();
+        assert_eq!(
+            marks
+                .iter()
+                .find(|m| m.url == "https://yt.example/1")
+                .unwrap()
+                .title,
+            "Видео — YouTube",
+            "чистый титул миграции вытеснил грязный локальный"
+        );
     }
 
     // --- карточка duopulse-058: группы избранного -----------------------------

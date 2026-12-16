@@ -80,3 +80,11 @@
 # libduopulse_lib; зовётся установкой из меню «⋮» оверлея). Та же грабля,
 # что 083/102/144/193.
 -keep class dev.duopulse.mobile.MobileWebappsNative { *; }
+# duopulse-274: JNI-хелпер приёма документов Word (MobileDocxHelper.take/
+# save/pick_save — mobile_docx.rs зовёт их по имени через JNI; take опрашивается
+# поллом мобильного UI на каждом старте, src/mobile/docs.ts). Та же грабля, что
+# 083/102/119/179: без Java-ссылок R8 вырезал класс в release — каждый старт
+# release-APK заканчивался тостом «DOCX: helper: Java exception was thrown»
+# (жалоба Артёма). Страховка от повторения — тест
+# mobile_docx::tests::jni_helpers_have_proguard_keeps.
+-keep class dev.duopulse.mobile.MobileDocxHelper { *; }
