@@ -2233,6 +2233,16 @@ mod tests {
             ("fetch", "https://valentine.xhamster.com/V70FD/v2/for-page"),
             // cdn-fc.com — scoped $script,domain=xhamster.com|pornhub.com
             ("script", "https://cdn-fc.com/spot.js"),
+            // duopulse-278 (17.12): сеть сменила домены той же архитектуры —
+            // interstitial-SDK (преролл), спот-SDK, обвязка, пиксель, конфиг
+            // страницы переехал с valentine на recoil (путь /v2/for-page тот же)
+            ("stylesheet", "https://cdn.fygonotabozyju.com/sdk/v1/interstitial.ts.css"),
+            ("script", "https://cdn.fygonotabozyju.com/sdk/v1/dd.interstitial.ts.js"),
+            ("script", "https://cdn.lelylakybyhawu.com/sdk/v1/dd.master.spot.js"),
+            ("script", "https://cdn.lelylakybyhawu.com/sdk/v1/ad.js"),
+            ("script", "https://jssdk.lelylakybyhawu.com/hMZwCUh0wZH8DGno5FZ34yerqdfZwisD.js"),
+            ("image", "https://pxl-eu.lelylakybyhawu.com/api/v1/backup.gif"),
+            ("fetch", "https://recoil.xhamster.com/oYgh_/v2/for-page"),
         ] {
             assert!(s.should_block(page, url, ty, page), "не заблокирован: {url}");
         }
@@ -2243,6 +2253,13 @@ mod tests {
             // региональный API-эндпоинт: только пиксели, не блокируем (197)
             ("fetch", "https://eu-west-1.xhamster.com/ma325/r"),
             ("image", "https://thumb-ah.flixcdn.com/xc/Y5/heat-preview/a-352x220.jpg"),
+            // duopulse-278 (17.12): виден в живом прогоне, но это контентная
+            // инфраструктура сайта — НЕ трогаем (риск сломать разделы/превью)
+            ("fetch", "https://go.xhamsterlive.com/api/models"),
+            ("script", "https://creative.xhamsterlive.com/widgets/Player/lib.js"),
+            ("image", "https://img.doppiocdn.com/thumbs/1797511337/251497422"),
+            ("fetch", "https://metrics-sa.doppiostreams.com/guest"),
+            ("fetch", "https://amsterdam.xhamster.com/kc-SB/r"),
         ] {
             assert!(!s.should_block(page, url, ty, page), "ложный блок: {url}");
         }

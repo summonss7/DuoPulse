@@ -980,7 +980,14 @@ export class YouTubeAdapter implements Adapter {
         }
       }
       if (this.lastList?.translations.some((t) => t.lang === id)) {
-        const host = this.defaultBase();
+        // duopulse-278: панель строки «Языки» и дефолт-набор шлют состав
+        // [база, перевод] одним вызовом — голый код клеится к выбранной
+        // базе ИЗ ЭТОГО ЖЕ набора (прежде всегда к defaultBase(): смена
+        // оригинала не меняла источник перевода — «перевод жёстко
+        // прописан» на дефолтную дорожку). Базы в наборе нет — прежний
+        // фолбэк к базе по умолчанию.
+        const fromThisSet = this.lastList?.base.find((b) => ids.includes(b.id)) ?? null;
+        const host = fromThisSet ?? this.defaultBase();
         if (host) {
           refs.push({ id: `${host.id}+${id}`, lang: id, role: "translation", source: "youtube", baseId: host.id });
           continue;

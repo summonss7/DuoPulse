@@ -641,6 +641,19 @@ describe("адаптер: выбор дорожек по id", () => {
     expect(refs[1]).toMatchObject({ lang: "ru", role: "translation", baseId: "yt:en" });
   });
 
+  it("duopulse-278: голый код перевода в наборе [база, перевод] клеится к выбранной базе, не к дефолтной", async () => {
+    // жалоба «выбираю другой оригинал — перевод жёстко прописан»: панель
+    // строки «Языки» шлёт [выбранная база, голый tlang]; прежде tlang
+    // приклеивался к defaultBase() — источник перевода не менялся вовсе.
+    const adapter = await adapterWithList();
+    const { refs } = adapter.resolveIds(["yt:en:asr", "ru"]);
+    expect(refs[0]).toMatchObject({ id: "yt:en:asr", role: "original" });
+    expect(refs[1]).toMatchObject({ id: "yt:en:asr+ru", role: "translation", baseId: "yt:en:asr" });
+    // базы в наборе нет — прежний фолбэк к базе по умолчанию
+    const solo = adapter.resolveIds(["ru"]);
+    expect(solo.refs[0]).toMatchObject({ role: "translation", baseId: "yt:en" });
+  });
+
   it("неизвестные id диагностируются, известные собираются", async () => {
     const { refs, unknown } = (await adapterWithList()).resolveIds(["yt:en", "нет-такой"]);
     expect(refs.map((r) => r.id)).toEqual(["yt:en"]);

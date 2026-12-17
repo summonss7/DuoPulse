@@ -8,7 +8,7 @@
 ! преролл играет тем же <video> (blob/MSE), оверлей — xplayer-ads-block*;
 ! рекламная сеть на ротационных «случайных» доменах: DSP-теги <host>/do2/<hash>
 ! (gogukypynijoxy.com, mulewosizeseha.com), SDK cdn.<host>/sdk/v1/*.js +
-! /dsp-pixels + pxl-eu.<host> (pix), видео-реклама media-hls/edge-hls.
+! /dsp-pixels + pxl-eu.<host> (pix), видео-реклама media-hls/edge-hls
 ! growcdnssedge.com (b-hls-06/<id>) и xvacdnNN.<host> (media=hlsA), обвязка
 ! jssdk.<host>/<hash>.js и cdn-fc.com; креативы знакомств lumen.flirtify.com;
 ! собственный конфиг «что показать на странице» —
@@ -19,6 +19,19 @@
 ! блокируем, риск сломать сайт (подпись URL «==,ts» у пикселей та же, что у
 ! контентного видео — только доменами, не regex).
 !
+! Факты xhamster (17.12, карточка duopulse-278: «в начале начала проскаки-
+! вать реклама»): сеть сменила домены той же архитектуры — interstitial-SDK
+! cdn.fygonotabozyju.com/sdk/v1/dd.interstitial.ts.js + interstitial.ts.css
+! (преролл/межстраничная), спот-SDK cdn.lelylakybyhawu.com/sdk/v1/
+! dd.master.spot.js + ad.js, обвязка jssdk.lelylakybyhawu.com/<hash>.js,
+! пиксель pxl-eu.lelylakybyhawu.com/api/v1/backup.gif; конфиг «что показать
+! на странице» переехал на recoil.xhamster.com/<rand>/v2/for-page (путь тот
+! же, что у valentine). Прежние правила живы (jssdk.juneworewyjyna,
+! lumen.flirtify, xhvideo.sacdnssedge — движок резал их и 17.12). НЕ трогаем:
+! go/creative.xhamsterlive.com (виджет их live-раздела), img.doppiocdn.com +
+! metrics-sa.doppiostreams.com (превью/телеметрия видео-инфраструктуры),
+! amsterdam.xhamster.com (подсайт, назначение неясно — риск сломать).
+!
 ! --- сеть: рекламная сеть преролла (главный фрейм, WebResourceRequested)
 ! CDN-семья <prefix>cdnssedge.com рандомит префиксы по сеансам (growcdnssedge,
 ! sacdnssedge/xhvideo — преролл-видео 6–30 с, media/edge-hls) — regex семьи
@@ -28,14 +41,19 @@
 ||juneworewyjyna.com^
 ||flirtify.com^
 ||valentine.xhamster.com^
+! 17.12 (duopulse-278): новые домены той же SDK-сети — interstitial-преролл
+||fygonotabozyju.com^
+||lelylakybyhawu.com^
+! конфиг «что показать» переехал с valentine на recoil (путь /v2/for-page тот же)
+||recoil.xhamster.com^
 ! одноразовый скрипт-хост с «говорящим» именем — только на страницах тубов
 ||cdn-fc.com^$script,domain=xhamster.com|pornhub.com
 !
-! --- скриптлеты: страховка от ротации доменов той же сети — у тегов/DSP
-! стабильные подписи путей (/do2/, /dsp-pixels), доставка рвётся в fetch/XHR
-! страницы плеера независимо от хоста
-xhamster.com##+js(no-fetch-if, /\/do2\/|\/dsp-pixels|cdnssedge\.com|valentine\.xhamster\.com/)
-xhamster.com##+js(no-xhr-if, /\/do2\/|\/dsp-pixels|cdnssedge\.com|valentine\.xhamster\.com/)
+! --- скриптлеты: страховка от ротации доменов той же сети — у тегов/DSP/SDK
+! стабильные подписи путей (/do2/, /dsp-pixels, /sdk/v1/, for-page), доставка
+! рвётся в fetch/XHR страницы плеера независимо от хоста
+xhamster.com##+js(no-fetch-if, /\/do2\/|\/dsp-pixels|\/sdk\/v1\/|cdnssedge\.com|valentine\.xhamster\.com|recoil\.xhamster\.com/)
+xhamster.com##+js(no-xhr-if, /\/do2\/|\/dsp-pixels|\/sdk\/v1\/|cdnssedge\.com|valentine\.xhamster\.com|recoil\.xhamster\.com/)
 !
 ! --- косметика: оверлей преролла и его баннеры-спутники, сайдбар-споты
 ! и попап-карточки промо (placement-*/popup-* — id рандомятся по прогону)

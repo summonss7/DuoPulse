@@ -65,6 +65,7 @@ import { SubtitlesEngine, type ActiveRow } from "./engine/subtitles-engine";
 import { SubtitlesOverlay } from "./overlay/overlay";
 import type { SubtitleStyle } from "./overlay/style";
 import { OffsetHud, stepOffset } from "./overlay/hud";
+import { SubtitlesToast, formatSelectFailures } from "./overlay/toast";
 import { NativeCaptionsBlanker } from "./native-captions";
 import { postToCore } from "./messaging";
 import { createCoreParser } from "./messaging/parse";
@@ -219,6 +220,10 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
   });
 
   /** HUD синхронизации (задача 3.5): слайдер ±10 с/шаг 100 + индикация. */
+  // duopulse-278: тост отказов загрузки дорожек поверх видео — смена языка
+  // больше не «молча ничего не меняется» (квота tlang 429, «плеер не отдал
+  // дорожку»); виден и при выборе из нативного меню duo без открытой панели.
+  const subsToast = new SubtitlesToast();
   const hud = new OffsetHud({
     onSet: (offsetMs) => setOffset(offsetMs),
   });
@@ -660,6 +665,16 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
    * показ уже загруженного оригинала; финальный состав — по концу загрузки. */
   let selectSeq = 0;
 
+  /** duopulse-278: отказы загрузки пользовательского выбора (панель/меню duo,
+   * Alt+D) должны быть видны пользователю — прежде набор молча не менялся
+   * (квота tlang 429 держится ~45–60 мин — «перевод не переключается»).
+   * Автовключения video-auto молчат: у них своя лестница повторов enableSubs
+   * и повтор по play (duopulse-195), тостом не спамим. */
+  const reportSelectFailures = (via: string, failures: readonly { id: string; reason: string }[]): void => {
+    if (via === "video-auto" || failures.length === 0) return;
+    subsToast.flash(formatSelectFailures(failures), currentVideo?.el ?? null);
+  };
+
   /** Загрузка выбранных дорожек плеер-фрейма (duopulse-199): .vtt грузит
    * агент фрейма (CDN подписывает ссылки под origin плеера — топу CORS
    * запрещён), разбор тел — канонический парсер Core тем же путём, что у
@@ -673,7 +688,10 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     // контракт tlang): резолвим в дорожку плеера этого языка.
     const { wanted, unknown } = resolveEmbedIds(embedTracks, ids);
     const failures = unknown.map((id) => ({ id, reason: "неизвестный id дорожки" }));
-    if (wanted.length === 0) return { loaded: 0, failures, unknown };
+    if (wanted.length === 0) {
+      reportSelectFailures(via, failures);
+      return { loaded: 0, failures, unknown };
+    }
     const keyAtStart = currentVideo?.videoKey ?? null;
     // Уточнение длительности (isRefinedVideoKey) — то же видео: загрузка,
     // начатая по короткому ключу, применяется и к уточнённому.
@@ -730,6 +748,7 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     // плеер-фрейма поднимают и перевод облаком; явный выбор состава панелью
     // («Оригинал» и пр.) — не трогаем, пользователь собрал набор сам.
     if (via === "video-auto" || via === "alt-d") maybeAutoTranslateEmbedTrack();
+    reportSelectFailures(via, failures);
     return { loaded: out.length, failures, unknown };
   };
 
@@ -751,7 +770,10 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     }
     const resolved = adapter.resolveIds(unique);
     const failures = resolved.unknown.map((id) => ({ id, reason: "неизвестный id дорожки" }));
-    if (resolved.refs.length === 0) return { loaded: 0, failures, unknown: resolved.unknown };
+    if (resolved.refs.length === 0) {
+      reportSelectFailures(via, failures);
+      return { loaded: 0, failures, unknown: resolved.unknown };
+    }
     const keyAtStart = currentVideo?.videoKey ?? null;
     const loadSeq = ++selectSeq; // параллельный selectTracks гасит прогресс прошлого
     const loaded = await adapter.loadTracks(resolved.refs, {
@@ -768,6 +790,7 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     platformTracks = loaded.tracks;
     applySet(via);
     for (const f of loaded.failures) failures.push({ id: f.ref.id, reason: f.reason });
+    reportSelectFailures(via, failures);
     return { loaded: loaded.tracks.length, failures, unknown: resolved.unknown };
   };
 

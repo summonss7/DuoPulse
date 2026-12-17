@@ -86,7 +86,13 @@ function connect(wsUrl) {
       conn.handlers.forEach((h) => h(m));
     }
   };
-  const open = new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  // duopulse-278: гонка «цель найдена в /json, но умерла до connect» (сайт
+  // перезагрузился) оставляла open-промис висеть вечно — весь зонд молчал.
+  // Таймаут на подключение → probeRun честно падает в свою попытку-ретрай.
+  const open = Promise.race([
+    new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; }),
+    new Promise((_, rej) => setTimeout(() => rej(new Error(`connect: таймаут ${wsUrl}`)), 10_000)),
+  ]);
   open.catch(() => {});
   const send = (method, params = {}, timeoutMs = 25000) =>
     open.then(() =>
