@@ -17,6 +17,7 @@ import {
   embedTranslationsOf,
   parseCinemarSubtitles,
   parseMakePlayerCc,
+  parsePlayerjsSubtitles,
   resolveEmbedIds,
   type FrameTextTracksLike,
 } from "./embed";
@@ -555,5 +556,87 @@ describe("embedTranslationsOf / resolveEmbedIds (duopulse-232)", () => {
       wanted: [],
       unknown: ["embed:xx:9", "cinemar"],
     });
+  });
+});
+
+/** Живой фрагмент страницы mentalist-hdrezka.net (duopulse-276): инлайн-конфиг
+ * CDN-плеера hdrezka — эскейпы \uXXXX\/ в строках, subtitle_lns с картой
+ * «метка → код», подписи URL сокращены. */
+const HDREZKA_HTML = `
+<html><body><div id="cdnplayer"></div>
+<script>
+  var player = new Playerjs({
+    id: "cdnplayer",
+    file: "https://stream.voidboost.one/6a03edf19fe739f87d695adffdb83dda:2026121720:SIG/1/4/3/8/4/5/4/9s7m8.mp4",
+    default_quality: "480p",
+    subtitle: "[\u0420\u0443\u0441\u0441\u043a\u0438\u0439]https:\/\/static.voidboost.com\/view\/ofjkIVlRhOAIqadWY51D6Q\/1797530262\/1\/bfmh762c1jil.vtt,[English]https:\/\/static.voidboost.com\/view\/VfX5XATh3ls4dzWl8FKOhg\/1797530262\/1\/02szi34o9799.vtt",
+    subtitle_lns: {"\u043e\u0442\u043a\u043b.":"","\u0420\u0443\u0441\u0441\u043a\u0438\u0439":"ru","English":"en"},
+    subtitle_def: "ru"
+  });
+</script>
+</body></html>`;
+
+describe("parsePlayerjsSubtitles (duopulse-276)", () => {
+  it("конфиг hdrezka: эскейпы, карта subtitle_lns, две дорожки", () => {
+    const tracks = parsePlayerjsSubtitles(fakeDoc(HDREZKA_HTML));
+    expect(tracks).toEqual([
+      {
+        id: "embed:pjs:0",
+        lang: "ru",
+        name: "Русский",
+        url: "https://static.voidboost.com/view/ofjkIVlRhOAIqadWY51D6Q/1797530262/1/bfmh762c1jil.vtt",
+        original: false,
+      },
+      {
+        id: "embed:pjs:1",
+        lang: "en",
+        name: "English",
+        url: "https://static.voidboost.com/view/VfX5XATh3ls4dzWl8FKOhg/1797530262/1/02szi34o9799.vtt",
+        original: false,
+      },
+    ]);
+  });
+
+  it("дорожки конфига — полноценные кандидаты дуо (оригинал en + перевод ru)", () => {
+    const tracks = parsePlayerjsSubtitles(fakeDoc(HDREZKA_HTML));
+    expect(embedTranslationsOf(tracks)).toEqual([{ lang: "ru", name: "Русский" }]);
+    // дефолт-набор панели/видео-авто шлёт перевод голым кодом (контракт tlang)
+    expect(resolveEmbedIds(tracks, ["en", "ru"]).wanted.map((t) => t.id)).toEqual([
+      "embed:pjs:1",
+      "embed:pjs:0",
+    ]);
+  });
+
+  it("запасной проход: PlayerJS без subtitle_lns — язык по метке дорожки", () => {
+    const doc = fakeDoc(`<script>
+      new Playerjs({ id: "p", subtitle: "[Eng. full]https://cdn.example/x.vtt,[\u0423\u043a\u0440.]https://cdn.example/y.vtt" });
+    </script>`);
+    const tracks = parsePlayerjsSubtitles(doc);
+    expect(tracks.map((t) => [t.id, t.lang, t.name])).toEqual([
+      ["embed:pjs:0", "en", "Eng. full"],
+      ["embed:pjs:1", "uk", "Укр."],
+    ]);
+  });
+
+  it("не-JSON subtitle_lns — коды по меткам, дорожки всё равно собираются", () => {
+    const doc = fakeDoc(`<script>
+      new Playerjs({ subtitle: "[English]https://cdn.example/en.vtt", subtitle_lns: {"English":"en",} });
+    </script>`);
+    const tracks = parsePlayerjsSubtitles(doc);
+    expect(tracks.map((t) => [t.lang, t.name])).toEqual([["en", "English"]]);
+  });
+
+  it("страница без конфига (дубляж) и мусорные значения — пусто", () => {
+    expect(parsePlayerjsSubtitles(fakeDoc("<p>дубляж</p>"))).toEqual([]);
+    expect(
+      parsePlayerjsSubtitles(fakeDoc(`<script>
+        var x = { subtitle_lns: {"a":"en"}, subtitle: "не-список" };
+      </script>`)),
+    ).toEqual([]);
+    expect(
+      parsePlayerjsSubtitles(fakeDoc(`<script>
+        var x = { subtitle: "/relative/path.vtt", subtitle_lns: {"a":"en"} };
+      </script>`)),
+    ).toEqual([]);
   });
 });

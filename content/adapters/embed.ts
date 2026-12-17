@@ -3,6 +3,9 @@
 // доменном OOPIF-фрейме (api.embf.net/embed/…), где инлайн-конфиг
 // makePlayer({... source.cc:[{url:"….vtt",name:"Eng. full - 1"},…] })
 // держит подписанные .vtt (оригинальный английский + укр/рус дорожки).
+// duopulse-276: сюда же — PlayerJS/CDN-плеер hdrezka-семьи в ТОП-документе
+// (parsePlayerjsSubtitles): тот же список «[метка]url» в инлайн-конфиге
+// страницы, но видео — обычный <video> без фрейма, .vtt грузит сам топ.
 //
 // Контентный WebMessage-канал WebView2 во фреймы не достаёт (ответ
 // PostWebMessage доставляется только top-level документу — тот же пробел,
@@ -469,6 +472,86 @@ export function parseCinemarSubtitles(
       url,
       original: false, // язык аудио плеер не сообщает — en-предпочтение duopulse-184
     });
+  }
+  return out;
+}
+
+/** Разбор списка «[Метка]url,…» (значение поля subtitle конфига плеера):
+ * hdrezka и cinemar кодируют дорожки одинаково — метка в квадратных
+ * скобках перед URL. Чистая функция — используется обоими парсерами. */
+function collectLabelledUrls(
+  sub: string,
+  langs: Map<string, string>,
+  seen: Set<string>,
+  out: EmbedTrackInfo[],
+): void {
+  for (const m of sub.matchAll(/\[([^\]]*)\]\s*(https?:\/\/[^\s,]+)/g)) {
+    const label = m[1].trim();
+    if (!label || seen.has(m[2])) continue;
+    seen.add(m[2]);
+    out.push({
+      id: `embed:pjs:${out.length}`,
+      lang: langs.get(label) || langOfTrackName(label),
+      name: label,
+      url: m[2],
+      original: false, // язык аудио конфиг не сообщает — en-предпочтение duopulse-184
+    });
+  }
+}
+
+/** Дорожки конфига PlayerJS/CDN-плеера hdrezka-семьи в ТОП-документе
+ * (duopulse-276, mentalist-hdrezka.net: «чтоб работала наша система
+ * субтитров — на сайте есть всё необходимое»): плеер — обычный <video>
+ * в топ-документе (НЕ OOPIF), дорожки субтитров лежат в инлайн-конфиге
+ * страницы строками
+ *   "subtitle":"[Русский]https://…/x.vtt,[English]https://…/y.vtt",
+ *   "subtitle_lns":{"откл.":"","Русский":"ru","English":"en"}
+ * (эскейпы \uXXXX \/ внутри строк — jsStringAt; подписи URL короткоживущие
+ * — читаем на детекте видео, грузим сразу). CDN voidboost отдаёт ACAO:*
+ * — топ грузит .vtt прямым fetch, relay агента фрейма (embf/cinemar) не
+ * нужен. Маркер конфига — ключ «subtitle_lns» рядом с «subtitle»
+ * (CDN-плеер hdrezka всегда несёт их парой, даже с одной дорожкой);
+ * запасной проход — скрипт с «Playerjs» и списком [метка]url (плееры
+ * без subtitle_lns). Оригинал не помечен: язык аудио конфиг не
+ * сообщает, en-предпочтение дуо-дефолта выбирает English. */
+export function parsePlayerjsSubtitles(doc: Document): EmbedTrackInfo[] {
+  const out: EmbedTrackInfo[] = [];
+  const seen = new Set<string>();
+  const langs = new Map<string, string>();
+  let lnsSeen = false;
+  for (const s of Array.from(doc.querySelectorAll("script"))) {
+    const src = s.textContent ?? "";
+    if (!src.includes('"subtitle_lns"')) continue;
+    lnsSeen = true;
+    // Метка → код языка (subtitle_lns): объектный литерал — валидный JSON
+    // (ключи/значения в кавычках, \uXXXX внутри); пустые коды («откл.») — мимо.
+    const lnsColon = keyColonPos(src, "subtitle_lns");
+    const lnsOpen = lnsColon >= 0 ? src.indexOf("{", lnsColon) : -1;
+    if (lnsOpen >= 0) {
+      const end = findObjectEnd(src, lnsOpen);
+      if (end !== null) {
+        try {
+          const parsed = JSON.parse(src.slice(lnsOpen, end)) as Record<string, unknown>;
+          for (const [label, code] of Object.entries(parsed)) {
+            if (typeof code === "string" && code !== "") langs.set(label, code);
+          }
+        } catch {
+          /* не-JSON объект — коды по меткам дорожек (langOfTrackName) */
+        }
+      }
+    }
+    const sub = jsFieldValue(src, "subtitle");
+    if (typeof sub === "string") collectLabelledUrls(sub, langs, seen, out);
+  }
+  if (!lnsSeen) {
+    // Запасной проход: конфиг PlayerJS без subtitle_lns (прочие сайты
+    // той же семьи плееров — new Playerjs({…})/cdnplayer).
+    for (const s of Array.from(doc.querySelectorAll("script"))) {
+      const src = s.textContent ?? "";
+      if (!/Playerjs|cdnplayer/i.test(src)) continue;
+      const sub = jsFieldValue(src, "subtitle");
+      if (typeof sub === "string") collectLabelledUrls(sub, langs, seen, out);
+    }
   }
   return out;
 }

@@ -90,6 +90,7 @@ import { requestGtxTranslate, requestYtFallback } from "./adapters/core-bridge";
 import { asrStatus, asrTrackFrom, requestAsrTrack } from "./adapters/asr";
 import {
   EmbedHost,
+  parsePlayerjsSubtitles,
   autoTranslateEmbedDecision,
   embedBaseLang,
   embedTranslationsOf,
@@ -692,7 +693,16 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     const out: Track[] = [];
     for (const info of wanted) {
       try {
-        const cues = await embedHost.loadTrack(info.url, (payload) => parser.parse(payload));
+        // duopulse-276: кино-фрейм — .vtt грузит агент фрейма (CDN подписан
+        // под origin плеера, топу CORS запрещён); PlayerJS в топ-документе —
+        // прямой fetch (voidboost отдаёт ACAO:*); разбор — канонический
+        // парсер Core тем же путём.
+        const cues = currentVideo?.frameProxy
+          ? await embedHost.loadTrack(info.url, (payload) => parser.parse(payload))
+          : await fetch(info.url, { signal: AbortSignal.timeout(15000) }).then(async (r) => {
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              return (await parser.parse(await r.text())).cues;
+            });
         if (!sameVideo() || loadSeq !== selectSeq) {
           return { loaded: 0, failures, unknown };
         }
@@ -779,13 +789,13 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
    * соло-дорожек (duopulse-196) и ручного выбора.
    * duopulse-230: дубляж без дорожек даёт ПУСТОЙ список с note — панель
    * объяснит, что субтитры есть у других дубляжей плеера. */
-  const embedAdapterList = (): AdapterTrackList | null =>
+  const embedAdapterList = (usedPath: "embed-frame" | "playerjs-site" = "embed-frame"): AdapterTrackList | null =>
     embedTracks.length === 0 && !embedNoSubs
       ? null
       : ({
           adapter: "embed",
           version: "embed-1",
-          usedPath: "embed-frame",
+          usedPath,
           base: embedTracks.map((t) => ({
             id: t.id,
             lang: t.lang,
@@ -839,6 +849,21 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     lastAppliedVideoKey = video.videoKey;
     currentVideo = video;
     if (changed) {
+      // duopulse-276: дорожки PlayerJS/CDN-плеера hdrezka-семьи в ТОП-
+      // документе (mentalist-hdrezka.net): инлайн-конфиг страницы несёт
+      // подписанные .vtt («subtitle":"[Русский]…,[English]…" + subtitle_lns).
+      // Видео — обычный <video> без фрейма: список живёт в embedTracks (тот
+      // же контракт панели/дефолта, что у кино-фреймов), но грузит .vtt сам
+      // топ прямым fetch. Фрейм-видео не трогаем — embedTracks ведёт EmbedHost.
+      const siteTracks =
+        video.frameProxy === undefined && !adapter.matches(video.url)
+          ? parsePlayerjsSubtitles(document)
+          : [];
+      if (video.frameProxy === undefined) {
+        embedTracks = siteTracks;
+        embedNoSubs = false;
+        embedAnnounced = "";
+      }
       // duopulse-199: уточнение длительности меняет ключ того же видео
       // («…movie/90039» → «…movie/90039:8701»). У плеер-фреймов дорожки
       // выбирают сразу — набор, применённый по короткому ключу, переносим
@@ -884,7 +909,9 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
       enabled = mem ? mem.enabled : false;
       if (
         mem === null &&
-        (adapter.matches(video.url) || (video.frameProxy !== undefined && embedTracks.length > 0))
+        // duopulse-276: embedTracks теперь и у ТОП-видео (конфиг PlayerJS
+        // hdrezka) — ветка video-auto собирает дефолт-дуо и для них.
+        (adapter.matches(video.url) || embedTracks.length > 0)
       ) {
         // duopulse-203 (пожелание хозяина, поверх duopulse-128): показ
         // субтитров включён ПО УМОЛЧАНИЮ на каждом новом видео — память
@@ -934,7 +961,19 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
       }
     } else if (changed) {
       if (adapter.matches(video.url)) onYouTubeVideo(video);
-      else {
+      else if (embedTracks.length > 0) {
+        // duopulse-276: конфиг PlayerJS в топ-документе — список дорожек тем
+        // же контрактом, что у кино-фреймов (embedAdapterList); ждущее
+        // включение video-auto гасится здесь же (паттерн duopulse-079).
+        trackList = embedAdapterList("playerjs-site");
+        reportDetected(video, (trackList?.base.length ?? 0) > 0);
+        if (trackList) postTracksToCore(video.videoKey, trackList);
+        if (pendingEnable !== null && !hasSetTracks()) {
+          const via = pendingEnable;
+          pendingEnable = null;
+          enableSubs(via);
+        }
+      } else {
         trackList = null;
         reportDetected(video, false);
       }
@@ -1073,7 +1112,9 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     () => {
       if (!currentVideo || enabled || hasSetTracks() || pendingEnable !== null) return;
       if (!duoWanted) return;
-      if (!(adapter.matches(currentVideo.url) || (currentVideo.frameProxy !== undefined && embedTracks.length > 0)))
+      // duopulse-276: embedTracks и у топ-видео (конфиг PlayerJS hdrezka)
+      // — ретрай дефолт-дуо по старту воспроизведения им законен.
+      if (!(adapter.matches(currentVideo.url) || embedTracks.length > 0))
         return;
       enableSubs("video-auto");
     },
