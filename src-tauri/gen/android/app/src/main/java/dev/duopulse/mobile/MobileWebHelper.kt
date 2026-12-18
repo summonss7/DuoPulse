@@ -559,32 +559,35 @@ object MobileWebHelper {
       "(KHTML, like Gecko) Chrome/$ver.0.0.0 Safari/537.36"
   }
 
-  /** Чистый мобильный Chrome UA из дефолтного WebView (duopulse-259, жалоба
-   *  «мобильная версия YouTube, вход в аккаунт: браузер не поддерживается и
-   *  опасный»): маркеры «Version/4.0» и «wv» выдают ВСТАВЛЕННЫЙ браузер —
-   *  Google на страницах входа (accounts.google.com) отвечает
-   *  интерстишлом «Этот браузер или приложение могут быть небезопасными».
-   *  Маркеры убраны — весь мобильный профиль (YouTube в мобильном режиме и
-   *  страницы входа Google) ходит одним чистым фингерпринтом Chrome
-   *  (duopulse-247: выдача и использование кук в одинаковой «одежде»);
-   *  номер Chrome — свой из дефолтной строки. */
-  private fun cleanWebViewUa(base: String): String =
-    base
-      .replace(" Version/4.0", "")
-      .replace("; wv", "")
+  /** Мобильный UA Chrome — сокращённая (reduced) строка, ровно как ходит
+   *  настоящий Chrome с M110 (duopulse-285, доработка 259): маркеры
+   *  «Version/4.0»/«wv» (жалоба 259 — «браузер не поддерживается и опасный»)
+   *  в ней отсутствуют, ОС и модель заморожены («Android 10; K»), минорные
+   *  версии Chrome отброшены — модель и полную сборку Chrome отдают только
+   *  client hints (applyChromeIdentity). Прежняя «чистка» 259 (дефолтный
+   *  WebView без маркеров) оставляла Build/<fingerprint> и полную версию —
+   *  формы, которых живой Chrome не шлёт: Google пускал по ней на шаге email
+   *  лишь на чистой репутации устройства, под нагрузкой — капча (замер стенда
+   *  285); по Chrome-строке с согласованными хинтами вход стабилен.
+   *  «Mobile» — как в базовой строке (телефоны), номер Chrome — свой. */
+  private fun chromeMobileUa(base: String): String {
+    val ver = Regex("Chrome/(\\d+)").find(base)?.groupValues?.get(1) ?: "130"
+    return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 " +
+      "(KHTML, like Gecko) Chrome/$ver.0.0.0" +
+      (if (base.contains(" Mobile Safari")) " Mobile" else "") + " Safari/537.36"
+  }
 
-  /** Целевой UA для адреса (duopulse-192): YouTube в «расширенном» режиме —
-   *  десктопный (вис 191 был у пары «десктопный Polymer + мобильный UA»),
-   *  всё прочее — дефолтный мобильный. duopulse-247 (жалоба «постоянно
-   *  нужно входить в аккаунт, замучили проверки Google»): в цепочке входа
-   *  Google куки (SID/SAPISID и пр., домен .google.com) выдаются на
-   *  accounts.google.com, а живут и используются страницами YouTube —
-   *  одна пара «фингерпринт куательства/фингерпринт использования» с
-   *  разными UA для Google выглядела подозрительной и провоцировала
-   *  повторные проверки/сбросы сессии. Потому в расширенном режиме
-   *  десктопный UA получают и страницы логина/верификации Google
-   *  (accounts/myaccount/consent) — весь вход в одинаковой «одежде».
-   *  accounts.youtube.com уже подматывается хостом YouTube. */
+  /** Полная версия Chrome движка (Chrome/x.y.z.w сырой строки WebView) —
+   *  reduced-строка её не несёт, а sec-ch-ua-full-version обязан быть
+   *  настоящей сборкой (duopulse-285). */
+  private var chromeFull: String? = null
+
+  /** Системные client hints движка — сняты ДО наших подмен: GREASE-бренд
+   *  своей мажорной версии, платформа/модель устройства (duopulse-285). */
+  private var systemUaMeta: UserAgentMetadata? = null
+
+  /** Хосты цепочки входа/верификации Google (duopulse-247; набор и роль
+   *  профиля — duopulse-285, см. uaFor). */
   private fun googleLoginHost(url: String): Boolean {
     val u = try {
       Uri.parse(url)
@@ -593,11 +596,29 @@ object MobileWebHelper {
     }
     val host = u.host?.lowercase() ?: return false
     return host == "accounts.google.com" || host == "myaccount.google.com" ||
-      host == "consent.google.com" || host == "familylink.google.com"
+      host == "consent.google.com" || host == "familylink.google.com" ||
+      host == "accounts.youtube.com"
   }
 
+  /** Целевой UA для адреса (duopulse-192): YouTube в «расширенном» режиме —
+   *  десктопный (вис 191 был у пары «десктопный Polymer + мобильный UA»),
+   *  всё прочее — дефолтный мобильный. duopulse-285 (жалоба «не могу зайти в
+   *  аккаунт» — после фикса 279 «ничего не поменялось»): страницы входа
+   *  Google — ТОЛЬКО мобильный профиль, в любом режиме. duopulse-247 перевёл
+   *  их на десктопный UA ради «одной одежды» кук (выдача на
+   *  accounts.google.com, использование на YouTube), но «Windows Chrome» из
+   *  Android WebView Google отклоняет на шаге email детерминированно —
+   *  /v3/signin/rejected?rrk=46 «браузер или приложение могут быть
+   *  небезопасными» — при ЛЮБЫХ client hints (бисекция стенда 285: 7 вариантов
+   *  метаданных, все rejected; настоящий Chrome того же устройства с той же
+   *  подменой проходит, мобильный профиль WebView — проходит). Приложение по
+   *  умолчанию в расширенном режиме — каждое обновление владельцу и «ничего
+   *  не менялось». Куки мобильного входа YouTube-десктоп ожидает принимать
+   *  без перепроверок (аналог «Полной версии сайта» Chrome, меняющей UA при
+   *  живом входе); главная причина потери входов 247 была другая — снос кук
+   *  инкогнито. */
   private fun uaFor(url: String, base: String): String =
-    if ((youTubeHost(url) || googleLoginHost(url)) && ytDesktopSafe())
+    if (youTubeHost(url) && !googleLoginHost(url) && ytDesktopSafe())
       desktopUa(base) else base
 
   private fun ytDesktopSafe(): Boolean =
@@ -634,52 +655,64 @@ object MobileWebHelper {
     wv.post { if (webView === wv) wv.loadUrl(url) }
   }
 
-  /** Chrome-идентичность оверлея на уровне client hints и заголовков
-   *  (duopulse-279, жалоба «на мобильной версии не могу зайти в аккаунт» —
-   *  интерстишл Google «Этот браузер или приложение могут быть небезопасными»).
-   *  duopulse-259 почистил ТОЛЬКО строку UA, но WebView ещё двумя способами
-   *  выдаёт «вставленный браузер»: (1) client hints (Sec-CH-UA) с брендом
-   *  «Android WebView» при любой строке UA — на https-страницах Google видит
-   *  их на проводе и в navigator.userAgentData; (2) заголовок
-   *  X-Requested-With: <пакет> на КАЖДОМ запросе (замер провода на стенде:
-   *  WebView 133 шлёт, несмотря на «декат deprecated 2022» в доке androidx;
-   *  реальным Chrome он не отправляется). Чиним: setUserAgentMetadata
-   *  подменяет бренды на «Google Chrome/Chromium» с платформой, согласованной
-   *  с активным профилем UA (мобильный — Android+mobile, «расширенный» —
-   *  Windows+desktop, как desktopUa: одна «одежда» выдачи и использования
-   *  кук, duopulse-247), пустой allow-list гасит X-Requested-With совсем.
-   *  Оба API за WebViewFeature-гейтами: не поддержан — тихо пропускаем
-   *  (строка UA уже чистая, duopulse-259), деграда логируется. Вызывается
-   *  при создании WebView (мобильный профиль) и на КАЖДОЙ смене UA
-   *  (loadWithUa) — хинты обязаны соответствовать строке. */
+  /** Chrome-идентичность оверлея на уровне client hints (duopulse-279,
+   *  доработано в duopulse-285; жалоба «на мобильной версии не могу зайти в
+   *  аккаунт» — интерстишл Google «браузер или приложение могут быть
+   *  небезопасными»). duopulse-259 почистил строку UA, но WebView выдавал
+   *  «вставленный браузер» брендом «Android WebView» в Sec-CH-UA — на проводе
+   *  https и в navigator.userAgentData. Подменяет setUserAgentMetadata.
+   *  Бисекция 285 (шаг email accounts.google.com на стенде, три исхода
+   *  Google: вход / капча / rejected rrk=46) показала, что Google сверяет
+   *  хинты между собой и с формой строки UA — «почти Chrome» не проходит:
+   *  - GREASE-бренд зависит от мажора движка (Chrome 133 — «Not(A:Brand»;
+   *    v=«99», у соседних мажоров другие пары); захардкоженная на 133 пара на
+   *    WebView иной версии — несуществующий Chrome, rejected. Потому список
+   *    берём СИСТЕМНЫЙ (getUserAgentMetadata до подмен) и меняем только имя
+   *    «Android WebView» → «Google Chrome»; порядок — GREASE первым, как на
+   *    проводе Chrome (GREASE первым при полной WebView-строке UA — rejected:
+   *    форма UA и порядок брендов обязаны быть парой живого Chrome);
+   *  - полная версия — настоящая сборка движка (reduced-строка её не несёт);
+   *  - мобильный профиль: architecture/bitness пустые, как Chrome Android
+   *    отдаёт на любых CPU (прежние «x86»/«arm» — чужое значение).
+   *  Платформа согласована с профилем UA: мобильный — Android, «расширенный»
+   *  (YouTube-десктоп) — Windows, как desktopUa.
+   *  Заголовок X-Requested-With: <пакет> WebView шлёт всегда: allow-list API
+   *  помечен в доке «no longer does anything» и движком игнорируется (замеры
+   *  279/285: заголовок остаётся на проводе) — убрать нельзя; блокировкой
+   *  входа он НЕ является (мобильный профиль проходит с ним). Вызов оставлен
+   *  ради движков, где API ещё действует.
+   *  Всё за WebViewFeature-гейтами: не поддержан — тихо пропускаем, деграда
+   *  логируется. Вызывается при создании WebView (мобильный профиль) и на
+   *  КАЖДОЙ смене UA (loadWithUa) — хинты обязаны соответствовать строке. */
   private fun applyChromeIdentity(wv: WebView, desktop: Boolean) {
     val s = wv.settings
-    val active = s.userAgentString
-    val major = Regex("Chrome/(\\d+)").find(active)?.groupValues?.get(1) ?: "133"
-    val full = Regex("Chrome/([\\d.]+)").find(active)?.groupValues?.get(1)
-      ?: "$major.0.0.0"
+    val major = Regex("Chrome/(\\d+)").find(s.userAgentString)?.groupValues?.get(1)
+      ?: chromeFull?.substringBefore('.') ?: "133"
+    val full = chromeFull ?: "$major.0.0.0"
+    val sys = systemUaMeta
     try {
       if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
-        val brands = listOf(
-          UserAgentMetadata.BrandVersion.Builder()
-            .setBrand("Google Chrome").setMajorVersion(major).setFullVersion(full).build(),
-          UserAgentMetadata.BrandVersion.Builder()
-            .setBrand("Chromium").setMajorVersion(major).setFullVersion(full).build(),
-          UserAgentMetadata.BrandVersion.Builder()
-            .setBrand("Not(A:Brand").setMajorVersion("99").setFullVersion("99.0.0.0").build(),
-        )
         val meta = UserAgentMetadata.Builder()
-          .setBrandVersionList(brands)
+          .setBrandVersionList(chromeBrands(sys, major, full))
           .setFullVersion(full)
           .setPlatform(if (desktop) "Windows" else "Android")
-          .setPlatformVersion(if (desktop) "15.0.0" else "${Build.VERSION.RELEASE}.0.0")
-          .setArchitecture(if (desktop) "x86"
-            else if (Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("arm") == true) "arm" else "x86")
-          .setModel(if (desktop) "" else (Build.MODEL ?: ""))
+          .setPlatformVersion(
+            if (desktop) "15.0.0"
+            else sys?.platformVersion?.takeIf { it.isNotEmpty() }
+              ?: "${Build.VERSION.RELEASE}.0.0")
+          .setArchitecture(if (desktop) "x86" else "")
+          .setModel(
+            if (desktop) ""
+            else sys?.model?.takeIf { it.isNotEmpty() } ?: (Build.MODEL ?: ""))
           .setMobile(!desktop)
           .build()
         WebSettingsCompat.setUserAgentMetadata(s, meta)
-        Log.d(TAG, "chrome-identity: hints ${if (desktop) "windows-desktop" else "android-mobile"} Chrome/$major")
+        Log.d(
+          TAG,
+          "chrome-identity: hints ${if (desktop) "windows-desktop" else "android-mobile"} " +
+            "Chrome/$major brands=${meta.brandVersionList.joinToString(",") { it.brand + "/" + it.majorVersion }} " +
+            "full=$full arch=${meta.architecture}"
+        )
       } else {
         Log.d(TAG, "chrome-identity: USER_AGENT_METADATA не поддержан — хинты остаются системными")
       }
@@ -688,14 +721,63 @@ object MobileWebHelper {
     }
     try {
       if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-        // пустой allow-list: заголовок не получает НИ один origin
+        // на современных движках no-op (см. шапку) — ради тех, где действует
         WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, emptySet())
-        Log.d(TAG, "chrome-identity: X-Requested-With погашен (allow-list пуст)")
+        Log.d(TAG, "chrome-identity: X-Requested-With allow-list применён " +
+          "(движком игнорируется: заголовок на проводе остаётся, входу не мешает)")
       } else {
         Log.d(TAG, "chrome-identity: XRW allow-list не поддержан — заголовок остаётся")
       }
     } catch (e: Exception) {
       Log.d(TAG, "chrome-identity-xrw: ${e.message}")
+    }
+  }
+
+  /** Список брендов как у Chrome (duopulse-285): GREASE — СИСТЕМНЫЙ (своя
+   *  пара «бренд/версия» мажора движка, см. applyChromeIdentity), первым, как
+   *  на проводе Chrome; «Android WebView» подменён «Google Chrome» с теми же
+   *  версиями; Chromium — системный. Системных хинтов нет (старый движок) —
+   *  прежняя захардкоженная пара Chrome 133 и версии из строки WebView. */
+  private fun chromeBrands(
+    sys: UserAgentMetadata?, major: String, full: String
+  ): List<UserAgentMetadata.BrandVersion> {
+    val list = sys?.brandVersionList.orEmpty()
+    fun copy(b: UserAgentMetadata.BrandVersion, name: String = b.brand) =
+      UserAgentMetadata.BrandVersion.Builder()
+        .setBrand(name).setMajorVersion(b.majorVersion).setFullVersion(b.fullVersion).build()
+    val chromium = list.firstOrNull { it.brand == "Chromium" }
+    val grease =
+      list.firstOrNull { it.brand != "Chromium" && it.brand != "Android WebView" && it.brand != "Google Chrome" }
+        ?: UserAgentMetadata.BrandVersion.Builder()
+          .setBrand("Not(A:Brand").setMajorVersion("99").setFullVersion("99.0.0.0").build()
+    val chrome =
+      chromium?.let { copy(it, "Google Chrome") }
+        ?: UserAgentMetadata.BrandVersion.Builder()
+          .setBrand("Google Chrome").setMajorVersion(major).setFullVersion(full).build()
+    val chr =
+      chromium
+        ?: UserAgentMetadata.BrandVersion.Builder()
+          .setBrand("Chromium").setMajorVersion(major).setFullVersion(full).build()
+    return listOf(grease, chrome, chr)
+  }
+
+  /** navigator.platform как у Chrome (duopulse-285): настоящий Chrome Android
+   *  на любом CPU пишет «Linux armv81», десктопный Windows — «Win32»; WebView
+   *  отдаёт реальный («Linux aarch64»/«armv8l»/«x86_64»). Google читает его на
+   *  шаге email: Chrome-строка UA + хинты при «чужом» navigator.platform —
+   *  капча, при «Linux armv81» — вход (замер стенда 285). Document-start на
+   *  всяком документе (и во фреймах), значение подбирает по активной строке
+   *  UA документа — мобильный/десктопный профиль одного скрипта. */
+  private fun installChromePlatform(wv: WebView) {
+    try {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+      val js = "(function(){try{var u=navigator.userAgent;" +
+        "var p=/Windows NT/.test(u)?'Win32':(/Android/.test(u)?'Linux armv81':null);" +
+        "if(p)Object.defineProperty(Navigator.prototype,'platform'," +
+        "{get:function(){return p},configurable:true})}catch(e){}})()"
+      WebViewCompat.addDocumentStartJavaScript(wv, js, setOf("*"))
+    } catch (e: Exception) {
+      Log.d(TAG, "chrome-identity: platform document-start не зарегистрирован (${e.message})")
     }
   }
 
@@ -1415,6 +1497,8 @@ object MobileWebHelper {
     shieldBtn = null
     progress = null
     defaultUa = null
+    chromeFull = null
+    systemUaMeta = null
     hidden = false
     lastReportedUrl = null
     rollbackLoaded = null // duopulse-253: откат не течёт в следующую сессию
@@ -1887,17 +1971,25 @@ object MobileWebHelper {
     // подложка страницы — тёмная (duopulse-202): без белой вспышки до
     // первой отрисовки сайта, как старт приложения
     wv.setBackgroundColor(Color.parseColor("#0a0e17"))
-    // дефолтный (мобильный) UA WebView (duopulse-192): база переключения
-    // на десктопный для «расширенного» YouTube и обратно. duopulse-259:
-    // маркеры встроенного браузера («Version/4.0»/«wv») чистим ДО первого
-    // запроса — Google-вход в мобильном режиме не должен видеть WebView
-    // (интерстишл «браузер не поддерживается / может быть небезопасным»);
-    // ставим очищенный сразу, чтобы стартовая навигация уже шла с ним.
-    defaultUa = cleanWebViewUa(wv.settings.userAgentString)
+    // дефолтный (мобильный) UA (duopulse-192): база переключения на
+    // десктопный для «расширенного» YouTube и обратно. duopulse-259/285:
+    // строка Chrome в reduced-форме — ДО первого запроса, чтобы стартовая
+    // навигация уже шла с ней (WebView-маркеры и полная сборка движка
+    // выдают встроенный браузер страницам входа Google).
+    val rawUa = wv.settings.userAgentString
+    chromeFull = Regex("Chrome/([\\d.]+)").find(rawUa)?.groupValues?.get(1)
+    systemUaMeta = try {
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA))
+        WebSettingsCompat.getUserAgentMetadata(wv.settings) else null
+    } catch (e: Exception) {
+      Log.d(TAG, "chrome-identity: системные хинты не прочитаны (${e.message})")
+      null
+    }
+    defaultUa = chromeMobileUa(rawUa)
     wv.settings.userAgentString = defaultUa
-    // duopulse-279: и client hints/заголовки — сразу мобильным профилем
-    // (первая навигация уже с чистой Chrome-идентичностью; loadWithUa
-    // переустановит под десктопный профиль, если адрес его получит)
+    // duopulse-279/285: и client hints — сразу мобильным профилем (первая
+    // навигация уже с Chrome-идентичностью; loadWithUa переустановит под
+    // десктопный профиль, если адрес его получит)
     applyChromeIdentity(wv, false)
     wv.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -2002,11 +2094,11 @@ object MobileWebHelper {
         // (второй проход идёт правильным UA — цикла нет). Уход с YouTube —
         // вернуть мобильный UA (duopulse-210: ТОЖЕ с перезапуском — голый
         // сброс UA отменял навигацию, «клин до конца сессии» карточки 192).
-        // duopulse-247: цель сравнивается с uaFor ВСЯ, а не с дефолтом —
-        // в расширенном режиме десктопный UA теперь носят и страницы входа
-        // Google (accounts/myaccount/consent); сравнение «≠ defaultUa»
-        // перезагружало бы их в цикле (loadWithUa при совпавшем UA —
-        // просто loadUrl, onStartPage — снова, и так по кругу)
+        // duopulse-247/285: цель сравнивается с uaFor ВСЯ, а не с дефолтом:
+        // в расширенном режиме десктопный UA носят страницы YouTube (страницы
+        // входа Google с 285 — мобильный профиль); сравнение «≠ defaultUa»
+        // перезагружало бы YouTube в цикле (loadWithUa при совпавшем UA —
+        // просто loadUrl, onPageStarted — снова, и так по кругу)
         if (uaMismatched(url)) {
           loadWithUa(url)
           return
@@ -2157,6 +2249,8 @@ object MobileWebHelper {
     // duopulse-250: мета «установить как приложение» — слушатель probe с
     // document-start (пейлоад идемпотентен; поздний фолбэк — onPageFinished)
     installWebappMeta(wv)
+    // duopulse-285: navigator.platform как у Chrome — вход Google читает
+    installChromePlatform(wv)
 
     ov.addView(col)
     root.addView(ov, FrameLayout.LayoutParams(

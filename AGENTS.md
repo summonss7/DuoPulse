@@ -717,30 +717,45 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   e2e/webapps/install-smoke-last-run.json (gitignore, рантайм-артефакт).
 
 - `e2e/mobile/google-signin-smoke.mjs` — стенд GOOGLE-ВХОДА web-оверлея
-  (карточка 279, жалоба «на мобильной версии не могу зайти в аккаунт» —
-  интерстишл accounts.google.com «Этот браузер или приложение могут быть
-  небезопасными»): debug-APK + CDP 9223, ставит APK сам (env APK — свежий
-  артефакт). Диагноз до фикса (одноразовый зонд): duopulse-259 чистил только
-  строку UA, но WebView выдавал «вставленный браузер» ещё двумя сигналами —
-  client hints с брендом «Android WebView» (Sec-CH-UA на https-проводе и в
-  navigator.userAgentData при любой строке UA; в расширенном режиме — mismatch
-  «десктопный Windows Chrome в UA + Android WebView в хинтах») и заголовок
-  X-Requested-With: <пакет> на каждом запросе (WebView 133 шлёт вопреки
-  «депрекейту 2022» из доки androidx). Фикс: MobileWebHelper.applyChromeIdentity —
-  setUserAgentMetadata (бренды «Google Chrome/Chromium», платформа согласована
-  с профилем UA: мобильный — Android+mobile, расширенный — Windows+desktop)
-  + пустой allow-list setRequestedWithHeaderOriginAllowList гасит
-  X-Requested-With; оба API за WebViewFeature-гейтами с логом-деградой;
-  вызывается при создании WebView и на КАЖДОЙ смене UA (loadWithUa). 7
-  проверок в две фазы (yt_desktop2 true/false — переключение run-as-префом
-  base64-записью duopulse_web.xml): провод echo-сервера без X-Requested-With
-  и без маркеров «wv»/«Version/4.0» (регрессия 259), бренды хинтов без
-  «Android WebView» с «Google Chrome», платформа Windows/mobile=false в
-  расширенном профиле, живые accounts.google.com в обоих режимах — форма
-  identifier открыта, не /v3/signin/rejected (финальный шаг пароля требует
-  живого аккаунта — как в 259, вход проверит Артём на телефоне; /sorry =
-  бот-блок IP стенда — честный инконклюзив), лог-вердикт chrome-identity.
-  Результат — e2e/mobile/google-signin-smoke-last-run.json (gitignore,
+  (карточки 279/285, жалобы «на мобильной версии не могу зайти в аккаунт» →
+  «обновил, ничего не поменялось» — интерстишл accounts.google.com «Этот
+  браузер или приложение могут быть небезопасными», /v3/signin/rejected?
+  rrk=46): debug-APK + CDP 9223, ставит APK сам (env APK — свежий артефакт;
+  новейший по ВРЕМЕНИ из gen-выходов — в x86_64/debug может лежать артефакт
+  прошлой недели, грабля устаревшего APK duopulse-218/237). РЕШАЮЩАЯ
+  ПРОВЕРКА — ШАГ EMAIL (несуществующий адрес; на фазу — свой, повтор того
+  же адреса подряд сам просит капчу): вердикт о клиенте Google выносит после
+  ввода адреса — форма identifier открывается и отклонённому клиенту, смоук
+  279 давал «9/9 PASS» на сломанном коде. PASS — «Couldn't find this
+  account», rejected — баг-сигнатура, капча//sorry — инконклюзив (SOFT:
+  репутация стенда, не баг). Диагноз 285 (бисекция CDP-подмен на эмуляторе,
+  эталон — настоящий Chrome того же устройства; три исхода Google: вход /
+  капча / rejected): (1) десктопный профиль «Windows Chrome» из Android
+  WebView Google отклоняет на шаге email детерминированно при ЛЮБЫХ client
+  hints (7 вариантов метаданных — все rejected) — в расширенном (ДЕФОЛТ)
+  режиме его получали страницы входа Google (правка 247 «одна одежда кук») —
+  фикс: uaFor/googleLoginHost, логин-хосты Google всегда мобильные; (2)
+  «почти Chrome» больше не проходит: GREASE-бренд свой у каждого мажора
+  движка (захардкоженная на 133 пара на WebView иной версии = несуществующий
+  Chrome), форма «reduced» UA (Android 10; K, Chrome/M.0.0.0) обязана идти в
+  паре с порядком брендов GREASE-первым, пустыми architecture/bitness и
+  navigator.platform «Linux armv81» (реальный «Linux aarch64» — капча).
+  Фикс: MobileWebHelper.chromeMobileUa (reduced-строка Chrome),
+  applyChromeIdentity из СИСТЕМНЫХ хинтов (getUserAgentMetadata до подмен:
+  GREASE/версии/модель движка; меняется только имя «Android WebView» →
+  «Google Chrome»), installChromePlatform (document-start shim
+  navigator.platform по активной строке UA документа). X-Requested-With:
+  <пакет> из WebView не убрать (allow-list API — no-op) и блокировкой он НЕ
+  является (мобильный профиль проходит с живым XRW) — A1 информационная.
+  11 проверок в две фазы (yt_desktop2 true/false — переключение run-as-префом
+  base64-записью duopulse_web.xml): провод echo-сервера (reduced-строка UA),
+  бренды хинтов GREASE-первым с полной сборкой движка,
+  navigator.platform/arch/bitness, ШАГ EMAIL в обоих режимах, в расширенном —
+  accounts.google.com мобильный профиль + YouTube по-прежнему десктопный
+  (регресс 192/247), лог-вердикт chrome-identity. ГРАБЛИ: кнопка Next живая
+  не сразу — пауза 1,5 с и доверенный клик CDP Input по центру;
+  getHighEntropyValues (не «getHighEntropyHints» — опечатка 279). Результат —
+  e2e/mobile/google-signin-smoke-last-run.json (gitignore,
   рантайм-артефакт). Скриншоты — %TEMP%/duopulse-279-*.png.
 - `e2e/settings/audio-channels.mjs` — стенд секции «Звук 5.1/7.1» настроек
   (карточка 270, жалоба «аудиокарта 5.1, а играют только фронты»): debug-exe +
