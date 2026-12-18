@@ -264,30 +264,30 @@ impl HistoryStore {
         if !has_column(&conn, "sync_tombstones", "renamed_to")? {
             conn.execute("ALTER TABLE sync_tombstones ADD COLUMN renamed_to TEXT", [])?;
         }
-        // duopulse-274: у существующих закладок, добавленных при
+        // duopulse-274/282: у существующих закладок, добавленных при
         // непросмотренных уведомлениях YouTube, срезаем префикс «(N) » и
         // поднимаем updated_at — свежая правка выигрывает слияние синка
         // (LWW, duopulse-111) и уезжает на другие машины уже очищенной,
-        // вытесняя там загрязнённый заголовок. Идемпотентно: чистые
+        // вытесняя там загрязнённый заголовок. duopulse-282: счётчик
+        // РЕАЛЬНО перерастает три знака (в профиле хозяина — 1665…2094
+        // непросмотренных), потому правило среза зависит от URL:
+        // страница YouTube — до 7 цифр, посторонний сайт — до 3
+        // (защита названий «(1999) год…»). Идемпотентно: чистые
         // заголовки под шаблон не попадают.
         {
             let now = now_ms();
             let dirty: Vec<(i64, String)> = {
                 let mut stmt = conn
-                    .prepare("SELECT id, title FROM bookmarks WHERE title LIKE '(%'")?;
+                    .prepare("SELECT id, title, url FROM bookmarks WHERE title LIKE '(%'")?;
                 let rows = stmt
                     .query_map([], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 rows.into_iter()
-                    .filter_map(|(id, title)| {
-                        let clean = strip_notification_prefix(&title);
-                        if clean != title {
-                            Some((id, clean.to_string()))
-                        } else {
-                            None
-                        }
+                    .filter_map(|(id, title, url)| {
+                        let clean = strip_bookmark_prefix(&url, &title);
+                        (clean != title).then(|| (id, clean.to_string()))
                     })
                     .collect()
             };
@@ -753,11 +753,13 @@ impl HistoryStore {
         member: Option<i64>,
         added_at: i64,
     ) -> Result<(i64, bool), String> {
-        // duopulse-274: заголовок приходит из document.title активной
+        // duopulse-274/282: заголовок приходит из document.title активной
         // вкладки — срезаем счётчик уведомлений «(N) », чтобы закладка не
         // наследовала его (единая точка: звёздочка/Ctrl+D, меню, история,
-        // мобильная ветка и импорт профиля)
-        let title = strip_notification_prefix(title);
+        // мобильная ветка и импорт профиля). Правило по URL: страница
+        // YouTube — до 7 цифр (duopulse-282: счётчик хозяина — 2094),
+        // посторонний сайт — до 3 («(1999) год…» не задет)
+        let title = strip_bookmark_prefix(url, title);
         let existing: Option<i64> = tx
             .query_row("SELECT id FROM bookmarks WHERE url = ?1", [url], |r| {
                 r.get(0)
@@ -1933,10 +1935,11 @@ impl HistoryStore {
             if url.is_empty() {
                 continue;
             }
-            // duopulse-274: старая версия на другой машине могла положить в
-            // облако заголовок со счётчиком уведомлений «(N) » — принимаем
+            // duopulse-274/282: старая версия на другой машине могла положить
+            // в облако заголовок со счётчиком уведомлений «(N) » (включая
+            // четырёхзначный — у хозяина 2094 непросмотренных) — принимаем
             // его уже очищенным, чтобы мусор не возвращался кругами синка
-            let rtitle = strip_notification_prefix(&b.title);
+            let rtitle = strip_bookmark_prefix(url, &b.title);
             if deleted_at(&tomb, TOMBSTONE_BOOKMARK, url).is_some_and(|d| d > b.added_at) {
                 continue;
             }
@@ -2454,12 +2457,12 @@ pub const TOMBSTONE_MEMBER: &str = "member";
 /// duopulse-274: YouTube (и другие сайты) вешают на document.title счётчик
 /// непросмотренных уведомлений — префикс «(N) » (бейдж колокольчика; как в
 /// заголовке вкладки Chrome). Добавленная в это время закладка наследовала
-/// мусорный префикс («(3) Название — YouTube»). Срезаем РОВНО ОДИН ведущий
-/// «(<1–3 цифры>)» перед пробелом: счётчик уведомлений реально не дорастает
-/// до четырёх знаков, поэтому настоящие названия, начинающиеся с года в
-/// скобках («(1999) год…»), не задеты; срез один — страница каждый раз
-/// переписывает заголовок целиком, наложений двух префиксов не бывает.
-fn strip_notification_prefix(title: &str) -> &str {
+/// мусорный префикс («(3) Название — YouTube»). duopulse-282: счётчик
+/// хозяина — 2094 непросмотренных, три знака он перерос — потолок цифр
+/// теперь зависит от URL (см. strip_bookmark_prefix). Срезаем РОВНО ОДИН
+/// ведущий «(<1..max цифр>)» перед пробелом; срез один — страница каждый
+/// раз переписывает заголовок целиком, наложений двух префиксов не бывает.
+fn strip_notification_prefix(title: &str, max_digits: usize) -> &str {
     let Some(rest) = title.strip_prefix('(') else {
         return title;
     };
@@ -2468,7 +2471,7 @@ fn strip_notification_prefix(title: &str) -> &str {
     };
     let digits = &rest[..close];
     if digits.is_empty()
-        || digits.len() > 3
+        || digits.len() > max_digits
         || !digits.bytes().all(|b| b.is_ascii_digit())
     {
         return title;
@@ -2481,6 +2484,32 @@ fn strip_notification_prefix(title: &str) -> &str {
         return title;
     }
     trimmed
+}
+
+/// duopulse-282: страница YouTube? Счётчик уведомлений «(N) » — явление
+/// YouTube (бейдж вешается на document.title), потому правило среза
+/// у закладки зависит от адреса. Хост — youtube.com (вся поддоменная
+/// семья: www/m/music) или youtu.be; регистр не важен.
+fn is_youtube_page(url: &str) -> bool {
+    let Some(host) = tauri::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    else {
+        return false;
+    };
+    host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be"
+}
+
+/// Срез счётчика уведомлений в контексте закладки (duopulse-282): страница
+/// YouTube даёт счётчику до 7 цифр (хозяин уже на 2094 — запас до 9999999),
+/// посторонний сайт — до 3 (защита настоящих названий «(1999) год…»: феномен
+/// префикса — YouTube-специфичен). На самом YouTube число в скобках в начале
+/// заголовка — почти всегда счётчик, а не год: если это всё же год
+/// («(1999) фильм — YouTube»), закладку можно переименовать руками —
+/// цена ложного среза несравнима с возвращением мусора в избранное.
+fn strip_bookmark_prefix<'a>(url: &str, title: &'a str) -> &'a str {
+    let max = if is_youtube_page(url) { 7 } else { 3 };
+    strip_notification_prefix(title, max)
 }
 
 /// Ключ надгробия снятия членства: группы в документе адресуются именами,
@@ -3390,19 +3419,22 @@ mod tests {
         .unwrap()
     }
 
-    /// duopulse-274: срез счётчика уведомлений «(N) » из заголовков
-    /// закладок. Один префикс, 1–3 цифры, за ним обязан быть пробел —
-    /// названия вроде «(1999) год…» (год) не задеты.
+    /// duopulse-274/282: срез счётчика уведомлений «(N) » из заголовков
+    /// закладок. Один префикс, за ним обязан быть пробел; потолок цифр —
+    /// по URL: посторонний сайт 3 (названия «(1999) год…» живы), страница
+    /// YouTube — 7 (счётчик хозяина 2094, duopulse-282).
     #[test]
     fn notification_prefix_rules() {
-        let f = strip_notification_prefix;
+        fn f(t: &str) -> &str {
+            strip_notification_prefix(t, 3)
+        }
         // счётчик YouTube перед названием — срезается, суффикс сайта живёт
         assert_eq!(f("(1) Песня — YouTube"), "Песня — YouTube");
         assert_eq!(f("(15) Видео № 300"), "Видео № 300");
         // неразрывный пробел после скобки — тоже префикс
         assert_eq!(f("(2)\u{00A0}Заголовок"), "Заголовок");
         // срез ровно один: название, начинающееся со скобок, пережило
-        // счётчик поверх него
+        // счетчик поверх него
         assert_eq!(f("(3) (500) дней лета — YouTube"), "(500) дней лета — YouTube");
         // год в скобках (4 цифры) и глубинные скобки — не префикс
         assert_eq!(f("(1999) год — рецензия"), "(1999) год — рецензия");
@@ -3412,6 +3444,51 @@ mod tests {
         assert_eq!(f("(1)без пробела"), "(1)без пробела");
         assert_eq!(f("(1) "), "(1) ");
         assert_eq!(f("Обычное название"), "Обычное название");
+        // duopulse-282: четырёхзначный счётчик на постороннем сайте —
+        // по-прежнему не тронут (это может быть год)
+        assert_eq!(
+            f("(2094) Заголовок"),
+            "(2094) Заголовок",
+            "вне YouTube 4 цифры не срезаются"
+        );
+        // duopulse-282: та же строка на странице YouTube — счётчик,
+        // срезается до потолка 7 цифр
+        fn yt(t: &str) -> &str {
+            strip_bookmark_prefix("https://www.youtube.com/watch?v=a", t)
+        }
+        assert_eq!(yt("(2094) Панченко LIVE — YouTube"), "Панченко LIVE — YouTube");
+        assert_eq!(yt("(1665) Клип — YouTube"), "Клип — YouTube");
+        // потолок — 7 цифр: восьмизначное число уже не похоже на счётчик
+        assert_eq!(yt("(1234567) Заголовок"), "Заголовок");
+        assert_eq!(yt("(12345678) Заголовок"), "(12345678) Заголовок");
+        // поддоменная семья и короткий хост
+        assert_eq!(
+            strip_bookmark_prefix("https://m.youtube.com/shorts/x", "(12) Shorts"),
+            "Shorts"
+        );
+        assert_eq!(
+            strip_bookmark_prefix("https://youtu.be/x", "(12) Коротышка"),
+            "Коротышка"
+        );
+        assert_eq!(
+            strip_bookmark_prefix("https://music.youtube.com/", "(12) Трек"),
+            "Трек"
+        );
+        // не-YouTube: 4 цифры защищены и через контекстный вход
+        assert_eq!(
+            strip_bookmark_prefix("https://kinogo.la/film", "(1999) год — рецензия"),
+            "(1999) год — рецензия"
+        );
+        // не-YouTube: обычный счётчик 1–3 цифры режется и тут
+        assert_eq!(
+            strip_bookmark_prefix("https://example.com/page", "(7) Страница"),
+            "Страница"
+        );
+        // кривой url — деграда консервативным правилом (3 цифры)
+        assert_eq!(
+            strip_bookmark_prefix("не url", "(2094) X"),
+            "(2094) X"
+        );
     }
 
     /// duopulse-274: добавление закладки (звёздочка/Ctrl+D/история/мобильная
@@ -3425,6 +3502,14 @@ mod tests {
         store
             .toggle_bookmark("https://www.youtube.com/watch?v=b", "(12)\u{00A0}Клип — YouTube")
             .unwrap();
+        // duopulse-282: четырёхзначный счётчик хозяина (2094 непросмотренных)
+        store
+            .bookmark_add_to(
+                "https://www.youtube.com/watch?v=c",
+                "(2094) Панченко LIVE — YouTube",
+                None,
+            )
+            .unwrap();
         let (marks, _) = store.bookmark_list("", GroupFilter::All, 0, 100).unwrap();
         for m in &marks {
             assert!(
@@ -3434,6 +3519,12 @@ mod tests {
         }
         assert!(marks.iter().any(|m| m.title == "Видео — YouTube"));
         assert!(marks.iter().any(|m| m.title == "Клип — YouTube"));
+        assert!(
+            marks
+                .iter()
+                .any(|m| m.title == "Панченко LIVE — YouTube"),
+            "duopulse-282: четырёхзначный счётчик YouTube срезан при добавлении"
+        );
         // индекс поиска тоже чист
         assert!(store.search("видео youtube", 8).unwrap().iter().any(|h| h
             .source
@@ -3467,13 +3558,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         {
             // данные старой версии: добавлены при непросмотренных
-            // уведомлениях, updated_at = added_at («никогда не правились»)
+            // уведомлениях, updated_at = added_at («никогда не правились»);
+            // duopulse-282: четырёхзначный счётчик на странице YouTube —
+            // миграция обязана чистить и его; год на кино-сайте — не трогать
             let store = HistoryStore::open(&dir).unwrap();
             let conn = store.conn.lock().unwrap();
             conn.execute_batch(
                 "INSERT INTO bookmarks(url, title, added_at, updated_at)
                  VALUES ('https://yt.example/1', '(5) Видео — YouTube', 1000, 1000),
-                        ('https://yt.example/2', 'Чистый заголовок', 2000, 2000);
+                        ('https://yt.example/2', 'Чистый заголовок', 2000, 2000),
+                        ('https://www.youtube.com/@panchenko', '(2094) Панченко LIVE — YouTube', 1500, 1500),
+                        ('https://kinogo.la/film', '(1999) год — рецензия', 1700, 1700);
                  INSERT INTO search(title, url, source, ref)
                  VALUES ('(5) Видео — YouTube', 'https://yt.example/1', 'bookmark',
                          (SELECT id FROM bookmarks WHERE url = 'https://yt.example/1'));",
@@ -3495,6 +3590,20 @@ mod tests {
             2000,
             "чистая строка не тронута"
         );
+        // duopulse-282: четырёхзначный счётчик YouTube срезан миграцией
+        let four = marks
+            .iter()
+            .find(|m| m.url == "https://www.youtube.com/@panchenko")
+            .unwrap();
+        assert_eq!(four.title, "Панченко LIVE — YouTube");
+        assert!(
+            bookmark_updated_at(&store, "https://www.youtube.com/@panchenko") > 1500,
+            "duopulse-282: updated_at четырёхзначного поднят для синка"
+        );
+        // а год на постороннем сайте пережил миграцию
+        let year = marks.iter().find(|m| m.url == "https://kinogo.la/film").unwrap();
+        assert_eq!(year.title, "(1999) год — рецензия");
+        assert_eq!(bookmark_updated_at(&store, "https://kinogo.la/film"), 1700);
         // индекс обновлён: старый текст с префиксом больше не ищется
         assert!(store.search("видео youtube", 8).unwrap().iter().any(|h| h
             .source
@@ -3553,6 +3662,15 @@ mod tests {
                     groups: vec![],
                     members: vec![],
                 },
+                // duopulse-282: четырёхзначный счётчик со страницы YouTube
+                SyncBookmark {
+                    url: "https://www.youtube.com/@panchenko".into(),
+                    title: "(2094) Панченко LIVE — YouTube".into(),
+                    added_at: 970,
+                    updated_at: 5000,
+                    groups: vec![],
+                    members: vec![],
+                },
             ],
             groups: vec![],
             tombstones: vec![],
@@ -3562,6 +3680,9 @@ mod tests {
         assert!(marks.iter().all(|m| !m.title.starts_with('(')));
         assert!(marks.iter().any(|m| m.url == "https://yt.example/2"
             && m.title == "Клип — YouTube"), "новая вставлена очищенной");
+        assert!(marks.iter().any(|m| m.url == "https://www.youtube.com/@panchenko"
+            && m.title == "Панченко LIVE — YouTube"),
+            "duopulse-282: четырёхзначный счётчик из облака принят очищенным");
         // мигрированная правка уезжает дальше синком уже без префикса:
         // приёмник с грязной локальной строкой принимает чистый титул
         let dirty = HistoryStore::open_in_memory().unwrap();
