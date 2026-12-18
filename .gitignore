@@ -127,3 +127,5 @@ e2e/mobile/docs-smoke-last-run.json
 
 # Рантайм-артефакт стенда секции «Звук 5.1/7.1» (e2e/settings/audio-channels.mjs, duopulse-270)
 e2e/settings/audio-channels-last-run.json
+# Рантайм-артефакт стенда Google-входа web-оверлея (e2e/mobile/google-signin-smoke.mjs, duopulse-279)
+e2e/mobile/google-signin-smoke-last-run.json

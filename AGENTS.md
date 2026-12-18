@@ -716,6 +716,32 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   Win32-функции резолвить LoadLibrary+GetProcAddress с деградацией. Результат —
   e2e/webapps/install-smoke-last-run.json (gitignore, рантайм-артефакт).
 
+- `e2e/mobile/google-signin-smoke.mjs` — стенд GOOGLE-ВХОДА web-оверлея
+  (карточка 279, жалоба «на мобильной версии не могу зайти в аккаунт» —
+  интерстишл accounts.google.com «Этот браузер или приложение могут быть
+  небезопасными»): debug-APK + CDP 9223, ставит APK сам (env APK — свежий
+  артефакт). Диагноз до фикса (одноразовый зонд): duopulse-259 чистил только
+  строку UA, но WebView выдавал «вставленный браузер» ещё двумя сигналами —
+  client hints с брендом «Android WebView» (Sec-CH-UA на https-проводе и в
+  navigator.userAgentData при любой строке UA; в расширенном режиме — mismatch
+  «десктопный Windows Chrome в UA + Android WebView в хинтах») и заголовок
+  X-Requested-With: <пакет> на каждом запросе (WebView 133 шлёт вопреки
+  «депрекейту 2022» из доки androidx). Фикс: MobileWebHelper.applyChromeIdentity —
+  setUserAgentMetadata (бренды «Google Chrome/Chromium», платформа согласована
+  с профилем UA: мобильный — Android+mobile, расширенный — Windows+desktop)
+  + пустой allow-list setRequestedWithHeaderOriginAllowList гасит
+  X-Requested-With; оба API за WebViewFeature-гейтами с логом-деградой;
+  вызывается при создании WebView и на КАЖДОЙ смене UA (loadWithUa). 7
+  проверок в две фазы (yt_desktop2 true/false — переключение run-as-префом
+  base64-записью duopulse_web.xml): провод echo-сервера без X-Requested-With
+  и без маркеров «wv»/«Version/4.0» (регрессия 259), бренды хинтов без
+  «Android WebView» с «Google Chrome», платформа Windows/mobile=false в
+  расширенном профиле, живые accounts.google.com в обоих режимах — форма
+  identifier открыта, не /v3/signin/rejected (финальный шаг пароля требует
+  живого аккаунта — как в 259, вход проверит Артём на телефоне; /sorry =
+  бот-блок IP стенда — честный инконклюзив), лог-вердикт chrome-identity.
+  Результат — e2e/mobile/google-signin-smoke-last-run.json (gitignore,
+  рантайм-артефакт). Скриншоты — %TEMP%/duopulse-279-*.png.
 - `e2e/settings/audio-channels.mjs` — стенд секции «Звук 5.1/7.1» настроек
   (карточка 270, жалоба «аудиокарта 5.1, а играют только фронты»): debug-exe +
   CDP (порт 9241) + vite 5173 + локальное видео (ffmpeg-тон в %TEMP%). Диагноз

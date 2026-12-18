@@ -48,6 +48,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -627,8 +629,74 @@ object MobileWebHelper {
     }
     wv.stopLoading()
     wv.settings.userAgentString = target
+    applyChromeIdentity(wv, target != base)
     Log.d(TAG, "ua-switch: ${target.take(60)}… ← ${url.take(80)}")
     wv.post { if (webView === wv) wv.loadUrl(url) }
+  }
+
+  /** Chrome-идентичность оверлея на уровне client hints и заголовков
+   *  (duopulse-279, жалоба «на мобильной версии не могу зайти в аккаунт» —
+   *  интерстишл Google «Этот браузер или приложение могут быть небезопасными»).
+   *  duopulse-259 почистил ТОЛЬКО строку UA, но WebView ещё двумя способами
+   *  выдаёт «вставленный браузер»: (1) client hints (Sec-CH-UA) с брендом
+   *  «Android WebView» при любой строке UA — на https-страницах Google видит
+   *  их на проводе и в navigator.userAgentData; (2) заголовок
+   *  X-Requested-With: <пакет> на КАЖДОМ запросе (замер провода на стенде:
+   *  WebView 133 шлёт, несмотря на «декат deprecated 2022» в доке androidx;
+   *  реальным Chrome он не отправляется). Чиним: setUserAgentMetadata
+   *  подменяет бренды на «Google Chrome/Chromium» с платформой, согласованной
+   *  с активным профилем UA (мобильный — Android+mobile, «расширенный» —
+   *  Windows+desktop, как desktopUa: одна «одежда» выдачи и использования
+   *  кук, duopulse-247), пустой allow-list гасит X-Requested-With совсем.
+   *  Оба API за WebViewFeature-гейтами: не поддержан — тихо пропускаем
+   *  (строка UA уже чистая, duopulse-259), деграда логируется. Вызывается
+   *  при создании WebView (мобильный профиль) и на КАЖДОЙ смене UA
+   *  (loadWithUa) — хинты обязаны соответствовать строке. */
+  private fun applyChromeIdentity(wv: WebView, desktop: Boolean) {
+    val s = wv.settings
+    val active = s.userAgentString
+    val major = Regex("Chrome/(\\d+)").find(active)?.groupValues?.get(1) ?: "133"
+    val full = Regex("Chrome/([\\d.]+)").find(active)?.groupValues?.get(1)
+      ?: "$major.0.0.0"
+    try {
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+        val brands = listOf(
+          UserAgentMetadata.BrandVersion.Builder()
+            .setBrand("Google Chrome").setMajorVersion(major).setFullVersion(full).build(),
+          UserAgentMetadata.BrandVersion.Builder()
+            .setBrand("Chromium").setMajorVersion(major).setFullVersion(full).build(),
+          UserAgentMetadata.BrandVersion.Builder()
+            .setBrand("Not(A:Brand").setMajorVersion("99").setFullVersion("99.0.0.0").build(),
+        )
+        val meta = UserAgentMetadata.Builder()
+          .setBrandVersionList(brands)
+          .setFullVersion(full)
+          .setPlatform(if (desktop) "Windows" else "Android")
+          .setPlatformVersion(if (desktop) "15.0.0" else "${Build.VERSION.RELEASE}.0.0")
+          .setArchitecture(if (desktop) "x86"
+            else if (Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("arm") == true) "arm" else "x86")
+          .setModel(if (desktop) "" else (Build.MODEL ?: ""))
+          .setMobile(!desktop)
+          .build()
+        WebSettingsCompat.setUserAgentMetadata(s, meta)
+        Log.d(TAG, "chrome-identity: hints ${if (desktop) "windows-desktop" else "android-mobile"} Chrome/$major")
+      } else {
+        Log.d(TAG, "chrome-identity: USER_AGENT_METADATA не поддержан — хинты остаются системными")
+      }
+    } catch (e: Exception) {
+      Log.d(TAG, "chrome-identity-meta: ${e.message}")
+    }
+    try {
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+        // пустой allow-list: заголовок не получает НИ один origin
+        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, emptySet())
+        Log.d(TAG, "chrome-identity: X-Requested-With погашен (allow-list пуст)")
+      } else {
+        Log.d(TAG, "chrome-identity: XRW allow-list не поддержан — заголовок остаётся")
+      }
+    } catch (e: Exception) {
+      Log.d(TAG, "chrome-identity-xrw: ${e.message}")
+    }
   }
 
   /** Адрес главного фрейма YouTube под режимом (duopulse-191/192):
@@ -1827,6 +1895,10 @@ object MobileWebHelper {
     // ставим очищенный сразу, чтобы стартовая навигация уже шла с ним.
     defaultUa = cleanWebViewUa(wv.settings.userAgentString)
     wv.settings.userAgentString = defaultUa
+    // duopulse-279: и client hints/заголовки — сразу мобильным профилем
+    // (первая навигация уже с чистой Chrome-идентичностью; loadWithUa
+    // переустановит под десктопный профиль, если адрес его получит)
+    applyChromeIdentity(wv, false)
     wv.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         // всё открываем в оверлее (youtube/m.youtube/music.youtube — их
