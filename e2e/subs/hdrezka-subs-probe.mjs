@@ -22,8 +22,21 @@
 //  4. авто-дуо без облака: движок держит ДВЕ строки (en + ru), enabled;
 //  5. воспроизведение (muted-playback автовключён в WebView2; обложку
 //     «Смотреть» кликаем честным жестом): плашка видна, реплики меняются;
+//  5b. duopulse-281: «липкие» реплики — в паузах между репликами (до
+//      следующей ≤ 2,5 с) плашка держит строки: плотная выборка 200 мс
+//      против таймингов самих .vtt (жалоба «субтитры скачут»);
+//  5c. duopulse-281: одиночная строка редка — пара держится ЦЕЛИКОМ
+//      (жалоба «проскакивают оригинальные русские между нашими»);
+//  5d. нативный слой субтитров плеера (свой DOM) не рисуется при нашем
+//      показе: лист-тексты плеера против реплик .vtt текущего момента;
+//  5e. duopulse-281: смена пары ОДНА и «в центре окна рассинхрона»:
+//      границы EN/RU рядом (300–900 мс), но не равны — seek-пробами вокруг
+//      кластера: до центра пара старая, после — новая, смешанной нет;
 //  6. [soft] нативные сабы плеера не рисуются при нашем показе
 //     (textTracks <video> пусты/hidden — рендерит наша плашка);
+//  6b. duopulse-281: гашение textTracks ПРОДОЛЖАЕТСЯ после старта нашего
+//      показа — доработка NativeCaptionsBlanker: дорожка, поднятая ПОВЕРХ
+//      нашего показа (addTextTrack + showing), уходит в hidden;
 //  7. дубляж-озвучка без subtitle: список не появляется, бандл не врёт.
 //
 // Запуск:  node e2e/subs/hdrezka-subs-probe.mjs [url]
@@ -271,6 +284,238 @@ async function probeRun() {
     );
     const shotPlate = await shot("plate");
 
+    // ── duopulse-281: липкие фразы, парная синхронизация, нативный слой ──
+    // Данные таймингов — сами .vtt дорожек (URL из конфига страницы; voidboost
+    // отдаёт ACAO:* — Node fetch). Плотная выборка 200 мс в странице: пары
+    // строк движка + лист-тексты плеера против реплик .vtt текущего момента.
+    const vttUrlPairs = JSON.parse(
+      (await evalIn(page, `(() => {
+        const src = [...document.querySelectorAll("script")].map((s) => s.textContent || "").join("\\n");
+        const m = src.match(/"subtitle"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"/);
+        if (!m) return null;
+        let s = m[1];
+        try { s = JSON.parse('{"v":"' + m[1] + '"}').v; } catch (e) { /* сырая строка */ }
+        const out = [];
+        for (const mm of s.matchAll(/\\[([^\\]]*)\\]\\s*(https?:\\/\\/[^\\s,]+)/g)) out.push([mm[1], mm[2]]);
+        return JSON.stringify(out);
+      })()`)) || "null",
+    );
+    /** Seek к моменту ms + выдержка: состояние субтитров после пересчёта. */
+    const seekTo = async (ms) => {
+      await evalIn(
+        page,
+        `(async () => {
+          const v = document.querySelector("video");
+          if (!v) return "нет видео";
+          await new Promise((res) => {
+            const done = () => { v.removeEventListener("seeked", done); res(); };
+            v.addEventListener("seeked", done);
+            v.currentTime = ${ms / 1000};
+            setTimeout(res, 3000);
+          });
+          v.play().catch(() => {});
+          await new Promise((r) => setTimeout(r, 250));
+          return "ok";
+        })()`,
+        15000,
+      );
+      return JSON.parse((await evalIn(page, SUBS_STATE)) || "null");
+    };
+    const parseVtt = (text) => {
+      const cues = [];
+      for (const block of text.replace(/\r/g, "").split(/\n\n+/)) {
+        const lines = block.split(/\n/);
+        const ti = lines.findIndex((l) => l.includes("-->"));
+        if (ti < 0) continue;
+        const m = lines[ti].match(/(\d+):(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d+):(\d{2}):(\d{2})[.,](\d{3})/);
+        if (!m) continue;
+        const start = +m[1] * 3600000 + +m[2] * 60000 + +m[3] * 1000 + +m[4];
+        const end = +m[5] * 3600000 + +m[6] * 60000 + +m[7] * 1000 + +m[8];
+        // текст — после строки тайминга (до неё: ID блока); теги в строку
+        const body = lines
+          .slice(ti + 1)
+          .join(" ")
+          .replace(/<[^>]*>/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (body) cues.push({ start, end, text: body });
+      }
+      return cues;
+    };
+    let vttByLang = null;
+    if (Array.isArray(vttUrlPairs) && vttUrlPairs.length >= 2) {
+      const byLang = {};
+      for (const [label, url] of vttUrlPairs) {
+        const lang = /рус/i.test(label) ? "ru" : /engl/i.test(label) ? "en" : null;
+        if (!lang || byLang[lang]) continue;
+        try {
+          const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+          byLang[lang] = parseVtt(await r.text());
+        } catch (e) { /* мёртвая подпись URL — возьмём что есть */ }
+      }
+      if (byLang.ru?.length > 50 && byLang.en?.length > 50) vttByLang = byLang;
+    }
+
+    let dense = null;
+    if (vttByLang) {
+      const denseRaw = await evalIn(
+        page,
+        `(async () => {
+          const vtts = ${JSON.stringify(vttByLang)};
+          const norm = (s) => s.replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+          const active = (cues, t) => cues.find((c) => t >= c.start && t < c.end) || null;
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const samples = [];
+          const t0 = Date.now();
+          while (Date.now() - t0 < 40000) {
+            const v = document.querySelector("video");
+            const c = window.__duopulseContent;
+            if (v && !v.paused && c) {
+              const t = v.currentTime;
+              const rows = (c.state().engine.activeRows || []).map((r) => ({ lang: r.lang || "", text: norm(r.text || "") }));
+              const known = [active(vtts.ru, t), active(vtts.en, t)].filter(Boolean).map((x) => norm(x.text));
+              let nativeHit = null;
+              if (known.length > 0) {
+                const plate = document.querySelector("[data-duopulse-subtitles]");
+                for (const el of document.querySelectorAll("#cdnplayer *, #player *, .player-wrapper *")) {
+                  if (el.childElementCount !== 0 || (plate && plate.contains(el))) continue;
+                  const txt = norm(el.textContent || "");
+                  if (txt.length < 5 || txt.length > 250) continue;
+                  if (known.some((k) => k.slice(0, 25) === txt.slice(0, 25))) {
+                    nativeHit = el.tagName + "." + String(el.className).slice(0, 40);
+                    break;
+                  }
+                }
+              }
+              samples.push({ t, rows, nativeHit });
+            }
+            await sleep(200);
+          }
+          return JSON.stringify({ samples });
+        })()`,
+        55000,
+      );
+      const parsed = JSON.parse(denseRaw || '{"samples":[]}');
+      let shown = 0;
+      let single = 0;
+      let nativeHits = 0;
+      for (const s of parsed.samples) {
+        if (s.nativeHit) nativeHits++;
+        if (s.rows.length > 0) {
+          shown++;
+          if (s.rows.length === 1) single++;
+        }
+      }
+      dense = { samples: parsed.samples.length, shown, single, nativeHits };
+    }
+    // (5b) duopulse-281: липкость — детерминированные seek-пробы по .vtt:
+    // пауза 300–2000 мс — плашка ДЕРЖИТ прежние строки обеих дорожек;
+    // тишина > 3,5 с — плашки нет (держание ограничено +2,5 с).
+    const stickyProbe = { holds: 0, holdsOk: 0, silenceOk: null, holdTexts: [] };
+    if (vttByLang) {
+      const all = [...vttByLang.en, ...vttByLang.ru].sort((a, b) => a.start - b.start);
+      const vNowMs =
+        JSON.parse((await evalIn(page, `(() => { const v = document.querySelector("video"); return v ? v.currentTime * 1000 : 0; })()`)) || "0") || 0;
+      const norm = (s) => s.replace(/\s+/g, " ").trim();
+      const lastCueBefore = (cues, ms) => [...cues].reverse().find((c) => c.start <= ms) ?? null;
+      const holdWindows = [];
+      const silenceWindows = [];
+      for (let i = 0; i + 1 < all.length && (holdWindows.length < 4 || silenceWindows.length < 1); i++) {
+        const gap = all[i + 1].start - all[i].end;
+        if (all[i + 1].start < vNowMs + 5000) continue;
+        if (gap >= 300 && gap <= 2000 && holdWindows.length < 4) holdWindows.push(all[i]);
+        if (gap >= 3500 && silenceWindows.length < 1) silenceWindows.push(all[i]);
+      }
+      for (const w of holdWindows) {
+        const next = all.find((c) => c.start > w.end);
+        const t = w.end + Math.min(1200, next.start - w.end - 300);
+        const st = await seekTo(t);
+        const rows = Object.fromEntries((st?.engine?.activeRows ?? []).map((r) => [r.lang || "?", norm(r.text || "")]));
+        const wantEn = lastCueBefore(vttByLang.en, w.end);
+        const wantRu = lastCueBefore(vttByLang.ru, w.end);
+        stickyProbe.holds++;
+        if (wantEn && wantRu && rows.en === norm(wantEn.text) && rows.ru === norm(wantRu.text)) {
+          stickyProbe.holdsOk++;
+          stickyProbe.holdTexts.push(`${rows.en.slice(0, 30)} / ${rows.ru.slice(0, 30)}`);
+        }
+      }
+      if (silenceWindows.length > 0) {
+        const w = silenceWindows[0];
+        const st = await seekTo(w.end + 3000);
+        stickyProbe.silenceOk = (st?.engine?.activeRows ?? []).length === 0;
+      }
+    }
+    check(
+      "duopulse-281: липкие реплики — пауза до следующей фразы не проваливает плашку, тишина её уводит",
+      stickyProbe.holds >= 3 && stickyProbe.holdsOk === stickyProbe.holds && stickyProbe.silenceOk === true,
+      stickyProbe.holds
+        ? `держание ${stickyProbe.holdsOk}/${stickyProbe.holds} проб в паузах${stickyProbe.holdTexts[0] ? `, первая: «${stickyProbe.holdTexts[0]}»` : ""}, тишина: ${stickyProbe.silenceOk}`
+        : "нет .vtt для проб",
+    );
+    check(
+      "duopulse-281: пара держится целиком — одиночная строка редка",
+      !!dense && dense.shown > 0 && dense.single / dense.shown <= 0.2,
+      dense ? `одиночных ${dense.single} из ${dense.shown} показанных выборок` : "нет данных",
+    );
+    check(
+      "нативный слой субтитров плеера не рисуется при нашем показе",
+      !!dense && dense.nativeHits === 0,
+      dense ? (dense.nativeHits ? `${dense.nativeHits} совпадений с репликами .vtt вне плашки` : "лист-тексты плеера чисты") : "нет данных",
+    );
+
+    // (5e) смена пары «в центре»: ищем окно рассинхрона границ EN/RU
+    // 300–900 мс без чужих границ рядом — seek-пробами сверяем пары строк.
+    let pairProbe = null;
+    if (vttByLang) {
+      const findJitterPair = () => {
+        for (let i = 1; i < vttByLang.en.length; i++) {
+          const b1 = vttByLang.en[i].start;
+          if (!vttByLang.en[i].text) continue;
+          for (const rc of vttByLang.ru) {
+            const jitter = Math.abs(b1 - rc.start);
+            if (jitter < 300 || jitter > 900 || !rc.text) continue;
+            const bMin = Math.min(b1, rc.start);
+            const bMax = Math.max(b1, rc.start);
+            const center = (b1 + rc.start) / 2;
+            const all = [...vttByLang.en, ...vttByLang.ru];
+            if (all.some((c) => c.start > bMin - 400 && c.start < bMax + 400 && c.start !== b1 && c.start !== rc.start)) continue;
+            const prevEn = [...vttByLang.en].reverse().find((c) => c.start < bMin - 400);
+            const prevRu = [...vttByLang.ru].reverse().find((c) => c.start < bMin - 400);
+            if (!prevEn || !prevRu) continue;
+            if (prevEn.end + 2500 < center + 200 || prevRu.end + 2500 < center + 200) continue;
+            return { b1, b2: rc.start, center, bMin, bMax, jitter };
+          }
+        }
+        return null;
+      };
+      const jp = findJitterPair();
+      if (jp) {
+        const readRowsAt = seekTo;
+        const rowsByLang = (st) =>
+          Object.fromEntries(
+            (st?.engine?.activeRows ?? []).map((r) => [r.lang || "?", (r.text || "").replace(/\s+/g, " ").trim().slice(0, 60)]),
+          );
+        const before = rowsByLang(await readRowsAt(jp.bMin - 300));
+        const holdOld = rowsByLang(await readRowsAt(jp.center - 200));
+        const after = rowsByLang(await readRowsAt(jp.center + 200));
+        const holdNew = rowsByLang(await readRowsAt(jp.bMax + 300));
+        pairProbe = { jitterMs: Math.round(jp.jitter), before, holdOld, after, holdNew };
+        check(
+          "duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)",
+          Object.keys(before).length === 2 &&
+            JSON.stringify(before) === JSON.stringify(holdOld) &&
+            JSON.stringify(after) === JSON.stringify(holdNew) &&
+            JSON.stringify(before) !== JSON.stringify(after),
+          `окно ${Math.round(jp.jitter)} мс: до центра «${before.en || "?"} / ${before.ru || "?"}» → после «${after.en || "?"} / ${after.ru || "?"}»`,
+        );
+        await shot("pair-center");
+      } else {
+        check("duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)", false, "окно рассинхрона 300–900 мс в .vtt не найдено");
+      }
+    } else {
+      check("duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)", false, "нет .vtt дорожек для пробы");
+    }
+
     // (6) [soft] нативные сабы плеера не дублируют наши: PlayerJS держит
     // дорожки <track>-элементами, но пользователь их не включал — textTracks
     // пусты; наша плашка — единственный рендер (мягкий чек: даже если
@@ -283,6 +528,44 @@ async function probeRun() {
       "нативный показ плеера не дублирует плашку (showing нет)",
       !native.some((x) => x.endsWith(":showing")),
       native.length ? native.join(", ") : "textTracks пусты (дорожки не включали)",
+    );
+
+    // (6b) duopulse-281: гашение продолжается ПОСЛЕ старта нашего показа —
+    // textTracks не стреляют событием о смене mode (только add/remove),
+    // потому NativeCaptionsBlanker переопрашивает дорожки на КАЖДОЙ смене
+    // строк плашки (onRowsChange). Поднимаем showing-дорожку поверх дуо и
+    // ждём смены фраз: режим обязан уйти в hidden.
+    const raised = await evalIn(
+      page,
+      `(() => {
+        const v = document.querySelector("video");
+        if (!v || !v.addTextTrack) return "нет addTextTrack";
+        const t = v.addTextTrack("captions", "Тест duopulse-281", "ru");
+        t.mode = "showing";
+        window.__dp281Track = t;
+        return "raised";
+      })()`,
+      15000,
+    );
+    let reblankMode = raised === "raised" ? "no-change" : raised;
+    if (raised === "raised") {
+      const rowsBefore = JSON.stringify(JSON.parse((await evalIn(page, SUBS_STATE)) || "null")?.engine?.activeRows ?? []);
+      for (let i = 0; i < 40; i++) {
+        await sleep(1000);
+        await evalIn(page, `(() => { const v = document.querySelector("video"); if (v && v.paused) v.play().catch(() => {}); return 1; })()`);
+        const st = JSON.parse((await evalIn(page, SUBS_STATE)) || "null");
+        const rowsNow = JSON.stringify(st?.engine?.activeRows ?? []);
+        if (rowsNow !== rowsBefore && rowsNow !== "[]") {
+          reblankMode = await evalIn(page, `(() => (window.__dp281Track ? window.__dp281Track.mode : "gone"))()`);
+          break;
+        }
+      }
+      await evalIn(page, `(() => { if (window.__dp281Track) window.__dp281Track.mode = "disabled"; return 1; })()`);
+    }
+    check(
+      "duopulse-281: гашение textTracks продолжается после старта показа (showing → hidden)",
+      reblankMode === "hidden",
+      `поднятая при нашем показе дорожка после смены фраз: ${reblankMode}`,
     );
 
     // (7) дубляж-озвучка без subtitle: страница «Дубляж русский» не должна
@@ -312,7 +595,7 @@ async function probeRun() {
       check("дубляж без субтитров: список дорожек не появляется (canTracks=false)", false, "ссылка дубляжа не найдена на странице");
     }
 
-    return { checks, url: URL_, duoTracks, overlayTexts: overlayTexts.slice(0, 10), shotPlate };
+    return { checks, url: URL_, duoTracks, overlayTexts: overlayTexts.slice(0, 10), shotPlate, dense, stickyProbe, pairProbe };
   } finally {
     page?.close();
     try { await run("taskkill", ["/PID", String(app.pid), "/T", "/F"]); } catch {}

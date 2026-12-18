@@ -6,8 +6,23 @@
 // docs/03 §4 п.1: кадр отрисован — время пересчитано в том же тике).
 //
 // Скачок отличается от непрерывного показа (docs/03 §4): cue, в котором при
-// скачке осталось < 150 мс, не показывается («пропущенные» реплики не мигают);
-// при непрерывном показе реплика висит до конца (активный cue не срывается).
+// скачке осталось < 150 мс показа, не показывается («пропущенные» реплики
+// не мигают); при непрерывном показе реплика висит до конца (активный cue
+// не срывается).
+//
+// duopulse-281 — «липкие» фразовые реплики (пожелание хозяина: «фраза уже
+// закончилась, а субтитры ещё висят и те и те, а когда следующий начинаются —
+// они меняются; можно по центру времени, чтобы успеть и те и те прочитать»):
+//  - cue держится на плашке и после своего конца — до начала следующей реплики
+//    (плашка не проваливается в паузах между репликами; в длинных тишинах —
+//    не дольше STICKY_HOLD_MS после конца, чтобы фраза не висела минуту);
+//  - границы фраз дорожек набора (у hdrezka EN- и RU-дорожки рассинхронизированы
+//    по таймингу — строки «скачут» поодиночке, между нашими строками в паузах
+//    просвечивает одиночная русская) в пределах PHRASE_ALIGN_MS считаются ОДНОЙ
+//    сменой фразы: обе строки пары переключаются одновременно, в центре окна
+//    рассинхрона («по центру времени» — старую пару успевают дочитать, новая
+//    появляется без перекоса). Границы одной дорожки в кластер не сливаются —
+//    быстрые реплики не проглатываются.
 //
 // offsetMs — сдвиг пользователя: положительный = субтитры позже, применяется
 // одинаково ко всем дорожкам набора (±10 с, docs/03 §4; слайдер/клавиши — 3.5).
@@ -22,6 +37,12 @@ export const MIN_REMAINING_AFTER_SEEK_MS = 150;
 export const SEEK_JUMP_MS = 250;
 /** Предел сдвига пользователя (docs/03 §4: ±10 с). */
 export const OFFSET_LIMIT_MS = 10_000;
+/** duopulse-281: сколько фраза держится после конца cue, если следующая не
+ * началась (длинная тишина — плашка уходит, «висеть вечно» не должна). */
+export const STICKY_HOLD_MS = 2500;
+/** duopulse-281: границы фраз двух дорожек ближе этого — одна смена фразы,
+ * строки пары переключаются в центре окна рассинхрона. */
+export const PHRASE_ALIGN_MS = 1000;
 
 /** Строка плашки = активный cue дорожки; порядок = порядок дорожек набора.
  * top — реплика верхнего расположения (.ass \an7/8/9, duopulse-178): оверлей
@@ -46,6 +67,9 @@ export interface SubtitlesEngineEvents {
 interface BoundTrack {
   track: Track;
   timeline: CueTimeline;
+  /** Раскладка липких фраз (duopulse-281): границы cue дорожки, слитые в
+   * кластеры с границами остальных дорожек; момент at — центр кластера. */
+  schedule: { at: number; cueIdx: number }[];
   /** Cue, скрытый правилом 150 мс при последнем скачке: непрерывный показ не
    * «вспыхивает» его обратно на оставшиеся миллисекунды (docs/03 §4). */
   suppressed: Cue | null;
@@ -61,6 +85,70 @@ export interface VideoLike {
   /** Покадровый колбэк (docs/03 §4 п.1); отсутствует — движок живёт на timeupdate. */
   requestVideoFrameCallback?(callback: () => void): number;
   cancelVideoFrameCallback?(handle: number): void;
+}
+
+/** Липкая фраза дорожки в момент t (duopulse-281): последняя граница
+ * раскладки ≤ t; cue держится до следующей границы (межрепличные паузы плашка
+ * не проваливает) или до конца cue + STICKY_HOLD_MS (длинная тишина — плашка
+ * уходит). null — до первой границы/после истечения держания. */
+function stickyPhraseAt(
+  bound: BoundTrack,
+  t: number,
+): { cue: Cue; until: number } | null {
+  const sched = bound.schedule;
+  let lo = 0;
+  let hi = sched.length - 1;
+  let idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (sched[mid].at <= t) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (idx < 0) return null;
+  const cue = bound.timeline.cueAt(sched[idx].cueIdx);
+  if (!cue) return null;
+  const until = Math.min(
+    idx + 1 < sched.length ? sched[idx + 1].at : Number.POSITIVE_INFINITY,
+    cue.endMs + STICKY_HOLD_MS,
+  );
+  return t < until ? { cue, until } : null;
+}
+
+/** Раскладка липких фраз (duopulse-281): границы cue всех дорожек сливаются
+ * в кластеры — времена в пределах PHRASE_ALIGN_MS друг от друга (и без двух
+ * границ одной дорожки подряд) считаются ОДНОЙ сменой фразы, момент смены —
+ * центр кластера («по центру времени»: обе строки пары переключаются
+ * одновременно, старую пару успевают дочитать). Одна дорожка в кластере —
+ * максимум одна граница, быстрые реплики одной дорожки не проглатываются.
+ * Раскладка каждой дорожки — её границы, переписанные на моменты кластеров. */
+function alignSchedules(tracks: BoundTrack[]): void {
+  const points: { t: number; track: number; cue: number }[] = [];
+  tracks.forEach((bound, ti) =>
+    bound.timeline.starts().forEach((t, ci) => points.push({ t, track: ti, cue: ci })),
+  );
+  points.sort((a, b) => a.t - b.t);
+  const clusters: { t: number; track: number; cue: number }[][] = [];
+  let cur: typeof points = [];
+  let curTracks = new Set<number>();
+  for (const p of points) {
+    const last = cur[cur.length - 1];
+    if (last && (p.t - last.t > PHRASE_ALIGN_MS || curTracks.has(p.track))) {
+      clusters.push(cur);
+      cur = [];
+      curTracks = new Set();
+    }
+    cur.push(p);
+    curTracks.add(p.track);
+  }
+  if (cur.length > 0) clusters.push(cur);
+  for (const members of clusters) {
+    const at = Math.round(members.reduce((s, m) => s + m.t, 0) / members.length);
+    for (const m of members) tracks[m.track].schedule.push({ at, cueIdx: m.cue });
+  }
 }
 
 export class SubtitlesEngine {
@@ -84,9 +172,11 @@ export class SubtitlesEngine {
     this.tracks = tracks.map((track) => ({
       track,
       timeline: CueTimeline.build(track.cues),
+      schedule: [],
       suppressed: null,
       topStarts: new Set(track.topStarts ?? []),
     }));
+    alignSchedules(this.tracks);
     this.tick(true);
   }
 
@@ -167,19 +257,20 @@ export class SubtitlesEngine {
     const shifted = t - this.offsetMs;
     const rows: ActiveRow[] = [];
     for (const bound of this.tracks) {
-      const cue = bound.timeline.activeAt(shifted);
-      if (cue && jumped) {
-        // Скачок: хвост реплики короче порога не показываем и запоминаем,
+      const sticky = stickyPhraseAt(bound, shifted);
+      if (!sticky) continue;
+      if (jumped) {
+        // Скачок: хвост показа короче порога не показываем и запоминаем,
         // чтобы непрерывный показ не вспыхнул его на остаток (docs/03 §4).
-        bound.suppressed = cue.endMs - shifted < MIN_REMAINING_AFTER_SEEK_MS ? cue : null;
+        bound.suppressed = sticky.until - shifted < MIN_REMAINING_AFTER_SEEK_MS ? sticky.cue : null;
       }
-      if (!cue || cue === bound.suppressed || !cue.text) continue;
+      if (sticky.cue === bound.suppressed || !sticky.cue.text) continue;
       rows.push({
         trackId: bound.track.id,
-        text: cue.text,
+        text: sticky.cue.text,
         lang: bound.track.lang || undefined,
         role: bound.track.role,
-        top: bound.topStarts.has(cue.startMs) || undefined,
+        top: bound.topStarts.has(sticky.cue.startMs) || undefined,
       });
     }
     this.setRows(rows);

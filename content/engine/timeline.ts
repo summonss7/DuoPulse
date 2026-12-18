@@ -65,4 +65,16 @@ export class CueTimeline {
     const cue = this.cues[idx];
     return timeMs < cue.endMs ? cue : null;
   }
+
+  /** Cue по индексу (раскладка липких фраз движка, duopulse-281). */
+  cueAt(index: number): Cue | null {
+    return this.cues[index] ?? null;
+  }
+
+  /** Начала cue по порядку — границы фраз дорожки (duopulse-281:
+   * раскладка движка сливает близкие границы разных дорожек в одну
+   * смену фразы, поэтому границы нужны списком, а не точечным поиском). */
+  starts(): number[] {
+    return this.cues.map((c) => c.startMs);
+  }
 }

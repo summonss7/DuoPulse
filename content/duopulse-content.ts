@@ -206,8 +206,15 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
 
   const engine = new SubtitlesEngine({
     onRowsChange(rows: ActiveRow[]): void {
-      if (rows.length > 0 && currentVideo) overlay.show(rows, currentVideo.el);
-      else overlay.hide();
+      if (rows.length > 0 && currentVideo) {
+        overlay.show(rows, currentVideo.el);
+        // duopulse-281: смена фраз — переопрос textTracks (плеер мог
+        // поднять свои сабы поверх нашего показа: mode-изменения textTracks
+        // событием не стреляют, ловим на смене строк плашки).
+        if (!currentVideo.frameProxy) blanker.refresh(currentVideo.el);
+      } else {
+        overlay.hide();
+      }
     },
   });
 
