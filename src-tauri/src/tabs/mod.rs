@@ -197,6 +197,13 @@ struct TabEntry {
     /// Инкогнито-вкладка (карточка duopulse-096): изолированная среда
     /// WebView2, без визитов истории и в session.json не попадает.
     incognito: bool,
+    /// Вкладка-попап: открыта NewWindowRequested (target=_blank, средняя
+    /// кнопка, пункт меню «в новом окне» — карточка duopulse-088). Если её
+    /// первичная навигация превращается в загрузку файла (кнопка «Скачать»
+    /// письма, window.open на attachment), Chrome закрывает такое окно сам;
+    /// DuoPulse оставал мёртвый about:blank (duopulse-284) — теперь попап
+    /// без документа закрывается по старту загрузки (note_popup_download).
+    popup: bool,
 }
 
 impl TabEntry {
@@ -358,6 +365,7 @@ impl TabManager {
             media_playing: false,
             last_active_ms: now_ms(),
             incognito: false,
+            popup: false,
         });
         // push_lazy_entry вызывается и поверх восстановленной сессии —
         // активна всегда новая (последняя) запись
@@ -425,6 +433,7 @@ impl TabManager {
                 media_playing: false,
                 last_active_ms: now_ms(),
                 incognito: false, // сессия инкогнито-вкладок не сохраняется
+                popup: false, // попапы в session.json не попадают (дуо-088: фон)
             });
         }
         // session::load зажимает active в границы; None там не бывает
@@ -535,7 +544,7 @@ impl TabManager {
                 default_tab_url()
             }
         });
-        self.spawn_tab(app, url, position, true, incognito)
+        self.spawn_tab(app, url, position, true, incognito, false)
     }
 
     /// «Открыть ссылку в новом окне» без перехода (карточка duopulse-088):
@@ -549,7 +558,44 @@ impl TabManager {
         url: String,
         incognito: bool,
     ) -> Result<TabsListResult, String> {
-        self.spawn_tab(app, url, None, false, incognito)
+        self.spawn_tab(app, url, None, false, incognito, true)
+    }
+
+    /// Загрузка файла стартовала во вкладке (duopulse-284): попап, чья
+    /// первичная навигация превратилась в загрузку (target=_blank/window.open
+    /// на attachment — кнопка «Скачать» у вложений писем), Chrome закрывает
+    /// сам; DuoPulse оставлял мёртвый about:blank в баре. Закрываем ПОСЛЕ
+    /// старта загрузки (короткая пауза — обработчик DownloadStarting обязан
+    /// вернуть true до закрытия). Попап, успевший открыть настоящий документ
+    /// (интерстишл «проверки на вирусы» или обычная страница), не трогаем:
+    /// has_document=true; обычные вкладки — не попапы.
+    pub(crate) fn note_popup_download(&self, app: &AppHandle, id: &str) {
+        let fresh_popup = {
+            let st = self.state.lock().expect("tabs: лок не отравлен");
+            st.tabs.iter().any(|t| t.id == id && t.popup && !t.has_document)
+        };
+        if !fresh_popup {
+            return;
+        }
+        let app = app.clone();
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let manager = app.state::<TabManager>();
+            let still = {
+                let st = manager.state.lock().expect("tabs: лок не отравлен");
+                st.tabs
+                    .iter()
+                    .any(|t| t.id == id && t.popup && !t.has_document)
+            };
+            // навигация уже обратилась в загрузку: документ не закоммитится
+            // (случай интерстишла коммитируется ДО старта загрузки — не наш)
+            if still {
+                if let Err(e) = manager.close(&app, &id) {
+                    eprintln!("[filedl] авто-закрытие попап-вкладки {id}: {e}");
+                }
+            }
+        });
     }
 
     /// tabs.reopen (Ctrl+Shift+T): последняя закрытая возвращается на прежнюю
@@ -563,7 +609,7 @@ impl TabManager {
                 .pop_back()
                 .ok_or_else(|| "закрытых вкладок нет".to_string())?
         };
-        self.spawn_tab(app, url, Some(index), true, incognito)
+        self.spawn_tab(app, url, Some(index), true, incognito, false)
     }
 
     /// tabs.close: закрыть вкладку по id; активной становится соседняя
@@ -991,6 +1037,7 @@ impl TabManager {
         position: Option<usize>,
         activate: bool,
         incognito: bool,
+        popup: bool,
     ) -> Result<TabsListResult, String> {
         let parsed =
             Url::parse(&url).map_err(|e| format!("некорректный URL вкладки «{url}»: {e}"))?;
@@ -1019,6 +1066,7 @@ impl TabManager {
                     media_playing: false,
                     last_active_ms: now_ms(),
                     incognito,
+                    popup,
                 },
             );
             // Фоновое открытие (карточка duopulse-088): активной остаётся
@@ -1652,8 +1700,8 @@ pub(crate) fn build_tab_webview(
         // Файловые загрузки (карточка duopulse-158): старт — в настроенный
         // каталог «Загрузки» + события filedl:* (индикатор навбара и секция
         // «Файлы» панели); итог — filedl:finished.
-        .on_download(move |_wv, event| {
-            crate::download::filedl::handle(&app_for_dl, event)
+        .on_download(move |wv, event| {
+            crate::download::filedl::handle(&app_for_dl, Some(wv.label()), event)
         })
 }
 
@@ -1766,6 +1814,7 @@ mod tests {
             media_playing: false,
             last_active_ms: 0,
             incognito,
+            popup: false,
         }
     }
 

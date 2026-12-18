@@ -218,8 +218,12 @@ fn trim(files: &mut HashMap<u64, FileDlInfo>) {
 /// Обработчик on_download контентных вкладок (build_tab_webview): старт —
 /// перенос в каталог «Загрузки» + регистрация + события; итог — снятие.
 /// Всегда true (разрешить) — запрет файловых загрузок не предусмотрен.
+/// tab — метка webview-источника: попап, чья навигация обратилась в загрузку,
+/// закрывается сам (duopulse-284 — мёртвые about:blank после кнопок
+/// «Скачать» из писем), у app-окон метки в реестре вкладок нет.
 pub fn handle(
     app: &tauri::AppHandle,
+    tab: Option<&str>,
     event: tauri::webview::DownloadEvent<'_>,
 ) -> bool {
     let service = app.state::<FileDownloadService>();
@@ -244,6 +248,10 @@ pub fn handle(
             };
             *destination = target.clone();
             let info = service.begin(url.as_str(), &target);
+            if let Some(tab) = tab {
+                app.state::<crate::tabs::TabManager>()
+                    .note_popup_download(app, tab);
+            }
             let _ = bridge::emit::<FileDlStartedEvent>(
                 app,
                 &FileDlStarted {

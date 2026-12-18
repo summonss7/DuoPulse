@@ -107,6 +107,7 @@ import { installWebappMeta } from "./webapp";
 import { installAppMenu } from "./appmenu";
 import { installAudioBalance } from "./audio-balance";
 import { installPopupShim } from "./popup-shim";
+import { installSandboxDownloads } from "./sandbox-downloads";
 import { installPasswordFill } from "./passwords-fill";
 import { installSubsDownload } from "./download-subs";
 import { lastDuoEnabled, preferredLangs } from "./defaults";
@@ -153,6 +154,16 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     startFrameAgent();
     return;
   }
+  // Загрузки из одноимённых sandbox-фреймов (duopulse-284, жалоба «в Gmail
+  // не качаются вложения»): Chromium гасит загрузку из кадра без токена
+  // allow-downloads ДО создания — молча, без вкладки/навигации/загрузки.
+  // Предпросмотр вложений Gmail (projector) — такой кадр; добавляем токены
+  // сами и перезапускаем кадр (снапшот sandbox движок снимает при старте
+  // навигации кадра — ловушка в sandbox-downloads.ts): файловые загрузки
+  // DuoPulse всё равно идут через filedl (каталог «Загрузки» + индикатор),
+  // окно подтверждения не нужно. Только top-документ и только same-origin
+  // кадры (сторонние — реклама, плееры — не трогаем).
+  installSandboxDownloads(document);
   // Перевод выделенного текста (карточка duopulse-098): слушатели contextmenu
   // и WebMessage begin/result; пункт контекстного меню — нативный (Core).
   const selectionTranslate = installSelectionTranslate({ post: postToCore });
