@@ -235,6 +235,19 @@
           <span class="dl-title" data-i18n="Скачать">Скачать</span>
           <span class="dl-url" id="dlUrl" title=""></span>
         </div>
+        <!-- duopulse-287: бар пермишена авто-загрузок — загрузки без жеста
+             после первой на страницу WebView2 гасит молча (тишинг
+             MultipleAutomaticDownloads Chrome), но пермишен спрашивает;
+             DuoPulse спрашивает пользователя, как Chrome («Разрешить»/
+             «Отказать», решение — на сеанс по origin). Наполняет
+             src/download-panel/panel.ts -->
+        <div class="dl-perm" id="dlPermAsk" hidden role="dialog" aria-label="Запрос на автоматические загрузки">
+          <span id="dlPermText"></span>
+          <span class="dl-perm-actions">
+            <button type="button" id="dlPermAllow" data-i18n="Разрешить">Разрешить</button>
+            <button type="button" id="dlPermDeny" data-i18n="Отказать">Отказать</button>
+          </span>
+        </div>
         <!-- Секция «Файлы» (карточка duopulse-158): загрузки по кликам на
              ссылки файлов — имя, размер/скорость, итог; клик по готовой —
              показать в Проводнике; наполняет src/download-panel/panel.ts -->

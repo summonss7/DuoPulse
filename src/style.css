@@ -4124,6 +4124,73 @@ html[data-panel="auth"] .auth-dialog {
   }
 }
 
+/* --- duopulse-287: «опасная» загрузка и пермишен авто-загрузок ---------------
+     Движок WebView2 сам гасит файлы с вердиктом безопасности и авто-загрузки
+     без жеста — молча; DuoPulse показывает предупреждение и решение. */
+.dl-file.blocked .dl-file-status {
+  color: var(--warning, #e2b34c);
+}
+.dl-file-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: 8px;
+  flex: none;
+}
+.dl-file-btn {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--warning, #e2b34c) 45%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.dl-file-btn:hover {
+  color: var(--accent-neon);
+  border-color: color-mix(in srgb, var(--accent-neon) 60%, transparent);
+}
+/* бар «{сайт} хочет скачивать несколько файлов» в панели «Скачать»;
+   [hidden] явный — flex-затирает (грабля duopulse-158) */
+.dl-perm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid color-mix(in srgb, var(--warning, #e2b34c) 55%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning, #e2b34c) 12%, var(--bg-elevated));
+  font-size: var(--text-xs);
+}
+.dl-perm[hidden] {
+  display: none;
+}
+.dl-perm > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-perm-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.dl-perm-actions button {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--warning, #e2b34c) 45%, transparent);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.dl-perm-actions button:hover {
+  background: color-mix(in srgb, var(--warning, #e2b34c) 18%, transparent);
+}
+
 /* --- Индикатор загрузок на кнопке «⬇» «Скачать» (карточки 158/222; 266 —
      ЖИВОЙ индикатор вместо 6-пиксельной пульс-точки, которую было легко
      не заметить — жалоба «во время скачивания не видно, что процесс пошёл»):
@@ -4240,6 +4307,12 @@ html[data-panel="auth"] .auth-dialog {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
   box-shadow: 0 0 10px color-mix(in srgb, var(--danger) 25%, transparent);
+}
+/* duopulse-287: вердикт безопасности — янтарный, клик — панель с решением */
+.dl-chip.blocked {
+  color: var(--warning, #e2b34c);
+  border-color: color-mix(in srgb, var(--warning, #e2b34c) 45%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--warning, #e2b34c) 25%, transparent);
 }
 
 /* --- Правка документа (этап 2 duopulse-265): тулза шапки + редактор ------ */

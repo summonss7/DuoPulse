@@ -1543,6 +1543,17 @@ pub fn contract_json() -> serde_json::Value {
             "filedl.reveal": { "handler": "filedl_reveal",
                                  "params": schema!(crate::download::filedl::FileDlRevealParams),
                                  "result": null },
+            "filedl.force": { "handler": "filedl_force",
+                                "params": schema!(crate::download::filedl::FileDlForceParams),
+                                "result": null },
+            "filedl.dismiss": { "handler": "filedl_dismiss",
+                                  "params": schema!(crate::download::filedl::FileDlDismissParams),
+                                  "result": null },
+            "filedl.permissionStatus": { "handler": "filedl_permission_status", "params": null,
+                                          "result": schema!(Option<crate::download::filedl::DlPermAsked>) },
+            "filedl.permissionResolve": { "handler": "filedl_permission_resolve",
+                                            "params": schema!(crate::download::filedl::DlPermResolveParams),
+                                            "result": null },
             "app.restart": { "handler": "app_restart", "params": null, "result": null },
         },
         "events": {
@@ -1572,6 +1583,9 @@ pub fn contract_json() -> serde_json::Value {
             "filedl:started": { "payload": schema!(crate::download::filedl::FileDlStarted) },
             "filedl:progress": { "payload": schema!(crate::download::filedl::FileDlProgress) },
             "filedl:finished": { "payload": schema!(crate::download::filedl::FileDlFinished) },
+            "filedl:blocked": { "payload": schema!(crate::download::filedl::FileDlBlocked) },
+            "dlperm:asked": { "payload": schema!(crate::download::filedl::DlPermAsked) },
+            "dlperm:resolved": { "payload": schema!(crate::download::filedl::DlPermResolved) },
         },
     })
 }
@@ -1701,6 +1715,18 @@ fn event_names_match_registry() {
             (
                 <crate::download::filedl::FileDlFinishedEvent as BridgeEvent>::NAME,
                 schema!(crate::download::filedl::FileDlFinished),
+            ),
+            (
+                <crate::download::filedl::FileDlBlockedEvent as BridgeEvent>::NAME,
+                schema!(crate::download::filedl::FileDlBlocked),
+            ),
+            (
+                <crate::download::filedl::DlPermAskedEvent as BridgeEvent>::NAME,
+                schema!(crate::download::filedl::DlPermAsked),
+            ),
+            (
+                <crate::download::filedl::DlPermResolvedEvent as BridgeEvent>::NAME,
+                schema!(crate::download::filedl::DlPermResolved),
             ),
             (
                 <UiLangChangedEvent as BridgeEvent>::NAME,
@@ -4224,6 +4250,10 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         crate::download::download_status,
         crate::download::filedl::filedl_status,
         crate::download::filedl::filedl_reveal,
+        crate::download::filedl::filedl_force,
+        crate::download::filedl::filedl_dismiss,
+        crate::download::filedl::filedl_permission_status,
+        crate::download::filedl::filedl_permission_resolve,
         crate::chrome_menu::ui_menu_open,
         crate::chrome_panel::ui_panel_open,
         crate::chrome_panel::ui_panel_close,

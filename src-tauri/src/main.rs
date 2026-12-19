@@ -1842,6 +1842,369 @@ pub(crate) unsafe fn install_content_handlers(
     install_cosmetic_prewarm(&core, app, tab_id);
     install_nav_failure_watcher(&core, app, tab_id);
     install_fullscreen_watcher(&core, app, tab_id);
+    install_download_safety_watcher(&core, app, tab_id);
+}
+
+/// «Подвисшая» навигация-кандидат лимбо вердикта (duopulse-287):
+/// NavigationStarting был, а ни страницы, ни загрузки, ни ошибки — запись
+/// дожила до чекера; resolved — навигация завершилась (снимает и запись,
+/// и ложный blocked-дубль, если медленный сервер опоздал настоящей).
+#[cfg(windows)]
+#[derive(Clone)]
+struct LimboNav {
+    tab_id: String,
+    uri: String,
+    /// Поднятая blocked-запись filedl (самолечение при опоздавшей загрузке).
+    limbo_id: Option<u64>,
+    resolved: bool,
+}
+
+#[cfg(windows)]
+fn limbo_navs_lock() -> std::sync::MutexGuard<'static, std::vec::Vec<LimboNav>> {
+    static NAVS: std::sync::Mutex<std::vec::Vec<LimboNav>> = std::sync::Mutex::new(Vec::new());
+    NAVS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Навигация вкладки завершилась (успех/ошибка/отмена — включая отмену в
+/// загрузку с настоящим DownloadStarting): снимаем «подвисшую» запись и,
+/// если успели поднять blocked-дубль, гасим его (медленный сервер догнал —
+/// форсированные/настоящие записи не трогаем).
+#[cfg(windows)]
+fn limbo_resolve_tab(app: &AppHandle, tab_id: &str) {
+    let limbo_ids: Vec<u64> = {
+        let mut navs = limbo_navs_lock();
+        let mut ids = Vec::new();
+        for n in navs.iter_mut() {
+            if n.tab_id == tab_id {
+                n.resolved = true;
+                if let Some(id) = n.limbo_id.take() {
+                    ids.push(id);
+                }
+            }
+        }
+        navs.retain(|n| !n.resolved);
+        ids
+    };
+    for id in limbo_ids {
+        download::filedl::remove_entry_if_blocked(app, id);
+    }
+}
+
+/// Имя файла из Content-Disposition HEAD-перепроверки (упрощённо: filename=
+/// до закрывающей кавычки/точки с запятой; filename* — срезаем префикс
+/// кодировки; тест ниже).
+#[cfg(windows)]
+fn cd_filename(cd: &str) -> Option<String> {
+    let lower = cd.to_ascii_lowercase();
+    // filename*= (RFC 6266/5987) приоритетен перед голым filename= —
+    // иначе «filename*=UTF-8''…» не находит «filename=» вовсе
+    let idx = lower
+        .find("filename*=")
+        .map(|i| i + "filename*=".len())
+        .or_else(|| lower.find("filename=").map(|i| i + "filename=".len()))?;
+    let rest = cd[idx..].trim();
+    let mut name = if let Some(stripped) = rest.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("")
+    } else {
+        rest.split(';').next().unwrap_or("")
+    }
+    .trim()
+    .trim_matches('\'')
+    .to_string();
+    if let Some(pos) = name.rfind("''") {
+        name = name[pos + 2..].to_string();
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// HEAD-перепроверка адреса «подвисшей» навигации (duopulse-287): тем же
+/// сетевым путём, что и WebView2 (локальный SOCKS5-роутер, паттерн favicon/
+/// самофетча $replace); Some((похоже-на-загрузку, конечный адрес, имя)),
+/// None — адрес не ответил (мёртвый/виснущий сайт — не наш случай).
+#[cfg(windows)]
+fn probe_download_like(app: &AppHandle, url: &str) -> Option<(bool, String, Option<String>)> {
+    let socks_port = app
+        .try_state::<Option<crate::vpn::router::Router>>()
+        .and_then(|r| r.inner().as_ref().map(crate::vpn::router::Router::port))
+        .filter(|_| {
+            url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()))
+                .map(|h| !crate::proxy::is_local_host(&h))
+                .unwrap_or(true)
+        });
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(10));
+    if let Some(port) = socks_port {
+        if let Ok(proxy) = ureq::Proxy::new(format!("socks5://127.0.0.1:{port}")) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    let resp = builder
+        .build()
+        .get(url)
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuoPulse")
+        .call()
+        .ok()?;
+    let cd = resp.header("content-disposition").unwrap_or_default().to_string();
+    let ct = resp.header("content-type").unwrap_or_default().to_string();
+    let like = cd.to_ascii_lowercase().contains("attachment")
+        || ct.eq_ignore_ascii_case("application/octet-stream");
+    let final_url = resp.get_url().to_string();
+    Some((like, final_url, cd_filename(&cd)))
+}
+
+/// duopulse-287 — «опасные» загрузки и тишина авто-загрузок: два сырых
+/// подписчика WebView2, которых wry/tauri не пробрасывают в on_download.
+///
+/// (a) Вердикты безопасности (SmartScreen; API вердикта/промпта у WebView2
+///     НЕТ — ICoreWebView2Settings8::IsReputationCheckingRequired только
+///     глушит проверку целиком, это не решение). Диагностика 19.12: загрузка
+///     доходит до встраивающего ТОЛЬКО когда тело пошло (DownloadStarting у
+///     WebView2 не поднимается на одних заголовках — проверено живым стендом:
+///     Content-Length без тела держит все события, пока не придут байты).
+///     Отсюда две механики гашения:
+///     (a1) жёсткое прерывание MID-FLIGHT: StateChanged INTERRUPTED с
+///     причиной FILE_MALICIOUS/FILE_BLOCKED_BY_POLICY/FILE_SECURITY_CHECK_
+///     FAILED — wry в on_download знает лишь success=false, вердикт терялся;
+///     (a2) ЛИМБО живого кейса (qpdf-12.4.3-mingw64.exe 07.12, History
+///     живого профиля: danger_type=DANGEROUS, received=0, end_time=0,
+///     CANCELLED только при закрытии браузера): вердикт DANGEROUS держит
+///     тело без единого байта вечно — загрузка НЕВИДИМА встраивающему
+///     в принципе. Единственный внешний сигнал — повисшая навигация:
+///     NavigationStarting был, а ни страницы, ни загрузки, ни ошибки.
+///     Чекер через 9 с перепроверяет адрес ureq-HEAD'ом через роутер —
+///     ответ и правда загрузка (attachment) → blocked-запись с решением
+///     пользователя; медленный сервер самолечится опоздавшей настоящей
+///     загрузкой. Обе ветки: предупреждение уровня Chrome + «скачать всё
+///     равно» (filedl.force — повтор МИМО движка) или «убрать»
+///     (filedl.dismiss). До создания download-элемента не доходит только
+///     тишинг авто-загрузок (пункт b).
+/// (b) Тишинг авто-загрузок: все загрузки без жеста ПОСЛЕ ПЕРВОЙ на
+///     страницу движок гасит до создания элемента (MultipleAutomaticDownloads
+///     Chrome — ни DownloadStarting, ни записи в History), но перед этим
+///     спрашивает пермишен MULTIPLE_AUTOMATIC_DOWNLOADS у встраивающего;
+///     без обработчика запрос получает молчаливый DENY. DuoPulse спрашивает
+///     пользователя, как Chrome: бар в панели «Скачать» (dlperm:asked),
+///     Deferral держит запрос до решения, ответ запоминается на сеанс по
+///     origin; таймаут 90 с — отказ без запоминания (сайт переспросит).
+///     Прочие пермишены (микрофон/камера и пр.) не трогаем — прежнее
+///     поведение движка.
+#[cfg(windows)]
+unsafe fn install_download_safety_watcher(core: &ICoreWebView2, app: &AppHandle, tab_id: &str) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_STATE,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY, ICoreWebView2_4,
+    };
+    use webview2_com::{
+        CoTaskMemPWSTR, DownloadStartingEventHandler, NavigationStartingEventHandler,
+        PermissionRequestedEventHandler, StateChangedEventHandler,
+    };
+    use windows_core::{Interface, PWSTR};
+
+    // (a1) жёсткие прерывания вердиктов безопасности по операциям загрузок
+    // (вердикт по содержимому/политика гасят тело MID-FLIGHT — единственная
+    // ветка, где операция добирается до встраивающего: тело уже текло)
+    if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
+        let app_dl = app.clone();
+        let res = core4.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let op = args.DownloadOperation()?;
+                let app_dl = app_dl.clone();
+                op.add_StateChanged(
+                    &StateChangedEventHandler::create(Box::new(move |op, _| {
+                        let Some(op) = op else {
+                            return Ok(());
+                        };
+                        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                        if op.State(&mut state).is_err() {
+                            return Ok(());
+                        }
+                        // InProgress/Completed — обычный путь wry (on_download)
+                        if state != COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                            return Ok(());
+                        }
+                        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                        if op.InterruptReason(&mut reason).is_err() {
+                            return Ok(());
+                        }
+                        let mut uri_pw = PWSTR::null();
+                        if op.Uri(&mut uri_pw).is_err() {
+                            return Ok(());
+                        }
+                        let uri = CoTaskMemPWSTR::from(uri_pw).to_string();
+                        download::filedl::note_interrupted(&app_dl, &uri, reason.0);
+                        Ok(())
+                    })),
+                    std::ptr::null_mut(),
+                )?;
+                Ok(())
+            })),
+            std::ptr::null_mut(),
+        );
+        if let Err(e) = res {
+            eprintln!("[filedl] наблюдатель вердиктов загрузок не установлен: {e}");
+        }
+    }
+
+    // (a2) ЛИМБО вердикта (живой кейс qpdf 07.12): SB-«опасная» загрузка
+    // невидима встраивающему ВООБЩЕ — DownloadStarting WebView2 поднимает
+    // только когда тело ПОШЛО (диагностика 19.12: заголовки+Content-Length
+    // без тела → событие не приходит, пока не придут байты), а вердикт
+    // DANGEROUS держит тело без единого байта вечно (History живого профиля:
+    // 0 байт, end_time=0). Единственный внешний сигнал — навигация,
+    // обратившаяся в загрузку, «висит»: NavigationStarting был, а ни
+    // NavigationCompleted, ни DownloadStarting, ни ошибки — никогда.
+    // Регистрируем такие навигации; через 9 с без исхода перепроверяем адрес
+    // ureq-HEAD'ом через роутер: ответ и правда загрузка (attachment) —
+    // поднимаем blocked-запись (filedl::note_limbo): предупреждение уровня
+    // Chrome + решение пользователя в панели «Скачать».
+    let app_nav = app.clone();
+    let tab_nav = tab_id.to_string();
+    let res = core.add_NavigationStarting(
+        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut uri_pw = PWSTR::null();
+            args.Uri(&mut uri_pw)?;
+            let uri = CoTaskMemPWSTR::from(uri_pw).to_string();
+            if !(uri.starts_with("http://") || uri.starts_with("https://")) {
+                return Ok(());
+            }
+            {
+                let mut navs = limbo_navs_lock();
+                // новая навигация вкладки снимает прежнюю запись
+                navs.retain(|n| !(n.tab_id == tab_nav && !n.resolved));
+                navs.push(LimboNav {
+                    tab_id: tab_nav.clone(),
+                    uri: uri.clone(),
+                    limbo_id: None,
+                    resolved: false,
+                });
+            }
+            // чекер лимбо: через 9 с без исхода
+            let app_chk = app_nav.clone();
+            let uri_chk = uri.clone();
+            let tab_chk = tab_nav.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(9));
+                let alive = limbo_navs_lock()
+                    .iter()
+                    .any(|n| n.tab_id == tab_chk && n.uri == uri_chk && !n.resolved);
+                if !alive {
+                    return; // навигация завершилась/сменилась — не лимбо
+                }
+                // перепроверка адреса: HEAD не прошёл (мёртвый адрес/медленная
+                // страница) или ответ не загрузка — снимаем запись молча
+                let Some((like, final_url, name)) = probe_download_like(&app_chk, &uri_chk) else {
+                    limbo_resolve_tab(&app_chk, &tab_chk);
+                    return;
+                };
+                if !like
+                    || download::filedl::has_active_url(&app_chk, &uri_chk)
+                    || download::filedl::has_active_url(&app_chk, &final_url)
+                {
+                    // настоящая загрузка уже идёт (медленный сервер/редирект)
+                    limbo_resolve_tab(&app_chk, &tab_chk);
+                    return;
+                }
+                let id = download::filedl::note_limbo(&app_chk, &uri_chk, name);
+                if let Some(n) = limbo_navs_lock()
+                    .iter_mut()
+                    .find(|n| n.tab_id == tab_chk && n.uri == uri_chk)
+                {
+                    n.limbo_id = Some(id);
+                }
+                // попап с «опасной» загрузкой (duopulse-284): DownloadStarting
+                // не поднимется — закрываем сами, как это делал note_popup_download
+                app_chk
+                    .state::<tabs::TabManager>()
+                    .note_popup_download(&app_chk, &tab_chk);
+            });
+            Ok(())
+        })),
+        std::ptr::null_mut(),
+    );
+    if let Err(e) = res {
+        eprintln!("[filedl] подписка NavigationStarting (лимбо) не установлена: {e}");
+    }
+
+    // (b) пермишен авто-загрузок: спрашиваем пользователя, как Chrome
+    let app_perm = app.clone();
+    let res = core.add_PermissionRequested(
+        &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            args.PermissionKind(&mut kind)?;
+            if kind != COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+                return Ok(()); // микрофон/камера и пр. — прежнее поведение движка
+            }
+            let mut uri_pw = PWSTR::null();
+            args.Uri(&mut uri_pw)?;
+            let uri = CoTaskMemPWSTR::from(uri_pw).to_string();
+            let origin = download::filedl::dlperm_origin(&uri);
+            // решение сеанса по origin уже есть — применяем сразу (как Chrome)
+            let known = download::filedl::dlperm_decisions_lock()
+                .iter()
+                .find(|(o, _)| o == &origin)
+                .map(|(_, a)| *a);
+            if let Some(allow) = known {
+                args.SetState(if allow {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                })?;
+                return Ok(());
+            }
+            // прежний висящий гасим отказом: один бар (паттерн auth)
+            if let Some(old) = download::filedl::dlperm_pending_lock().take() {
+                let _ = old.args().SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                let _ = old.deferral().Complete();
+            }
+            let deferral = args.GetDeferral()?;
+            *download::filedl::dlperm_pending_lock() = Some(download::filedl::PendingDlPerm {
+                args: auth::ComSend(args),
+                deferral: auth::ComSend(deferral),
+                origin: origin.clone(),
+                asked_at: std::time::Instant::now(),
+            });
+            println!("[filedl] сайт {origin} хочет скачивать несколько файлов автоматически");
+            let _ = bridge::emit::<download::filedl::DlPermAskedEvent>(
+                &app_perm,
+                &download::filedl::DlPermAsked { origin },
+            );
+            // таймаут: бар не вечен — через 90 с отказ без запоминания
+            let app_to = app_perm.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(90));
+                if download::filedl::dlperm_pending_lock()
+                    .as_ref()
+                    .is_some_and(|p| p.asked_at.elapsed() >= std::time::Duration::from_secs(89))
+                {
+                    download::filedl::resolve_dlperm(&app_to, None);
+                }
+            });
+            Ok(())
+        })),
+        std::ptr::null_mut(),
+    );
+    if let Err(e) = res {
+        eprintln!("[filedl] подписка пермишена загрузок не установлена: {e}");
+    }
 }
 
 /// Страница ошибки загрузки (карточка duopulse-048): NavigationCompleted без
@@ -1868,6 +2231,11 @@ unsafe fn install_nav_failure_watcher(core: &ICoreWebView2, app: &AppHandle, tab
             let Some(args) = args else {
                 return Ok(());
             };
+            // duopulse-287: любая завершённая навигация вкладки (успех/
+            // ошибка/отмена — включая отмену в загрузку настоящим
+            // DownloadStarting) снимает «подвисшую» запись лимбо и её
+            // ложный blocked-дубль (медленный сервер опоздал настоящей)
+            limbo_resolve_tab(&app, &tab_id);
             let mut ok = BOOL::default();
             if args.IsSuccess(&mut ok).is_err() {
                 return Ok(());
@@ -2537,8 +2905,8 @@ fn window_title(version: &str, build_unix: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_unix_stamp, chrome_identity_from_ua, shell_arg_candidate, shell_arg_url,
-        window_title, INSTALLER_HOOKS_NSH,
+        build_unix_stamp, cd_filename, chrome_identity_from_ua, shell_arg_candidate,
+        shell_arg_url, window_title, INSTALLER_HOOKS_NSH,
     };
     use chrono::TimeZone;
 
@@ -2748,5 +3116,22 @@ mod tests {
         assert_eq!(major, "131");
         // без маркера Chrome — подменять нечего
         assert!(chrome_identity_from_ua("curl/8.9.1").is_none());
+    }
+
+    // duopulse-287: имя из Content-Disposition — источник имени записи
+    // filedl, поднятой лимбо-детектором (до движка имя не доходит)
+    #[test]
+    fn cd_filename_кавычки_и_rfc5987() {
+        assert_eq!(
+            cd_filename("attachment; filename=\"qpdf-12.4.3-mingw64.exe\""),
+            Some("qpdf-12.4.3-mingw64.exe".into())
+        );
+        assert_eq!(cd_filename("attachment; filename=setup.exe; size=1"), Some("setup.exe".into()));
+        assert_eq!(
+            cd_filename("attachment; filename*=UTF-8''%D0%B0.exe"),
+            Some("%D0%B0.exe".into())
+        );
+        assert_eq!(cd_filename("inline"), None);
+        assert_eq!(cd_filename("attachment; filename=\"\""), None);
     }
 }

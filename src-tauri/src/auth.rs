@@ -253,8 +253,9 @@ pub fn on_nav_completed(app: &tauri::AppHandle, tab_id: &str) {
 /// методы зовём ТОЛЬКО на главном потоке (событие приходит на нём, ответ —
 /// run_on_main_thread) — обёртка фиксирует договорённость. Без неё Rust-2021
 /// точечно захватывает поля замыканием, и struct-level impl Send не помогает.
+/// duopulse-287: обёртку использует и пермишен авто-загрузок (main.rs).
 #[cfg(windows)]
-struct ComSend<T>(T);
+pub(crate) struct ComSend<T>(pub(crate) T);
 #[cfg(windows)]
 unsafe impl<T> Send for ComSend<T> {}
 

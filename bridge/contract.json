@@ -1224,6 +1224,93 @@
         "type": "object"
       }
     },
+    "filedl.dismiss": {
+      "handler": "filedl_dismiss",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "id": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "FileDlDismissParams",
+        "type": "object"
+      },
+      "result": null
+    },
+    "filedl.force": {
+      "handler": "filedl_force",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "id": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "FileDlForceParams",
+        "type": "object"
+      },
+      "result": null
+    },
+    "filedl.permissionResolve": {
+      "handler": "filedl_permission_resolve",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "allow": {
+            "description": "true — «Разрешить», false — «Отказать».",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allow"
+        ],
+        "title": "DlPermResolveParams",
+        "type": "object"
+      },
+      "result": null
+    },
+    "filedl.permissionStatus": {
+      "handler": "filedl_permission_status",
+      "params": null,
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DlPermAsked"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "DlPermAsked": {
+            "description": "dlperm:asked — сайт хочет качать файлы без жеста после первой на страницу (duopulse-287): движок спрашивает пермишен MULTIPLE_AUTOMATIC_DOWNLOADS — без обработчика авто-загрузки гасятся молча ДО создания элемента; DuoPulse спрашивает пользователя, как Chrome (бар в панели «Скачать»).",
+            "properties": {
+              "origin": {
+                "description": "Origin запрашивающей страницы (scheme://host[:port]).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "origin"
+            ],
+            "type": "object"
+          }
+        },
+        "title": "Nullable_DlPermAsked"
+      }
+    },
     "filedl.reveal": {
       "handler": "filedl_reveal",
       "params": {
@@ -1284,7 +1371,7 @@
                 "type": "integer"
               },
               "state": {
-                "description": "active | done | error.",
+                "description": "active | done | error | blocked (duopulse-287: вердикт безопасности).",
                 "type": "string"
               },
               "url": {
@@ -7084,6 +7171,49 @@
         "type": "object"
       }
     },
+    "dlperm:asked": {
+      "payload": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "dlperm:asked — сайт хочет качать файлы без жеста после первой на страницу (duopulse-287): движок спрашивает пермишен MULTIPLE_AUTOMATIC_DOWNLOADS — без обработчика авто-загрузки гасятся молча ДО создания элемента; DuoPulse спрашивает пользователя, как Chrome (бар в панели «Скачать»).",
+        "properties": {
+          "origin": {
+            "description": "Origin запрашивающей страницы (scheme://host[:port]).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "title": "DlPermAsked",
+        "type": "object"
+      }
+    },
+    "dlperm:resolved": {
+      "payload": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "dlperm:resolved — решение бара (или таймаут): панель гасит строку.",
+        "properties": {
+          "allowed": {
+            "description": "true — разрешено (запоминается на сеанс по origin), false — отказ.",
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "timedOut": {
+            "description": "true — решили таймаутом (не запоминаем: сайт переспросит, как Chrome).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed",
+          "origin",
+          "timedOut"
+        ],
+        "title": "DlPermResolved",
+        "type": "object"
+      }
+    },
     "download:finished": {
       "payload": {
         "$schema": "http://json-schema.org/draft-07/schema#",
@@ -7160,6 +7290,33 @@
           "speed"
         ],
         "title": "DownloadProgress",
+        "type": "object"
+      }
+    },
+    "filedl:blocked": {
+      "payload": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "filedl:blocked — движок прервал загрузку вердиктом безопасности (duopulse-287): молчаливый гаситель WebView2 превращён в видимое предупреждение + решение пользователя.",
+        "properties": {
+          "fileName": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Короткая подпись вердикта (для панели/чипа).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fileName",
+          "id",
+          "reason"
+        ],
+        "title": "FileDlBlocked",
         "type": "object"
       }
     },

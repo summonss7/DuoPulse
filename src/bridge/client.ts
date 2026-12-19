@@ -30,8 +30,13 @@ import type {
   DocsReadChunkParams,
   DocsWriteFileParams,
   DocsContextResult,
+  DlPermAsked,
+  DlPermResolveParams,
+  FileDlDismissParams,
+  FileDlForceParams,
   FileDlRevealParams,
   FileDlStatusResult,
+  Nullable_DlPermAsked,
   HistoryBmbarReorderParams,
   HistoryBookmarkAddParams,
   HistoryBookmarkListParams,
@@ -485,6 +490,20 @@ export const bridge = {
     status: () => invoke<FileDlStatusResult>("filedl_status"),
     /** filedl.reveal: показать файл загрузки в Проводнике. */
     reveal: (params: FileDlRevealParams) => invoke<void>("filedl_reveal", { params }),
+    /** filedl.force (duopulse-287): «скачать всё равно» — повтор адреса
+     *  заблокированной движком загрузки МИМО движка (прямым ureq-потоком
+     *  Core в тот же целевой путь; API «всё равно» у WebView2 нет). */
+    force: (params: FileDlForceParams) => invoke<void>("filedl_force", { params }),
+    /** filedl.dismiss (duopulse-287): убрать запись о заблокированной
+     *  загрузке (кнопка «Убрать»). */
+    dismiss: (params: FileDlDismissParams) => invoke<void>("filedl_dismiss", { params }),
+    /** filedl.permissionStatus (duopulse-287): висящий запрос пермишена
+     *  авто-загрузок (бар панели при открытии). */
+    permissionStatus: () => invoke<Nullable_DlPermAsked>("filedl_permission_status"),
+    /** filedl.permissionResolve (duopulse-287): решение бара
+     *  «{сайт} хочет скачивать несколько файлов» («Разрешить/Отказать»). */
+    permissionResolve: (params: DlPermResolveParams) =>
+      invoke<void>("filedl_permission_resolve", { params }),
   },
   app: {
     /** app.restart: перезапуск (применение аргументов прокси WebView2). */
@@ -562,6 +581,15 @@ export const bridge = {
     /** filedl.finished (карточка duopulse-158): файловая загрузка завершилась
      *  (успех с путём / прерывание). */
     filedlFinished: "filedl:finished",
+    /** filedl.blocked (duopulse-287): движок прервал загрузку вердиктом
+     *  безопасности (молчаливый гаситель «опасных» файлов) — предупреждение
+     *  уровня Chrome и решение пользователя в панели «Скачать». */
+    filedlBlocked: "filedl:blocked",
+    /** dlperm.asked (duopulse-287): сайт хочет качать файлы без жеста
+     *  после первой на страницу — бар «Разрешить/Отказать», как Chrome. */
+    dlpermAsked: "dlperm:asked",
+    /** dlperm.resolved (duopulse-287): решение по бару (или таймаут). */
+    dlpermResolved: "dlperm:resolved",
     /** settings.ui_lang_changed (duopulse-136): язык интерфейса сменился в
      *  Core — слушатель src/main.ts кэширует язык и перезагружает страницу. */
     settingsUiLangChanged: "settings:ui_lang_changed",

@@ -49,6 +49,8 @@ e2e/subs/hdrezka-subs-last-run.json
 e2e/subs/fullscreen-subtitles-last-run.json
 e2e/adblock/frame-storm-last-run.json
 e2e/downloads/gmail-attach-last-run.json
+# Рантайм-артефакт стенда «опасных» загрузок (e2e/downloads/danger-download-smoke.mjs, duopulse-287)
+e2e/downloads/danger-download-last-run.json
 
 # Рантайм-артефакт cleartext-стенда релиза (e2e/mobile/http-release-smoke.mjs, duopulse-146)
 e2e/mobile/http-release-smoke-last-run.json
@@ -97,6 +99,8 @@ e2e/mobile/incognito-overlay-smoke-last-run.json
 e2e/mobile/applink-smoke-last-run.json
 # Рантайм-артефакт стенда живой шапки web-оверлея (e2e/mobile/header-live-smoke.mjs, duopulse-212)
 e2e/mobile/header-live-smoke-last-run.json
+# Рантайм-артефакт стенда вкладок web-оверлея (e2e/mobile/web-tabs-smoke.mjs, duopulse-290)
+e2e/mobile/web-tabs-smoke-last-run.json
 # Рантайм-артефакт стенда полного экрана поворота (e2e/mobile/rotate-fullscreen-smoke.mjs, duopulse-217)
 e2e/mobile/rotate-fullscreen-smoke-last-run.json
 

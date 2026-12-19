@@ -11,6 +11,7 @@ export type LocalModelSize = ("base" | "small") | "tiny";
 export type AsrProviderId = "local" | "openai";
 export type Nullable_AuthChallengeView = AuthChallengeView | null;
 export type Nullable_DocsContextResult = DocsContextResult | null;
+export type Nullable_DlPermAsked = DlPermAsked | null;
 /**
  * Откуда подсказка: посещение из истории или закладка.
  */
@@ -83,6 +84,11 @@ export interface DuoPulseBridgeContract {
   DownloadCancelParams: DownloadCancelParams;
   DownloadStatusResult: DownloadStatusResult;
   DownloadJobInfo: DownloadJobInfo;
+  FileDlDismissParams: FileDlDismissParams;
+  FileDlForceParams: FileDlForceParams;
+  DlPermResolveParams: DlPermResolveParams;
+  Nullable_DlPermAsked: Nullable_DlPermAsked;
+  DlPermAsked: DlPermAsked;
   FileDlRevealParams: FileDlRevealParams;
   FileDlStatusResult: FileDlStatusResult;
   FileDlInfo: FileDlInfo;
@@ -232,8 +238,10 @@ export interface DuoPulseBridgeContract {
   WebappsRemoveParams: WebappsRemoveParams;
   AdblockBlockedCount: AdblockBlockedCount;
   AdblockSiteException: AdblockSiteException;
+  DlPermResolved: DlPermResolved;
   DownloadFinished: DownloadFinished;
   DownloadProgress: DownloadProgress;
+  FileDlBlocked: FileDlBlocked;
   FileDlFinished: FileDlFinished;
   FileDlProgress: FileDlProgress;
   FileDlStarted: FileDlStarted;
@@ -641,6 +649,27 @@ export interface DownloadJobInfo {
   phase: string;
   speed: string;
 }
+export interface FileDlDismissParams {
+  id: number;
+}
+export interface FileDlForceParams {
+  id: number;
+}
+export interface DlPermResolveParams {
+  /**
+   * true — «Разрешить», false — «Отказать».
+   */
+  allow: boolean;
+}
+/**
+ * dlperm:asked — сайт хочет качать файлы без жеста после первой на страницу (duopulse-287): движок спрашивает пермишен MULTIPLE_AUTOMATIC_DOWNLOADS — без обработчика авто-загрузки гасятся молча ДО создания элемента; DuoPulse спрашивает пользователя, как Chrome (бар в панели «Скачать»).
+ */
+export interface DlPermAsked {
+  /**
+   * Origin запрашивающей страницы (scheme://host[:port]).
+   */
+  origin: string;
+}
 export interface FileDlRevealParams {
   id: number;
 }
@@ -673,7 +702,7 @@ export interface FileDlInfo {
    */
   speed: number;
   /**
-   * active | done | error.
+   * active | done | error | blocked (duopulse-287: вердикт безопасности).
    */
   state: string;
   /**
@@ -2192,6 +2221,20 @@ export interface AdblockSiteException {
   site: string;
 }
 /**
+ * dlperm:resolved — решение бара (или таймаут): панель гасит строку.
+ */
+export interface DlPermResolved {
+  /**
+   * true — разрешено (запоминается на сеанс по origin), false — отказ.
+   */
+  allowed: boolean;
+  origin: string;
+  /**
+   * true — решили таймаутом (не запоминаем: сайт переспросит, как Chrome).
+   */
+  timedOut: boolean;
+}
+/**
  * download:finished — задание завершилось (успех/отмена/ошибка).
  */
 export interface DownloadFinished {
@@ -2217,6 +2260,17 @@ export interface DownloadProgress {
    */
   phase: string;
   speed: string;
+}
+/**
+ * filedl:blocked — движок прервал загрузку вердиктом безопасности (duopulse-287): молчаливый гаситель WebView2 превращён в видимое предупреждение + решение пользователя.
+ */
+export interface FileDlBlocked {
+  fileName: string;
+  id: number;
+  /**
+   * Короткая подпись вердикта (для панели/чипа).
+   */
+  reason: string;
 }
 /**
  * filedl:finished — файловая загрузка завершилась (успех/прерывание).

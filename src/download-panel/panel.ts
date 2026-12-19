@@ -22,9 +22,12 @@ import { bridge } from "../bridge";
 import { t } from "../i18n";
 import type {
   BaseTrackInfo,
+  DlPermAsked,
+  DlPermResolved,
   DownloadFinished,
   DownloadJobInfo,
   DownloadProgress,
+  FileDlBlocked,
   FileDlFinished,
   FileDlInfo,
   FileDlProgress,
@@ -202,18 +205,28 @@ export function initDownloadButton(): void {
     c.hidden = false;
   };
 
-  /** Итог-чип: «Скачано: имя» зелёным (клик — Проводник) либо красное
-   *  «Загрузка прервана: имя». Живёт 6 с; не показывается, пока другие
-   *  закачки ещё качаются (не глушить живой чип). */
-  const showOutcome = (name: string, ok: boolean, outcome: (() => void) | null): void => {
+  /** Итог-чип: «Скачано: имя» зелёным (клик — Проводник), красное
+   *  «Загрузка прервана: имя» либо янтарное «Файл заблокирован как
+   *  опасный» (duopulse-287 — клик: панель «Скачать» с решением;
+   *  поведение уровня Chrome вместо молчаливого гашения движком).
+   *  Живёт 6 с; не показывается, пока другие закачки ещё качаются
+   *  (не глушить живой чип). */
+  const showOutcome = (
+    name: string,
+    variant: "done" | "error" | "blocked",
+    outcome: (() => void) | null,
+  ): void => {
     if (indicatorActive(ind) > 0) return;
     const c = ensureChip();
-    chipOutcome = ok ? outcome : null;
-    c.className = `dl-chip ${ok ? "done" : "error"}`;
-    c.textContent = ok
-      ? t("Скачано: {name}", { name })
-      : t("Загрузка прервана: {name}", { name });
-    c.title = ok ? t("показать в папке") : c.textContent;
+    chipOutcome = variant === "done" ? outcome : null;
+    c.className = `dl-chip ${variant}`;
+    c.textContent =
+      variant === "done"
+        ? t("Скачано: {name}", { name })
+        : variant === "blocked"
+          ? t("Файл заблокирован как опасный: {name}", { name })
+          : t("Загрузка прервана: {name}", { name });
+    c.title = variant === "done" ? t("показать в папке") : c.textContent;
     c.hidden = false;
     clearTimeout(chipTimer);
     chipTimer = window.setTimeout(() => {
@@ -321,7 +334,7 @@ export function initDownloadButton(): void {
     apply();
     showOutcome(
       ev.payload.fileName,
-      ev.payload.ok,
+      ev.payload.ok ? "done" : "error",
       ev.payload.ok
         ? () => {
             void bridge.filedl.reveal({ id: ev.payload.id }).catch(err);
@@ -336,6 +349,28 @@ export function initDownloadButton(): void {
     f.speed = ev.payload.speed;
     syncLive();
     apply();
+  });
+  // duopulse-287: движок прервал загрузку вердиктом безопасности — чип
+  // «заблокирован как опасный» + панель «Скачать» открывается сама с
+  // предупреждением и кнопками решения (как загрузочный бабл Chrome)
+  void listen<FileDlBlocked>(bridge.events.filedlBlocked, (ev) => {
+    fileLive.delete(ev.payload.id);
+    ind.activeFiles = fileLive.size;
+    syncLive();
+    apply();
+    showOutcome(ev.payload.fileName, "blocked", null);
+    if (currentPanel() !== "download") {
+      const { x, y, w, h } = anchorPanel("download", btn, "right");
+      openPanel("download", x, y, w, h);
+    }
+  });
+  // сайт хочет качать несколько файлов без жеста: движок спрашивает
+  // пермишен — панель открывается сама, бар «Разрешить/Отказать»
+  void listen<DlPermAsked>(bridge.events.dlpermAsked, () => {
+    if (currentPanel() !== "download") {
+      const { x, y, w, h } = anchorPanel("download", btn, "right");
+      openPanel("download", x, y, w, h);
+    }
   });
   // медиа-задания: прогресс держит id в множестве активных (первый —
   // «летящая стрелка», процента у события нет), итог снимает; процент
@@ -356,7 +391,7 @@ export function initDownloadButton(): void {
     apply();
     if (ev.payload.ok && ev.payload.path) {
       const name = ev.payload.path.split(/[\\/]/).pop() ?? ev.payload.path;
-      showOutcome(name, true, null);
+      showOutcome(name, "done", null);
     }
   });
   btn.addEventListener("click", () => {
@@ -378,6 +413,16 @@ let wired = false;
 export function openDownloadPanelContent(): void {
   wireControls();
   void refreshAll();
+  // бар пермишена авто-загрузок (duopulse-287): окно панели пересоздаётся
+  // на каждое открытие — состояние подтягиваем снапшотом
+  void (async () => {
+    try {
+      const pending = await bridge.filedl.permissionStatus();
+      if (pending) showPermAsk(pending.origin);
+    } catch (e) {
+      err(e);
+    }
+  })();
 }
 
 /** Одноразовая подвязка контролов и событий. */
@@ -465,6 +510,40 @@ function wireControls(): void {
     f.speed = ev.payload.speed;
     renderFiles();
   });
+  // duopulse-287: вердикт безопасности — заблокированная строка с
+  // предупреждением и кнопками; пермишен авто-загрузок — бар с решением
+  void listen<FileDlBlocked>(bridge.events.filedlBlocked, () => {
+    void refreshFiles();
+  });
+  void listen<DlPermAsked>(bridge.events.dlpermAsked, (ev) => {
+    showPermAsk(ev.payload.origin);
+  });
+  void listen<DlPermResolved>(bridge.events.dlpermResolved, () => {
+    hidePermAsk();
+  });
+  // решение по строке: «скачать всё равно» — повтор МИМО движка
+  // (filedl.force), «Убрать» — погасить запись (filedl.dismiss)
+  $("dlFiles").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-dl-force], button[data-dl-dismiss]",
+    );
+    if (!b) return;
+    const id = Number(b.dataset.dlForce ?? b.dataset.dlDismiss ?? "0");
+    if (b.dataset.dlForce !== undefined) {
+      void bridge.filedl.force({ id }).catch(err);
+    } else {
+      void bridge.filedl
+        .dismiss({ id })
+        .then(() => refreshFiles())
+        .catch(err);
+    }
+  });
+  $("dlPermAllow").addEventListener("click", () => {
+    void bridge.filedl.permissionResolve({ allow: true }).catch(err);
+  });
+  $("dlPermDeny").addEventListener("click", () => {
+    void bridge.filedl.permissionResolve({ allow: false }).catch(err);
+  });
 }
 
 /** Секция «Файлы»: снапшот файловых загрузок из Core. */
@@ -505,6 +584,26 @@ function renderFiles(): void {
           : fileDlStatusText(f);
     row.append(status);
     row.title = f.path;
+    // duopulse-287: заблокированная движком «опасная» — предупреждение
+    // и осознанное решение: «скачать всё равно» (filedl.force — повтор
+    // МИМО движка, у WebView2 нет API «всё равно») или «Убрать»
+    if (f.state === "blocked") {
+      row.title = `${f.path}\n${f.error ?? ""}`;
+      const actions = document.createElement("span");
+      actions.className = "dl-file-actions";
+      const force = document.createElement("button");
+      force.type = "button";
+      force.className = "dl-file-btn";
+      force.dataset.dlForce = String(f.id);
+      force.textContent = t("Скачать всё равно");
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.className = "dl-file-btn";
+      dismiss.dataset.dlDismiss = String(f.id);
+      dismiss.textContent = t("Убрать");
+      actions.append(force, dismiss);
+      row.append(actions);
+    }
     // клик по завершённой — показать файл в Проводнике
     if (f.state === "done") {
       row.classList.add("revealable");
@@ -516,6 +615,19 @@ function renderFiles(): void {
     host.append(row);
   }
   $("dlFilesWrap").hidden = state.files.length === 0;
+}
+
+/** duopulse-287: бар «{origin} хочет скачивать несколько файлов
+ *  автоматически» — решение спрашиваем, как Chrome. */
+function showPermAsk(origin: string): void {
+  $("dlPermAsk").hidden = false;
+  $("dlPermText").textContent = t("{origin} хочет скачивать несколько файлов автоматически", {
+    origin,
+  });
+}
+
+function hidePermAsk(): void {
+  $("dlPermAsk").hidden = true;
 }
 
 /** Полное обновление: адрес, инструменты/каталог, дорожки, задания. */

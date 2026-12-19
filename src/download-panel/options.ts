@@ -133,7 +133,9 @@ export function fmtSpeed(bytesPerSec: number): string {
 }
 
 /** Строка статуса файловой загрузки для секции «Файлы» (duopulse-158):
- *  активная — «12,4 МБ · 1,2 МБ/с», итог — «готово · путь» / причина. */
+ *  активная — «12,4 МБ · 1,2 МБ/с», итог — «готово · путь» / причина;
+ *  заблокированная вердиктом безопасности (duopulse-287) — заголовок
+ *  «Заблокировано как опасное» (подпись вердикта — в подсказке строки). */
 export function fileDlStatusText(f: FileDlInfo): string {
   if (f.state === "active") {
     const bits = [t("скачивается"), fmtBytes(f.received)];
@@ -142,5 +144,6 @@ export function fileDlStatusText(f: FileDlInfo): string {
     return bits.join(" · ");
   }
   if (f.state === "done") return t("готово");
+  if (f.state === "blocked") return t("Заблокировано как опасное");
   return f.error ?? t("ошибка");
 }
