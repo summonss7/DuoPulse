@@ -112,7 +112,7 @@ import { installPasswordFill } from "./passwords-fill";
 import { installSubsDownload } from "./download-subs";
 import { lastDuoEnabled, preferredLangs } from "./defaults";
 import type { Cue, Track } from "./types";
-import { defaultSetIds, defaultTranslationTarget, decideToggle, sameMembers } from "./set-defaults";
+import { defaultSetIds, defaultTranslationTarget, decideToggle, primaryLang, sameMembers } from "./set-defaults";
 
 /** Видео страницы: DOM-детектор даёт элемент документа, EmbedHost плеер-фрейма
  * (duopulse-199) — ещё и прокси-часы (frameProxy) вместо video-элемента
@@ -446,7 +446,10 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
    * не применяем (набор привязан к videoKey, docs/03 §6). */
   const startTrackTranslation = (source: Track, targetLang: string, fromFile: boolean): void => {
     if (source.cues.length === 0) return;
-    const sourceLang = source.lang && source.lang !== "und" ? source.lang : "";
+    // duopulse-288: источник — первичный подтег (оригинал «en-US» → «en»):
+    // провайдеры облака ждут базовый код языка (DeepL EN, LibreTranslate en),
+    // региональный код ручной дорожки они отклоняют.
+    const sourceLang = source.lang && source.lang !== "und" ? primaryLang(source.lang) : "";
     const trackId = fromFile ? fileCacheId(source) : source.id;
     const videoKeyAtRequest = currentVideo?.videoKey ?? "";
     void requestCloudTranslation(document, { post: postToCore }, {

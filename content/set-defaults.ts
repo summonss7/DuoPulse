@@ -7,6 +7,38 @@
 
 import type { AdapterTrackList } from "./adapters/types";
 
+/** Первичный подтег языка: «en-US» → «en», «zh-Hans» → «zh». */
+export function primaryLang(lang: string): string {
+  return lang.trim().toLowerCase().split("-")[0] ?? "";
+}
+
+/** Дорожка-основа по умолчанию из списка баз (duopulse-288: «если в языке, на
+ * который попал алгоритм, есть написанные автором субтитры — брать их основой,
+ * перевод отталкивается от них»). Язык определяет ПЕРВАЯ дорожка с
+ * original=true (сигнал языка аудио — originalLangsOf адаптера), а основой в
+ * этом языке — ручная дорожка, если она есть: YouTube держит у одного видео
+ * авто-генерированную (asr) и ручную дорожки одного языка, оригиналом помечены
+ * обе, а порядок captionTracks нестабилен — asr часто первой (ErlMXIe8R3I:
+ * «English (auto-generated)» en + «English (United States)» en-US), и дефолт
+ * включал авто, хотя ручная была. Совпадение языка — по первичному подтегу:
+ * сигнал asr/аудио называет «en», ручная дорожка автора может идти
+ * региональным кодом «en-US». Точный код прежде вариантов («ru» → «ru», не
+ * «ru-UA»). Ручной в языке оригинала нет — остаётся первая (asr основой: авто
+ * лучше ничего). Оригинала в списке нет — null, фолбэки (en-ручная
+ * duopulse-184, первая) применяет вызывающий. */
+export function pickOriginal<T extends { original: boolean; kind: string; lang: string }>(
+  base: readonly T[],
+): T | null {
+  const first = base.find((b) => b.original) ?? null;
+  if (!first) return null;
+  const lang = primaryLang(first.lang);
+  return (
+    base.find((b) => b.kind === "manual" && b.lang === first.lang) ??
+    base.find((b) => b.kind === "manual" && primaryLang(b.lang) === lang) ??
+    first
+  );
+}
+
 /** Предпочитаемые языки перевода по порядку (порядок хозяина, карточка
  * duopulse-094: en → ro → ru → ar): первый доступный из списка и станет
  * второй строкой; язык из настроек (defaults.preferredLangs) — ещё раньше. */
@@ -23,8 +55,9 @@ export function defaultTranslationTarget(originalLang: string): string {
   return base === "ru" || base === "uk" ? "en" : "ru";
 }
 
-/** Дефолтный набор: [оригинал] или [оригинал, перевод]. Оригинал — дорожка
- * с original=true (язык аудио); нет такой — первая базовая. Перевод — цель
+/** Дефолтный набор: [оригинал] или [оригинал, перевод]. Оригинал — язык
+ * аудио, основой — ручная дорожка этого языка, иначе asr (pickOriginal,
+ * duopulse-288); нет оригинала — первая базовая. Перевод — цель
  * правила duopulse-196 (defaultTranslationTarget), затем tlang из
  * preferred по порядку, затем первый доступный; базой перевода служит
  * оригинал (голый код перевода в resolveIds). Пустой список адаптера → []
@@ -41,13 +74,15 @@ export function defaultSetIds(
 ): string[] {
   if (!list || list.base.length === 0) return [];
   const original =
-    list.base.find((b) => b.original) ??
+    pickOriginal(list.base) ??
     list.base.find((b) => b.kind === "manual" && b.lang.split("-")[0] === "en") ??
     list.base[0];
   const ids = [original.id];
-  // Перевод языка оригинала бессмыслен — исключаем; цель правила duopulse-196
+  // Перевод языка оригинала бессмыслен — исключаем (по первичному подтегу:
+  // основа «en-US» — перевод «en» тоже не пара); цель правила duopulse-196
   // прежде порядка preferred, затем первый доступный из оставшихся.
-  const candidates = list.translations.filter((t) => t.lang !== original.lang);
+  const from = primaryLang(original.lang);
+  const candidates = list.translations.filter((t) => primaryLang(t.lang) !== from);
   const rule = defaultTranslationTarget(original.lang);
   const order = [rule, ...preferred.filter((lang) => lang !== rule)];
   const translation =

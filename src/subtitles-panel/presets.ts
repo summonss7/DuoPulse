@@ -7,7 +7,7 @@
 
 import type { BaseTrackInfo, TranslationLangInfo } from "../bridge/gen/types";
 import { t } from "../i18n";
-import { defaultTranslationTarget } from "../../content/set-defaults";
+import { defaultTranslationTarget, pickOriginal } from "../../content/set-defaults";
 
 /** Предпочитаемые языки перевода по порядку (как content/set-defaults;
  * порядок хозяина — карточка duopulse-094: en → ro → ru → ar). */
@@ -20,7 +20,8 @@ export interface PresetSet {
   ids: string[];
 }
 
-/** Пресеты из списка адаптера: оригинал = дорожка с original=true (нет —
+/** Пресеты из списка адаптера: оригинал = дорожка языка аудио (оригинал =
+ * ручная дорожка этого языка, иначе asr — pickOriginal, duopulse-288; нет —
  * первая); переводы — цель правила дуо duopulse-196 (русский/украинский
  * оригинал → en, прочие → ru; duopulse-216) прежде предпочитаемых языков,
  * затем первый доступный;
@@ -29,7 +30,7 @@ export interface PresetSet {
  * что собирает дефолт-набор Alt+D/video-auto (content/set-defaults):
  * пресет «Дуо» совпадает с тем, что включается сам. */
 export function presetSets(base: BaseTrackInfo[], translations: TranslationLangInfo[]): PresetSet[] {
-  const original = base.find((b) => b.original) ?? base[0];
+  const original = pickOriginal(base) ?? base[0];
   if (!original) return [];
   // цель правила — первой, затем прежний порядок (fallback, если цели нет)
   const rule = defaultTranslationTarget(original.lang);

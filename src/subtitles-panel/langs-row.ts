@@ -16,6 +16,7 @@ import type { AppliedTrackInfo, BaseTrackInfo, TranslationLangInfo } from "../br
 import { t } from "../i18n";
 import { baseLang, cloudLangOptions, withPriorityLangsFirst } from "./cloud-langs";
 import { normalizeTrackId } from "./presets";
+import { pickOriginal } from "../../content/set-defaults";
 
 /** Перевод строки языков: нет / платформенный / облачный. */
 export type LangTo = { kind: "none" } | { kind: "platform"; lang: string } | { kind: "cloud"; lang: string };
@@ -148,7 +149,8 @@ export function toChange(
   value: string,
 ): LangAction[] {
   const { fromId } = langRowState(tracks);
-  const original = base.find((b) => b.id === fromId) ?? base.find((b) => b.original) ?? base[0];
+  // фолбэк без применённого оригинала — ручная дорожка языка аудио прежде asr (duopulse-288)
+  const original = base.find((b) => b.id === fromId) ?? pickOriginal(base) ?? base[0];
   if (!original) return [];
   const fileOriginal = original.kind === "file";
   const actions: LangAction[] = [];
