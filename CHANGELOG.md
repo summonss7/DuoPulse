@@ -10131,3 +10131,90 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
 - Как проверено: бэкап backup.bat до правок (backup_2026-12-18_18-56-37); vitest 1014/1014 (+14 новых: токены, same-origin, наблюдатель мутаций, тоггл-перезапуск, WeakSet-гард, кадр без документа — по load); cargo test 582 (540+42) зелёные, 0 warnings; typecheck чистый; e2e-стенд gmail-attach-smoke.mjs — 13/13 ALL OK (5 механик Gmail, exe danger-вердикта, кириллическое имя RFC 5987, ноль about:blank-хвостов, filedl-индикатор навбара, 4 sandbox-фазы включая ДИНАМИЧЕСКУЮ вставку кадра — механика предпросмотра Gmail); ЖИВОЙ РЕПРОД с копией профиля Артёма (письмо открыто его сессией; DuoPulse хозяина закрывался ~2 мин на копию и сразу возвращён — его разрешение): «Descarcă» из полосы вложений → файл скачался; предпросмотр → «Descărcați» в тулбаре вьюера → файл скачался (дубль корректно разрулен unique_path «(2).pdf»). Копия профиля (куки Gmail) уничтожена из %TEMP% сразу после прогона.
 - Релизы 1.1.33 в том же сеансе: npm run release — десктоп: GitHub Pages stable+canary (duopulse-updates ad4f946→fffd797), хаб «Скачать» Aila; android-build.sh release — DuoPulse-1.1.33-android-release.apk в канал Aila (5 ассетов ОБЪЕДИНЕНИЕМ платформ); release.mjs --publish-only — закрывающая перепубликация. Локальная копия C:\DuoPulse не перезаписана (живой exe хозяина, EBUSY) — догонится каналом автообновления.
 - Коммит: b3b99d9 (fix(downloads): duopulse-284 — вложения Gmail не скачивались молча; версия 1.1.33), push origin main
+
+## 19.12.2026 03:50 — duopulse-286: просмотр изображений из системы (Windows «Открыть с помощью» + Android «Открыть с помощью»/«Поделиться»)
+- Начало работы: 19.12.2026 01:20
+- Окончание работы: 19.12.2026 03:50
+- Что сделано (жалоба Артёма «открой изображение в нашем браузере — в списке программ DuoPulse не зарегистрирована; на Андроиде тоже»):
+  DuoPulse открывает изображения (jpg/jpeg/jfif/png/gif/webp/bmp/svg/avif/ico —
+  что декодирует движок; tif/heic честно не даём) на обеих платформах.
+  1) Windows — файл открывается вкладкой file:// (рендерит сам WebView2, как
+     PDF/видео): расширения добавлены в SHELL_OPEN_EXTENSIONS (main.rs).
+     Регистрация «Открыть с помощью» — НЕ fileAssociations (шаблон NSIS Tauri
+     каждой ассоциацией ЗАБИРАЕТ дефолт .ext — так DuoPulse стал просмотрщиком
+     PDF; для jpg/png это молча уводило бы двойной клик от «Фотографий», а в
+     задаче просили именно «появиться в списке»), а новым NSIS-хуком
+     установщика src-tauri/windows/hooks.nsh (bundle.windows.nsis.
+     installerHooks, вставляется в POSTINSTALL/POSTUNINSTALL шаблона):
+     ProgId «DuoPulse.Image» (описание/иконка/команда «open»), свои значения
+     в .ext\OpenWithProgids, Applications\duopulse.exe (FriendlyAppName +
+     SupportedTypes) — DuoPulse появляется в системном списке «Открыть с
+     помощью» и в «Выбрать другое приложение»; дефолты расширений и UserChoice
+     НЕ трогаются (проверено тестом), «Всегда» выбирает сам пользователь;
+     деинсталлятор с /UPDATE (обновление) регистрацию сохраняет, обычный —
+     снимает целиком; списки расширений хука и main.rs сверяет cargo-тест
+     image_extensions_match_installer_hook.
+  2) Android — fileAssociations tauri.android.conf.json (mimeType image/*):
+     tauri-CLI сам пишет intent-filter VIEW/SEND/SEND_MULTIPLE + pathPatterns в
+     манифест (дефолт Android не меняет). Приём — MobileImageHelper (паттерн
+     видео 179): копия content-URI в cache/image/<hex>-<имя> (угадать имя
+     нельзя), pending busy/noperm/error (124/141), чистка последних 8 копий;
+     просмотр web-оверлеем (mobile_web_open, режим инкогнито — текущий):
+     страницу-просмотрщик и /raw/-байты отдаёт intercept оверлея
+     (MobileWebHelper.shouldInterceptRequest → MobileImageHelper.intercept) на
+     псевдохосте duopulseimage.localhost — без сети (WebView не читает
+     content:// и file:// из http-origin, паттерн WebViewAssetLoader),
+     вписывание в экран/щипок/прокрутка — жесты самого Chromium; перехват
+     отдаёт только копии хелпера (чужие имена/«../» — 403/404); битые файлы —
+     честная ошибка на странице (окно __duopulseImage); «назад» закрывает.
+     Гард claims(): при пустом mime старшие хелперы PDF/docx/видео чужой
+     image-интент больше не разбирают (прежде каждый считал своим).
+     Rust mobile_image.rs: parse_pending + mobile_image_take (маркеры общие с
+     PDF/видео) + тест согласованности списков (tauri.android.conf.json =
+     манифест = main.rs); фронтенд src/mobile/image.ts (+тесты), проводка
+     mobile.ts (poll + снапшот __duopulseMobileImage), i18n 5 словарей;
+     proguard-keep MobileImageHelper (R8 вырезает JNI-хелперы).
+  3) ГРАБЛИ, пойманные по ходу: в Kotlin блоковые комментарии ВКЛАДЫВАЮТСЯ —
+     «image/*» внутри /*…*/ открывал незакрытый вложенный блок и ломал
+     компиляцию всего файла (в комментариях пишем «image/star»);
+     WebResourceResponse с HTTP-кодом — только 6-аргументный конструктор
+     (5-аргументного нет в SDK, добавлен emptyMap()); Defender машины
+     разработчика (PUA + облако) блокирует запуск крошечного неподписанного
+     мини-NSIS-стаба с записью ассоциаций (EACCES на spawn) — реестр в стенде
+     проверяется эмуляцией NSIS-инструкций хука, исполнение настоящего хука —
+     установщиком релиза; живой диалог «Открыть с помощью» (OpenAs_RunDLL) в
+     сеансе CI сворачивается в -32000,-32000 и UIA его не читает — список
+     сверяется API Проводника SHAssocEnumHandlers (те же данные).
+- Как проверено: бэкап backup.bat (backup_2026-12-19_01-28-04); vitest
+  1019/1019 (+5 новых: image.test.ts и др.; i18n-словари синхронны), typecheck
+  чистый; cargo test 542 (bin) + 46 (lib) зелёные, 0 warnings; debug-сборка
+  Android (x86_64) компилируется, манифест перегенерирован tauri-CLI (image/*);
+  e2e/mobile/image-open-smoke.mjs на эмуляторе (debug-APK) — 32/32 PASS:
+  DuoPulse в обработчиках VIEW image/* (https-ссылку НЕ забирает — у фильтра
+  нет схемы), SEND получатель, cold start + onNewIntent + SEND (EXTRA_STREAM) +
+  VIEW без mime (pathPattern; старшие хелперы PDF/docx/видео интент не
+  разбирают — их папки не растут), копия в cache/image (run-as), оверлей с
+  адресом duopulseimage.localhost, размеры/имя из __duopulseImage (hex-префикс
+  снят), /raw/ 200 image/jpeg байт=файлу, защита путей 403/404, щипок
+  visualViewport.scale 1.00→8.00 (нативный зум Chromium), «назад» закрывает,
+  битый файл — ошибка, без гранта — noperm-подсказка, чистка копий ≤8, logcat
+  без крахов; e2e/page/image-open-smoke.mjs — 23/23 PASS: argv → вкладка file://
+  (jpg с кириллицей/пробелом, png, ico, svg — contentType+naturalWidth по CDP),
+  второй экземпляр при живом браузере гаснет, картинка — вкладкой в первом;
+  makensis компилирует мини-установщик с !include реального хука; инструкции
+  реестра обоих макросов исполнены в настоящий HKCU (эмуляция NSIS-команд;
+  снимаются в конце): дефолты десяти расширений и UserChoice не тронуты,
+  ProgId/OpenWithProgids/Applications на месте, /UPDATE сохраняет, обычное
+  удаление снимает; ГЛАВНОЕ — SHAssocEnumHandlers (API, которым Проводник
+  строит меню «Открыть с помощью») ВИДИТ DuoPulse в списке по .jpg/.png/
+  .webp/.svg/.ico и не видит после снятия.
+- Релизы 1.1.35 в том же сеансе (десктоп-код менялся — правило duopulse-120):
+  npm run release — установщик NSIS с хуком, GitHub Pages stable+canary,
+  канал Aila; scripts/android-build.sh release — APK 1.1.35 в канал;
+  node scripts/release.mjs --publish-only — канал объединён: 5 ассетов
+  (setup+sig+latest+latest-canary+APK), манифест v1.1.35; локальная копия
+  C:\DuoPulse обновлена.
+- Документация: README (строка «Просмотр изображений»), ROADMAP (запись в
+  «Изменения плана»), AGENTS.md (оба стенда в e2e-разделе).
+- Коммит: 758be2d (feat(images): duopulse-286 — просмотр изображений из
+  системы (Windows + Android)…) + docs-коммит карточки/CHANGELOG.
