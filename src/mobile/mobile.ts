@@ -35,7 +35,7 @@ import {
 import { MobileDuo, type DuoStatus } from "./duo";
 import { asrModelProgressText, subscribeAsrModelProgress, subscribeAsrProgress } from "./duo/asr";
 import { MobileBookmarks, bmBarEnabled } from "./bookmarks";
-import { MobileTabs, parseSavedTabs, TABS_KEY, type MobileTab } from "./tabs";
+import { MobileTabs, parseSavedTabs, parseWebTabs, TABS_KEY, type MobileTab } from "./tabs";
 import { MobileHistory } from "./history";
 import { MobileDiagnostics } from "./diagnostics";
 import { MobileVpn } from "./vpn";
@@ -470,6 +470,11 @@ const tabs = new MobileTabs({
   note,
   isPrivate: () => incognito,
   onActive: (t) => onTabActive(t),
+  // duopulse-290: страницы web-оверлея — вкладки того же листа (WebView
+  // держит Kotlin): показать/закрыть по id, «Закрыть все» — весь оверлей
+  selectWeb: (id) => void invoke<string>("mobile_web_select", { id: String(id) }).catch(() => {}),
+  closeWeb: (id) => void invoke<string>("mobile_web_close_tab", { id: String(id) }).catch(() => {}),
+  closeWebAll: () => void invoke<string>("mobile_web_close").catch(() => {}),
 });
 
 /** Активная вкладка сменилась (открытие/переключение/восстановление): единая
@@ -569,6 +574,8 @@ vpn.restoreOnBoot();
 // duopulse-212: шапка web-оверлея — живое зеркало старта. Бейдж вкладок и
 // щит VPN уже в DOM (конструкторы выше), videoOpen — внешний флаг
 // (onTabActive); изменение состава пингует Kotlin (mobile_web_header_ping),
+// строка закладок под адресом — тоже (duopulse-290: шапка оверлея рисует
+// свою строку закладок по этому пингу),
 // тот переопросит __duopulseHeaderState у видимого оверлея — см.
 // header-ping.ts.
 const headerWatch = watchHeaderState(
@@ -576,6 +583,7 @@ const headerWatch = watchHeaderState(
   root.querySelector(".m-vpn-shield")!,
   () => String(videoOpen),
   () => void invoke<string>("mobile_web_header_ping").catch(() => {}),
+  root.querySelector("#mBmBar") ?? undefined,
 );
 
 // ── Аккаунт Aila (этап 6 duopulse-112): блок в меню «⋮», листы входа и
@@ -1042,18 +1050,20 @@ function goFromOmnibox(): void {
   omnibox.blur();
 }
 
-/** «Домой» — стартовый экран: закрыть web-оверлей и PDF, новая вкладка
- *  (открытые видео остаются в фоне — переключатель вкладок в шапке, до
- *  duopulse-123 «домой» убивал единственное видео), чистый omnibox в фокусе.
- *  Кроме кнопки «⌂» зовётся пунктом «Главная DuoPulse» меню «⋮» web-оверлея
- *  (хук __duopulseGoHome из MobileWebHelper, duopulse-145). */
+/** «Домой» — стартовый экран: закрыть PDF, новая вкладка (открытые видео
+ *  остаются в фоне — переключатель вкладок в шапке, до duopulse-123 «домой»
+ *  убивал единственное видео), чистый omnibox в фокусе. Кроме кнопки «⌂»
+ *  зовётся пунктом «Главная DuoPulse» меню «⋮» web-оверлея (хук
+ *  __duopulseGoHome из MobileWebHelper, duopulse-145; оверлей к этому
+ *  моменту уже спрятан). duopulse-290: страницы web-оверлея больше НЕ
+ *  закрываем — они остались вкладками (прежде mobile_web_close здесь убивал
+ *  единственную страницу: «домой» был выходом из браузера) и живут до
+ *  закрытия в листе вкладок. */
 function goHome(): void {
   setMenu(false);
   pdfView.close();
   docxView?.close();
   video.close();
-  // web-оверлей тоже закрываем: «домой» — стартовый экран, не страница
-  void invoke<string>("mobile_web_close").catch(() => {});
   tabs.newTab();
   note("");
   omnibox.value = "";
@@ -1066,8 +1076,8 @@ omnibox.addEventListener("keydown", (e) => {
 });
 home.addEventListener("click", goHome);
 // Вход для пункта «Главная DuoPulse» меню «⋮» web-оверлея (duopulse-145):
-// Kotlin-хелпер дергает глобал в UI-webview Tauri; оверлей закрывается
-// сам — goHome зовёт mobile_web_close.
+// Kotlin-хелпер дергает глобал в UI-webview Tauri, предварительно спрятав
+// оверлей (duopulse-290: страницы остаются вкладками, goHome их не закрывает).
 (window as { __duopulseGoHome?: () => void }).__duopulseGoHome = () => goHome();
 // Входы кнопки-очков «инкогнито» web-оверлея (duopulse-207): шапка оверлея —
 // зеркало .m-bar, очки переключают режим той же логикой, что на старте
@@ -1105,6 +1115,40 @@ home.addEventListener("click", goHome);
   video: videoOpen,
   vpn: !root.querySelector<HTMLElement>(".m-vpn-shield")?.hidden,
 });
+// duopulse-290: web-вкладки оверлея (страницы) — зеркало листа. Kotlin шлёт
+// состав хуком на каждое изменение (открытие/закрытие/переключение/заголовок
+// страницы); на старте UI-webview список переспрашиваем — вкладки переживают
+// его перезагрузку (смена языка). Тап по строке — показать вкладку, ✕ —
+// закрыть (mobile_web_select / mobile_web_close_tab в MobileTabs).
+(window as { __duopulseWebTabs?: (list: unknown) => void }).__duopulseWebTabs = (list) =>
+  tabs.setWebTabs(parseWebTabs(list));
+void invoke<string>("mobile_web_tabs")
+  .then((raw) => tabs.setWebTabs(parseWebTabs(raw)))
+  .catch(() => {});
+// строка закладок шапки web-оверлея (duopulse-290: «зашёл на страницу —
+// закладок сверху нет, только при старте»): та же модель, что под адресом
+// старта; папка чипа — экран закладок в группе (оверлей уже спрятан)
+(window as { __duopulseBookmarkBar?: () => unknown }).__duopulseBookmarkBar = () =>
+  bookmarks.barItems();
+// перечитать стор перед снимком: ☆ и меню оверлея пишут закладки прямо в Core
+// (JNI), события history:changed нет — свежий список строка старта получает
+// этим хуком, а её перерисовка пингует оверлей (дедуп по JSON гасит цикл)
+(window as { __duopulseBookmarkBarRefresh?: () => void }).__duopulseBookmarkBarRefresh = () =>
+  void bookmarks.refreshBar();
+(window as { __duopulseOpenBookmarkGroup?: (id: number) => void }).__duopulseOpenBookmarkGroup = (
+  id: number,
+) => {
+  setMenu(false);
+  void bookmarks.openGroup(Number(id));
+};
+// duopulse-294 (жалоба «меню закладок на страницах не такое, как на старте —
+// сделай одинаковым»): long-press чипа строки шапки оверлея — то же меню
+// закладки, что у чипа старта (открыть в новой вкладке / переименовать /
+// удалить); фавикон пришёл в кэш — перерисовать нативную строку оверлея
+(window as { __duopulseBookmarkMenu?: (url: string) => boolean }).__duopulseBookmarkMenu = (url) =>
+  bookmarks.openBarMenu(url);
+(window as { __duopulseBookmarkBarPing?: () => void }).__duopulseBookmarkBarPing = () =>
+  void invoke<string>("mobile_web_header_ping").catch(() => {});
 // duopulse-210: только кнопки-ссылки стартового экрана (data-url); кнопка
 // «Закладки» (bookmarks.ts) тоже носит класс .m-quick, но БЕЗ data-url —
 // прежний цикл вешал на неё navigate("") и тап открывал пустой поиск

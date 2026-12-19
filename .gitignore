@@ -53,6 +53,8 @@ e2e/downloads/gmail-attach-last-run.json
 e2e/downloads/danger-download-last-run.json
 # Рантайм-артефакт стенда прямого пути загрузок (e2e/downloads/page-media-smoke.mjs, duopulse-297)
 e2e/downloads/page-media-smoke-last-run.json
+# Рантайм-артефакт стенда Instagram без входа (e2e/downloads/instagram-embed-smoke.mjs, duopulse-294)
+e2e/downloads/instagram-embed-last-run.json
 
 # Рантайм-артефакт cleartext-стенда релиза (e2e/mobile/http-release-smoke.mjs, duopulse-146)
 e2e/mobile/http-release-smoke-last-run.json
@@ -103,6 +105,8 @@ e2e/mobile/applink-smoke-last-run.json
 e2e/mobile/header-live-smoke-last-run.json
 # Рантайм-артефакт стенда вкладок web-оверлея (e2e/mobile/web-tabs-smoke.mjs, duopulse-290)
 e2e/mobile/web-tabs-smoke-last-run.json
+# Рантайм-артефакт стенда Instagram без входа (e2e/mobile/instagram-smoke.mjs, duopulse-294)
+e2e/mobile/instagram-smoke-last-run.json
 # Рантайм-артефакт стенда полного экрана поворота (e2e/mobile/rotate-fullscreen-smoke.mjs, duopulse-217)
 e2e/mobile/rotate-fullscreen-smoke-last-run.json
 

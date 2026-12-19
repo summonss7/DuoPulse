@@ -20,6 +20,7 @@ import {
   type RawCaptionList,
 } from "../../../content/adapters/youtube";
 import type { BaseTrackInfo, TranslationLangInfo } from "../../../content/adapters/types";
+import { pickOriginal, primaryLang } from "../../../content/set-defaults";
 
 /** Транспорт invoke (для юнит-тестов подменяется фейком). */
 export type DuoInvoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -91,7 +92,8 @@ export function parsePlayerResponse(videoId: string, response: unknown, uiLang?:
 }
 
 /** Дорожка оригинала по умолчанию — как defaultBase адаптера/панели десктопа:
- * язык оригинала (ручная, иначе asr; с duopulse-221 originalLangsOf сперва
+ * язык оригинала (ручная прежде asr, в том числе региональный код ручной —
+ * pickOriginal, duopulse-288; с duopulse-221 originalLangsOf сперва
  * пробует детект метаданных videoDetails), иначе en-ручная прежде первой
  * (duopulse-186, п.5 дуопульса-184: при неизвестном оригинале порядок
  * captionTracks нестабилен — у vk_xq1P7vIU первой шла zh-Hans, дефолт
@@ -99,8 +101,7 @@ export function parsePlayerResponse(videoId: string, response: unknown, uiLang?:
 export function defaultOriginal(list: MobileTrackList): BaseTrackInfo | null {
   const base = list.base;
   return (
-    base.find((t) => t.original && t.kind === "manual") ??
-    base.find((t) => t.original) ??
+    pickOriginal(base) ??
     base.find((t) => t.kind === "manual" && t.lang.split("-")[0] === "en") ??
     base.find((t) => t.kind === "manual") ??
     base[0] ??
@@ -287,6 +288,9 @@ export async function translateCueTable(
   signal?: { aborted: boolean },
   timeoutMs: number = GTX_CALL_TIMEOUT_MS,
 ): Promise<Cue[]> {
+  // duopulse-288: источник — первичный подтег (основа «en-US» → sl=en): gtx
+  // ждёт базовый код языка, региональный не гарантирован (обе транспорта).
+  from = primaryLang(from);
   const texts = cues.map((c) => c.text.replace(/\n+/g, " ").trim());
   const batches: Array<{ from: number; to: number }> = [];
   let start = 0;

@@ -9,6 +9,8 @@
  *  один send, одинаковая сигнатура состояния пинга не порождает (шум
  *  renderBadge, перезаписывающего textContent тем же значением).
  *  watchHeaderState — DOM-обвязка: мутации бейджа вкладок и щита VPN старта
+ *  (необязательный bar — строка закладок под адресом: её изменение пингует
+ *  оверлей, шапка перерисовывает свою строку закладок, duopulse-290)
  *  плюс внешний флаг extra() (videoOpen для «⬇» — notify() из onTabActive).
  *  send — invoke mobile_web_header_ping: Kotlin переопросит хук у ВИДИМОГО
  *  оверлея, спрятанный игнорирует (пустых переопросов нет — батарея). */
@@ -48,9 +50,19 @@ export function watchHeaderState(
   shield: Element,
   extra: () => string,
   send: () => void,
+  /** duopulse-290: строка закладок под адресом старта — шапка web-оверлея
+   *  рисует те же чипы/папки по этому пингу (скрыта/состав изменился). */
+  bar?: Element,
 ): HeaderStateWatch {
+  // duopulse-294: в сигнатуре и ТЕКСТ чипов — переименование/перестановка
+  // при том же числе чипов тоже пингуют оверлей (прежде не доходило)
+  const barSig = () => {
+    if (!bar) return "";
+    const el = bar as HTMLElement;
+    return `\u0002${el.hidden}\u0003${el.childElementCount}\u0004${el.textContent}`;
+  };
   const getSignature = () =>
-    `${badge.textContent}\u0001${(badge as HTMLElement).hidden}\u0001${(shield as HTMLElement).hidden}\u0001${extra()}`;
+    `${badge.textContent}\u0001${(badge as HTMLElement).hidden}\u0001${(shield as HTMLElement).hidden}\u0001${extra()}${barSig()}`;
   const notify = signalOnChange(getSignature, send);
   // textContent-сеттер заменяет текстовый узел даже тем же значением —
   // потому childList, фильтр одинаковых сигнатур выше гасит шум renderBadge
@@ -58,11 +70,15 @@ export function watchHeaderState(
   tabsObs.observe(badge, { attributeFilter: ["hidden"], childList: true, subtree: true });
   const vpnObs = new MutationObserver(notify);
   vpnObs.observe(shield, { attributeFilter: ["hidden"] });
+  // duopulse-290: перерисовка строки закладок (replaceChildren) и её скрытие
+  const barObs = new MutationObserver(notify);
+  if (bar) barObs.observe(bar, { attributeFilter: ["hidden"], childList: true });
   return {
     notify,
     stop() {
       tabsObs.disconnect();
       vpnObs.disconnect();
+      barObs.disconnect();
     },
   };
 }

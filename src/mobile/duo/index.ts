@@ -20,6 +20,7 @@ import {
   type MobileTrackList,
 } from "./session";
 import { loadDuoSettings, saveDuoSettings, resolveTranslationChoice, type DuoMobileSettings } from "./state";
+import { primaryLang } from "../../../content/set-defaults";
 import {
   asrProgressText,
   createMobileAsr,
@@ -297,8 +298,22 @@ export class MobileDuo {
       this.list = list;
       // Дефолты: оригинал — как у панели десктопа; сохранённый id жив, только
       // если это дорожка этого видео.
-      if (!this.settings.originalId || !list.base.some((t) => t.id === this.settings.originalId)) {
-        this.settings.originalId = defaultOriginal(list)?.id ?? null;
+      // duopulse-288: сохранённая АВТО-дорожка через видео не залипает — если
+      // в её языке у этого видео есть ручная (написанная), основой берём её:
+      // сохранённый asr — почти всегда не выбор пользователя, а прежний
+      // дефолт, который иначе переживал бы правку на каждом видео с двумя
+      // дорожками одного языка (на десктопе набор с каждым видео собирается
+      // заново — там залипания нет). Ручной выбор ручной дорожки не трогаем.
+      const saved = list.base.find((t) => t.id === this.settings.originalId) ?? null;
+      const fallback = defaultOriginal(list);
+      const asrSuperseded =
+        saved !== null &&
+        fallback !== null &&
+        saved.kind === "asr" &&
+        fallback.kind === "manual" &&
+        primaryLang(fallback.lang) === primaryLang(saved.lang);
+      if (!saved || asrSuperseded) {
+        this.settings.originalId = fallback?.id ?? null;
       }
       this.wireClock();
       await this.applySet(seq);

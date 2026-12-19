@@ -435,9 +435,6 @@ object MobileWebHelper {
    *  кнопок/омнибокс/прогресс исчезают целиком, контент растягивается. */
   private var headerBox: LinearLayout? = null
 
-  /** Последний URL консоль-хука DPURL — на повторы не реагируем. */
-  private var lastReportedUrl: String? = null
-
   /** duopulse-253: вернуть оверлей на страницу выдачи при перехвате видео.
    *  Прежний wv.goBack() в onConsole отменялся паузой hide() сразу за ним
    *  (траверсал истории не доезжал), а отложенный откат в show() не доезжал
@@ -449,18 +446,17 @@ object MobileWebHelper {
    *  (прецедент reloadForProxy, duopulse-170), рутер YouTube ничего не
    *  может «оттолкнуть» — новый документ. Перезагрузив, подрезаем историю
    *  (onPageFinished): «назад» из выдачи не должен попадать на мёртвую
-   *  watch-запись с рекламой. null — не-видео страницы нет. */
-  private var rollbackLoaded: String? = null
-
-  private fun rollbackToFeed(): String? {
-    val wv = webView ?: return null
+   *  watch-запись с рекламой. null — не-видео страницы нет; с duopulse-290
+   *  состояние живёт в TabClient своей вкладки. */
+  private fun rollbackToFeed(wv: WebView): String? {
+    val c = clientOf(wv) ?: return null
     val list = wv.copyBackForwardList()
     val cur = list.currentIndex
     for (i in cur - 1 downTo 0) {
       val u = list.getItemAtIndex(i).url
       if (youTubeVideoId(u) == null) {
         Log.d(TAG, "rollback: перезагрузка выдачи $i←$cur ${u.take(80)}")
-        rollbackLoaded = u
+        c.rollbackLoaded = u
         wv.loadUrl(u)
         return u
       }
@@ -468,18 +464,8 @@ object MobileWebHelper {
     return null
   }
 
-  /** Последний применённый косметический скрипт (дедуп между
-   *  onPageStarted/onPageFinished и повторами на том же документе). */
-  private var lastCosmetic: String? = null
-
-  /** Текущий URL страницы для движка (shouldInterceptRequest идёт с нити
-   *  загрузчика WebView, где нельзя звать view.url — только UI-нить; поле
-   *  пишется на onPageStarted/консоль-хуке и читается без лока — гонка
-   *  безвредна: это лишь запасной источник запроса, Referer точнее). */
-  @Volatile private var pageUrl: String = ""
-
   /** Системный «назад»: оверлей спрятан — вернуться к выдаче; иначе история
-   *  WebView; исчерпана — закрыть оверлей. */
+   *  WebView; исчерпана — закрыть вкладку (последняя — оверлей, duopulse-290). */
   private val backCallback = object : OnBackPressedCallback(false) {
     override fun handleOnBackPressed() {
       if (hidden) {
@@ -487,7 +473,14 @@ object MobileWebHelper {
         return
       }
       val wv = webView
-      if (wv != null && wv.canGoBack()) wv.goBack() else close()
+      if (wv != null && wv.canGoBack()) {
+        wv.goBack()
+      } else {
+        // duopulse-290: история исчерпана — закрывается ВКЛАДКА (сосед
+        // становится активной); последняя — оверлей целиком
+        val tab = activeTab()
+        if (tab != null) closeTab(tab) else close()
+      }
     }
   }
 
@@ -626,8 +619,7 @@ object MobileWebHelper {
 
   /** UA WebView не соответствует целевому для адреса (duopulse-192): адрес
    *  стартовал без нашего хука (серверный редирект) — сигналя перезапуску. */
-  private fun uaMismatched(url: String): Boolean {
-    val wv = webView ?: return false
+  private fun uaMismatched(url: String, wv: WebView): Boolean {
     val base = defaultUa ?: return false
     return wv.settings.userAgentString != uaFor(url, base)
   }
@@ -642,7 +634,18 @@ object MobileWebHelper {
    *  loadUrl. Второй проход идёт с совпавшим UA — цикла нет. */
   private fun loadWithUa(url: String) {
     val wv = webView ?: return
+    loadWithUa(url, wv)
+  }
+
+  /** Тот же запуск в конкретной вкладке (duopulse-290): колбэки клиента
+   *  приходят и от фоновых — их адреса грузятся в СВОЮ вкладку, не в
+   *  активную. */
+  private fun loadWithUa(url: String, wv: WebView) {
+    // duopulse-294: Instagram без входа — публикация/«поделиться» грузится
+    // эмбедом (адрес забран — грузится он сам, см. instagramRedirect)
+    if (instagramRedirect(Uri.parse(url), wv, inside = false)) return
     val base = defaultUa ?: return
+    tabOf(wv)?.url = url // вкладка с адресом — уже не «пустая» (duopulse-290)
     val target = uaFor(url, base)
     if (wv.settings.userAgentString == target) {
       wv.loadUrl(url)
@@ -652,7 +655,65 @@ object MobileWebHelper {
     wv.settings.userAgentString = target
     applyChromeIdentity(wv, target != base)
     Log.d(TAG, "ua-switch: ${target.take(60)}… ← ${url.take(80)}")
-    wv.post { if (webView === wv) wv.loadUrl(url) }
+    wv.post { if (tabOf(wv) != null) wv.loadUrl(url) } // вкладка жива — грузим (duopulse-290)
+  }
+
+  /** duopulse-294 (жалоба «ввожу ссылку instagram.com/share/… — даже
+   *  посмотреть не могу, хочет чтоб я залогинился»): публикация Instagram
+   *  БЕЗ сессии грузится страницей-эмбедом — она показывает ролик, автора и
+   *  подпись без входа и отдаёт адрес файла (<video src>, пейлоад
+   *  page-video.js → «⬇ Скачать видео»). Почему так — шапка MobileInstagram.
+   *  Правила: сессия есть (кука sessionid; инкогнито — всегда «нет») —
+   *  обычная страница; публикация открыта ИЗНУТРИ Instagram (inside: «View
+   *  more on Instagram» из эмбеда, переход по сайту) — не заворачиваем обратно
+   *  (цикл); share-ссылка заворачивается всегда — её код публикации знает
+   *  только oEmbed (фоновая нить; промолчал — один раз грузим как прежде).
+   *  Ответ true — адрес забрали, вызывающий ничего не грузит. UI-нить. */
+  private fun instagramRedirect(target: Uri, wv: WebView, inside: Boolean): Boolean {
+    val scheme = target.scheme?.lowercase()
+    if ((scheme != "https" && scheme != "http") || !MobileInstagram.isInstagramHost(target.host)) {
+      return false
+    }
+    val path = target.path ?: ""
+    if (path.contains("/embed")) return false // сам эмбед
+    val post = MobileInstagram.postOf(target)
+    val share = MobileInstagram.shareOf(target)
+    if (post == null && share == null) return false
+    val c = clientOf(wv)
+    // адрес уже пробовали развернуть / пользователь явно ушёл с эмбеда —
+    // грузим как есть (один раз: поле снимается здесь же)
+    if (c?.instaSkip == target.toString()) {
+      c.instaSkip = null
+      return false
+    }
+    if (!privateMode && MobileInstagram.loggedIn()) return false
+    if (post != null && share == null) {
+      if (inside) {
+        val from = wv.url ?: ""
+        if (MobileInstagram.isInstagramHost(Uri.parse(from).host)) return false
+      }
+      Log.d(TAG, "instagram: без входа — эмбед /${post.first}/${post.second}")
+      loadWithUa(MobileInstagram.embedUrl(target) ?: return false, wv)
+      return true
+    }
+    val act = MainActivity.current ?: return false
+    if (wv === webView) progress?.let { it.progress = 15; it.visibility = View.VISIBLE }
+    Log.d(TAG, "instagram: share/${share} → oEmbed")
+    c?.instaSkip = target.toString()
+    Thread {
+      val embed = MobileInstagram.resolveShare(target.toString())
+      act.runOnUiThread {
+        // вкладка могла закрыться, пока шёл oEmbed
+        if (tabOf(wv) == null) return@runOnUiThread
+        Log.d(
+          TAG,
+          "instagram: share → ${embed?.take(80) ?: "oEmbed промолчал — обычная страница"}",
+        )
+        if (embed != null) clientOf(wv)?.instaSkip = null
+        loadWithUa(embed ?: target.toString(), wv)
+      }
+    }.start()
+    return true
   }
 
   /** Chrome-идентичность оверлея на уровне client hints (duopulse-279,
@@ -906,11 +967,13 @@ object MobileWebHelper {
             b.visibility = View.GONE
           }
         }
-        // ⬇ — как старт: есть только при открытом видео (duopulse-210)
-        musicBtn?.visibility = if (video) View.VISIBLE else View.GONE
+        // ⬇ — как старт: есть только при открытом видео (duopulse-210);
+        // duopulse-294: и при видео самой страницы (Instagram-эмбед, хук DPVID)
+        val pageVideo = webView?.let { clientOf(it) }?.pageVideo != null
+        musicBtn?.visibility = if (video || pageVideo) View.VISIBLE else View.GONE
         shieldBtn?.visibility = if (vpn) View.VISIBLE else View.GONE
         // duopulse-212: след для смоука — переопрос шёл и с каким составом
-        Log.d(TAG, "header-state: tabs=$tabs video=$video vpn=$vpn")
+        Log.d(TAG, "header-state: tabs=$tabs video=$video vpn=$vpn pageVideo=$pageVideo")
       } catch (e: Exception) {
         Log.d(TAG, "header-state: ${e.message}")
       }
@@ -980,13 +1043,29 @@ object MobileWebHelper {
       // гасится, контент на весь экран; сбрасывается на hide/teardown
       // (не протекает в обычные сессии)
       appMode = mode == MobileWebappsHelper.MODE_APP
+      // duopulse-290: вкладка «извне» — картинка из системы (duopulse-286)
+      // или приложение-ярлык; её закрытие не выталкивает соседнюю страницу
+      val external = appMode || isExternalUrl(url)
       if (overlay != null && privateMode != wantPrivate) close()
-      var ov = overlay
-      if (ov == null) ov = build(act, root, wantPrivate)
-      headerBox?.visibility = if (appMode) View.GONE else View.VISIBLE
       hidden = false
+      var ov = overlay
+      if (ov == null) {
+        ov = build(act, root, wantPrivate)
+      } else {
+        // duopulse-290: адрес — НОВАЯ вкладка (прежде заменял страницу
+        // единственного WebView: несколько страниц не жили одновременно);
+        // пустая активная («Новая вкладка» из меню) принимает адрес в себя
+        val cur = activeTab()
+        if (cur == null || !isBlankTab(cur)) addWebTab(createWebTab(act, external))
+      }
+      headerBox?.visibility = if (appMode) View.GONE else View.VISIBLE
+      // оверлей мог быть спрятан («домой», лист вкладок): активная вкладка
+      // оживает, фоновые остаются на паузе
+      webView?.onResume()
+      for (t in webTabs) if (t.web !== webView) t.web.onPause()
       syncChrome(url)
       queryPrivateState()
+      refreshBookmarkBar()
       // duopulse-191/192: адрес под режимом YouTube — мобильный срезает
       // app=desktop, «расширенный» держит десктоп (с десктоп-UA до запроса;
       // duopulse-210 — перезапуск/смена UA одной функцией)
@@ -1083,6 +1162,8 @@ object MobileWebHelper {
   private fun show() {
     val ov = overlay ?: return
     hidden = false
+    // duopulse-290: активная вкладка оживает, фоновые остаются на паузе
+    for (t in webTabs) if (t.web !== webView) t.web.onPause()
     webView?.onResume()
     ov.visibility = View.VISIBLE
     backCallback.isEnabled = true
@@ -1093,6 +1174,7 @@ object MobileWebHelper {
     // за плеером (открыто/закрыто видео, вкладки) — duopulse-210
     syncHeaderState()
     queryPrivateState()
+    refreshBookmarkBar() // duopulse-290: строка закладок — зеркало старта
     MainActivity.tauriWebView?.evaluateJavascript(
       "window.__duopulseOverlayShown && window.__duopulseOverlayShown()", null)
     // duopulse-217: оверлей стал виден — полный экран поворота не нужен
@@ -1109,7 +1191,7 @@ object MobileWebHelper {
     // возвращает оверлей к обычному виду со шапкой
     appMode = false
     headerBox?.visibility = View.VISIBLE
-    webView?.onPause()
+    for (t in webTabs) t.web.onPause() // duopulse-290: все вкладки
     ov.visibility = View.INVISIBLE
     backCallback.isEnabled = true
     // duopulse-217: плеер снова перед пользователем — ландшафт разворачивает
@@ -1125,11 +1207,18 @@ object MobileWebHelper {
       "window.__duopulseOpenVideo && window.__duopulseOpenVideo('$id')", null)
   }
 
-  /** «Главная DuoPulse» из меню оверлея (duopulse-145): логика «домой» уже
-   *  есть у кнопки «⌂» мобильной ветки — хук __duopulseGoHome в mobile.ts
-   *  закрывает оверлей (mobile_web_close из обработчика), открывает новую
-   *  вкладку и фокусирует omnibox; видео остаются в фоне. */
+  /** «Главная DuoPulse» из меню/кнопки «⌂» оверлея (duopulse-145): логика
+   *  «домой» уже есть у кнопки «⌂» мобильной ветки — хук __duopulseGoHome в
+   *  mobile.ts открывает новую вкладку и фокусирует omnibox; видео остаются
+   *  в фоне. duopulse-290: страницы тоже — оверлей лишь прячется (прежде
+   *  хук звал mobile_web_close, и все страницы гибли: «домой» был выходом
+   *  из браузера, нескольких вкладок не получалось); медиа вкладок — на
+   *  паузу: за стартовым экраном страницы не звучат. */
   private fun goHome() {
+    if (!hidden) {
+      for (t in webTabs) pauseTabMedia(t.web)
+      hide()
+    }
     MainActivity.tauriWebView?.evaluateJavascript(
       "window.__duopulseGoHome && window.__duopulseGoHome()", null)
   }
@@ -1197,12 +1286,13 @@ object MobileWebHelper {
   private fun showMenu(act: MainActivity, anchor: View) {
     val wv = webView ?: return
     menu?.dismiss()
-    val dp = { v: Int -> (v * act.resources.displayMetrics.density).toInt() }
-
     val url = wv.url ?: ""
     val video = youTubeVideoId(url)
     val items = mutableListOf<Pair<String, () -> Unit>>()
     items += "⌂  Главная DuoPulse" to { goHome() }
+    // duopulse-290: новая вкладка оверлея — страницы больше не заменяют
+    // друг друга; пустая вкладка ждёт адрес в омнибоксе
+    items += "⧉  Новая вкладка" to { newBlankTab(act) }
     items += "★  Закладки" to { openBookmarksList() }
     // Страница — в закладки (duopulse-193): тот же стор, что у экрана
     // закладок ветки (JNI MobileBookmarksNative); ☆/★ — текущее состояние,
@@ -1218,11 +1308,28 @@ object MobileWebHelper {
             if (on) "★ Добавлено в закладки" else "☆ Убрано из закладок",
             Toast.LENGTH_SHORT
           ).show()
+          refreshBookmarkBar() // duopulse-290: чип строки закладок появится/уйдёт
         }
     }
     items += "⟳  Обновить страницу" to { wv.reload() }
     if (wv.canGoForward()) items += "›  Вперёд" to { wv.goForward() }
     if (video != null) items += "▶  Открыть в плеере duo" to { openVideoInPlayer(video) }
+    // duopulse-294: видео самой страницы (Instagram без входа — эмбед):
+    // адрес отдаёт пейлоад page-video.js, файл — в Movies/DuoPulse
+    // (MobilePageVideo). Пункт — на страницах Instagram (пейлоад живой)
+    val pageUri = try { Uri.parse(wv.url ?: "") } catch (e: Exception) { null }
+    if (pageUri != null && MobileInstagram.isInstagramHost(pageUri.host)) {
+      items += "⬇  Скачать видео" to { startPageVideoDownload(wv) }
+      // эмбед → обычная страница Instagram (вход, профиль, комментарии):
+      // один раз не заворачиваем обратно (instaSkip)
+      val full = MobileInstagram.postUrl(pageUri)
+      if ((wv.url ?: "").contains("/embed/") && full != null) {
+        items += "↗  Открыть страницу Instagram" to {
+          clientOf(wv)?.instaSkip = full
+          loadWithUa(full, wv)
+        }
+      }
+    }
     // Перевод всей страницы (duopulse-245, паритет десктопа 244): пейлоад
     // page-translate.js уже в документе (onPageFinished), begin — старт
     // перевода с последней выбранной целью (пейлоад покажет бар с селектом)
@@ -1283,38 +1390,7 @@ object MobileWebHelper {
     // прячется («назад» вернёт к странице), лист «⋮» ветки открывается хуком
     items += "⚙  Настройки DuoPulse" to { openSettings() }
 
-    val list = LinearLayout(act)
-    list.orientation = LinearLayout.VERTICAL
-    list.setPadding(dp(6), dp(6), dp(6), dp(6))
-    list.background = GradientDrawable().apply {
-      cornerRadius = dp(16).toFloat()
-      setColor(Color.parseColor("#1d282b")) // --bg-elevated
-      setStroke(dp(1), Color.argb(64, 189, 254, 79)) // рамка .m-menu
-    }
-    // ripple-подсветка пунктов — как у кнопок приложения
-    val ripple = TypedValue().let {
-      act.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
-      it.resourceId
-    }
-    for ((label, action) in items) {
-      val row = TextView(act)
-      row.text = label
-      row.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
-      row.textSize = 15f
-      row.gravity = Gravity.CENTER_VERTICAL
-      row.setPadding(dp(12), dp(11), dp(12), dp(11))
-      row.setBackgroundResource(ripple)
-      row.setOnClickListener { menu?.dismiss(); action() }
-      list.addView(row, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-    }
-
-    val popup = PopupWindow(list, LinearLayout.LayoutParams.WRAP_CONTENT,
-      LinearLayout.LayoutParams.WRAP_CONTENT, true)
-    popup.setBackgroundDrawable(ColorDrawable())
-    popup.isOutsideTouchable = true
-    popup.elevation = dp(8).toFloat()
-    popup.setOnDismissListener { menu = null }
+    val popup = menuPopup(act, items) { menu = null }
     menu = popup
     popup.showAsDropDown(anchor, 0, 0, Gravity.TOP or Gravity.END)
   }
@@ -1328,12 +1404,14 @@ object MobileWebHelper {
     if (!url.startsWith("http")) return
     Thread {
       val js = MobileAdblockNative.cosmeticFor(url) ?: return@Thread
-      if (js.isEmpty() || js == lastCosmetic) return@Thread
+      val c = clientOf(wv) ?: return@Thread
+      if (js.isEmpty() || js == c.lastCosmetic) return@Thread
       val act = MainActivity.current ?: return@Thread
       act.runOnUiThread {
-        // WebView мог уже закрыться/перейти — строка адреса скажет какую
-        if (webView === wv) {
-          lastCosmetic = js
+        // вкладка могла закрыться — живость проверяем по списку (duopulse-290:
+        // косметика нужна и фоновым вкладкам)
+        if (tabOf(wv) != null) {
+          c.lastCosmetic = js
           wv.evaluateJavascript(js, null)
         }
       }
@@ -1342,39 +1420,54 @@ object MobileWebHelper {
 
   /** Сообщение консоль-хука DPURL (SPA-навигации m.youtube — Navigation API,
    *  shouldOverrideUrlLoading их не видит). Смена URL — обновить хром;
-   * переход на YouTube-видео — откатить SPA-навигацию (выдача остаётся под
-   *  оверлеем) и открыть видео во встроенном плеере. */
-  private fun onConsole(msg: String) {
+   *  переход на YouTube-видео — откатить SPA-навигацию (выдача остаётся под
+   *  оверлеем) и открыть видео во встроенном плеере. duopulse-290: сообщение
+   *  приходит из КОНКРЕТНОЙ вкладки — её клиент хранит дедуп и адрес, а
+   *  шапку и перехват видео правит только активная. */
+  private fun onConsole(msg: String, view: WebView) {
     // duopulse-236: клик по ролику YouTube в выдаче Google (пейлоад
-    //  google-video.js) — сразу во встроенный плеер, минуя плеер Google
+    // google-video.js) — сразу во встроенный плеер, минуя плеер Google
     if (msg.startsWith("DPYT:")) {
       val id = msg.removePrefix("DPYT:")
-      if (!hidden && id.matches(Regex(ID_RE))) openVideoInPlayer(id)
+      if (!hidden && view === webView && id.matches(Regex(ID_RE))) openVideoInPlayer(id)
+      return
+    }
+    // duopulse-294: адрес видео страницы (пейлоад page-video.js, Instagram-
+    // эмбед) — запомнить своей вкладке; активная показывает «⬇» шапки
+    if (msg.startsWith("DPVID:")) {
+      val c = clientOf(view) ?: return
+      c.pageVideo = msg.removePrefix("DPVID:")
+      if (view === webView && !hidden) syncHeaderState()
       return
     }
     if (!msg.startsWith("DPURL:")) return
     val url = msg.removePrefix("DPURL:")
-    if (url == lastReportedUrl) return
-    lastReportedUrl = url
-    pageUrl = url // SPA-навигация: адрес для движка (нити загрузчика)
+    // duopulse-290: дедуп и адрес — у клиента СВОЕЙ вкладки
+    val c = clientOf(view) ?: return
+    if (url == c.lastReportedUrl) return
+    c.lastReportedUrl = url
+    c.pageUrl = url // SPA-навигация: адрес для движка (нити загрузчика)
+    tabOf(view)?.url = url
+    if (view !== webView) return // фоновая вкладка шапку не трогает
     syncChrome(url)
     if (hidden) return
     youTubeVideoId(url)?.let { id ->
       // duopulse-253: вернуть выдачу ДО паузы (rollbackToFeed — прямая
       // перезагрузка, историю-траверсал гасили hide()/невидимость)
-      rollbackToFeed()
+      rollbackToFeed(view)
       openVideoInPlayer(id)
     }
   }
 
   /** Перезагрузить страницу оверлея после смены прокси WebView
    * (duopulse-170, MobileProxyHelper): прокси действует на новые запросы —
-   * открытая страница перечитывается уже через выбранный маршрут. Вызовы
+   *  открытые страницы перечитываются уже через выбранный маршрут (все
+   *  вкладки оверлея, duopulse-290). Вызовы
    * идут из колбэка ProxyController на UI-ните; скрытый оверлей тоже
    * перезагружаем — выдача обновится к возвращению. */
   @JvmStatic fun reloadForProxy() {
     val act = MainActivity.current ?: return
-    act.runOnUiThread { webView?.reload() }
+    act.runOnUiThread { for (t in webTabs) t.web.reload() } // все вкладки (duopulse-290)
   }
 
   // ── duopulse-218: фоновой музыке нужен доступ к WebView оверлея ────────
@@ -1448,7 +1541,10 @@ object MobileWebHelper {
   @JvmStatic fun headerPing(context: Context, unused: String, unused2: String): String {
     val act = MainActivity.current ?: return "error: активность не готова"
     act.runOnUiThread {
-      if (!hidden && overlay != null) syncHeaderState()
+      if (!hidden && overlay != null) {
+        syncHeaderState()
+        refreshBookmarkBar() // duopulse-290: строка закладок — зеркало старта
+      }
       else Log.d(TAG, "header-ping: оверлей спрятан — переопроса нет (duopulse-212)")
     }
     return "ok"
@@ -1480,10 +1576,14 @@ object MobileWebHelper {
     menu = null
     accountSheet?.dismiss()
     accountSheet = null
+    auxMenu?.dismiss()
+    auxMenu = null
     backCallback.isEnabled = false
     backCallback.remove()
     if (addrEditing) hideKb() // клавиатура не должна пережить оверлей
-    val wv = webView
+    // duopulse-290: гасим ВСЕ вкладки (прежде — единственный WebView)
+    val dead = ArrayList(webTabs)
+    webTabs.clear()
     webView = null
     addrEdit = null
     addrEditing = false
@@ -1494,33 +1594,37 @@ object MobileWebHelper {
     tabsBadge = null
     headerBox = null
     suggestBar = null // duopulse-256: баннер умирает вместе с оверлеем (removeAllViews)
+    pageVideoPill = null // duopulse-294: пилюля загрузки — тоже
+    pageVideoHide = null
     shieldBtn = null
     progress = null
     defaultUa = null
     chromeFull = null
     systemUaMeta = null
     hidden = false
-    lastReportedUrl = null
-    rollbackLoaded = null // duopulse-253: откат не течёт в следующую сессию
-    lastCosmetic = null
-    pageUrl = ""
+    bmBarJson = null // duopulse-290: следующая сессия рисует строку закладок заново
+    bmLine = null
+    bmScroll = null
+    pages = null
     // WebView.detach перед destroy (иначе окна/текстуры текут): сначала
     // снимаем оверлей с активити, потом гасим WebView
     (ov.parent as? FrameLayout)?.removeView(ov)
     ov.removeAllViews()
-    wv?.let { MobileMediaHelper.unshield(it) }
+    for (t in dead) MobileMediaHelper.unshield(t.web)
     // duopulse-247: сессия оверлея могла поставить свежие куки (вход на
     // сайте) — форсируем запись до смерти WebView (ленивый коммит Chromium
     // терял их на убийстве процесса)
     try { CookieManager.getInstance().flush() } catch (e: Exception) { /* не смертельно */ }
-    wv?.apply {
-      stopLoading()
-      loadUrl("about:blank")
-      onResume() // teardown из спрятанного (onPause) состояния — убрать паузу перед destroy
-      // слушателей и куки общего профиля не трогаем: он разделён с
-      // iframe-плеером, инкогнито на деграде чистит его при выходе из
-      // режима (mobile_private_cleanup)
-      destroy()
+    for (t in dead) {
+      t.web.apply {
+        stopLoading()
+        loadUrl("about:blank")
+        onResume() // teardown из спрятанного (onPause) состояния — убрать паузу перед destroy
+        // слушателей и куки общего профиля не трогаем: он разделён с
+        // iframe-плеером, инкогнито на деграде чистит его при выходе из
+        // режима (mobile_private_cleanup)
+        destroy()
+      }
     }
     // Инкогнито-оверлей (duopulse-211): изолированный профиль снести —
     // закрытие приватной сессии следов не оставляет. Куки/хранилища чистим
@@ -1553,9 +1657,287 @@ object MobileWebHelper {
       }
     }
     overlay = null
+    // duopulse-290: лист вкладок старта узнаёт, что web-вкладок не стало
+    if (act != null) pushWebTabs()
     // duopulse-217: оверлея больше нет — если ландшафт, вернуть полный экран
     // поворота видео (act null — активность умирает, синк не нужен)
     if (act != null) MobileFullscreen.syncRotation()
+  }
+
+  /** Клиент вкладки оверлея (duopulse-290). Прежде — анонимный клиент
+   *  единственного WebView в build(), а состояние документа (адрес для
+   *  движка адблока, дедуп косметики, откат выдачи duopulse-253, последний
+   *  DPURL) — поля объекта: с вкладками документы смешивались бы, и колбэки
+   *  фоновых страниц правили бы шапку активной. Теперь состояние живёт в
+   *  экземпляре клиента, каждый колбэк работает со СВОИМ view; шапку
+   *  (адрес, прогресс, «▶ duo», перехват видео) трогает только активная
+   *  вкладка — страницы, загружающиеся в фоне, не дёргают UI. */
+  private class TabClient(private val act: MainActivity) : WebViewClient() {
+    /** Текущий URL страницы для движка (shouldInterceptRequest идёт с нити
+     *  загрузчика WebView, где нельзя звать view.url — только UI-нить; поле
+     *  пишется на onPageStarted/консоль-хуке и читается без лока — гонка
+     *  безвредна: это лишь запасной источник запроса, Referer точнее). */
+    @Volatile var pageUrl: String = ""
+
+    /** Последний применённый косметический скрипт (дедуп между
+     *  onPageStarted/onPageFinished и повторами на том же документе). */
+    var lastCosmetic: String? = null
+
+    /** duopulse-253: адрес выдачи, перезагруженной после перехвата видео —
+     *  onPageFinished подрежет историю. null — не-видео страницы нет. */
+    var rollbackLoaded: String? = null
+
+    /** Последний URL консоль-хука DPURL — на повторы не реагируем. */
+    var lastReportedUrl: String? = null
+
+    /** duopulse-294: адрес видео страницы (консоль-хук DPVID пейлоада
+     *  page-video.js — Instagram-эмбед); новая страница сбрасывает. */
+    var pageVideo: String? = null
+
+    /** duopulse-294: адрес Instagram, который НЕ заворачиваем в эмбед (один
+     *  раз): oEmbed по share-ссылке уже пробовали либо пользователь явно
+     *  ушёл с эмбеда пунктом меню. */
+    var instaSkip: String? = null
+
+    private fun isActive(view: WebView): Boolean = view === webView
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+      // всё открываем в оверлее (youtube/m.youtube/music.youtube — их
+      // мобильные страницы); внешние протоколы не грузим
+      val scheme = request.url.scheme?.lowercase() ?: return false
+      if (scheme != "http" && scheme != "https") {
+        // vnd.youtube://VIDEO (duopulse-261): это видео — DuoPulse играет
+        // сам (встроенный плеер), а не отдаёт приложению YouTube; формат
+        // opaque (vnd.youtube:ID?t=) и иерархический (vnd.youtube://ID)
+        if (scheme == "vnd.youtube" || scheme == "vnd.youtube.launch") {
+          val vid = request.url.host ?: request.url.schemeSpecificPart
+          val m = Regex("^($ID_RE)([:?#].*)?$").find(vid ?: "")
+          if (m != null) {
+            if (isActive(view)) openVideoInPlayer(m.groupValues[1])
+            return true
+          }
+        }
+        // duopulse-191: знакомые приложению схемы (карточка приложения в
+        // выдаче — market://, mailto:, tel:…) отдаём системе — прежде тап
+        // молча пропадал и выглядел зависанием; отказ — тишина.
+        // duopulse-261: и intent://, и незнакомые схемы приложений тоже —
+        // deepLink() (см. выше), а не белый список
+        deepLink(act, request.url)
+        return true
+      }
+      if (request.isForMainFrame) {
+        // duopulse-294: публикация/«поделиться» Instagram без входа — эмбед
+        // (inside: переход изнутри Instagram обратно не заворачивается)
+        if (instagramRedirect(request.url, view, inside = true)) return true
+        // YouTube под режимом (duopulse-191/192): мобильный срезает
+        // app=desktop, расширенный переписывает m → www — и грузим с
+        // правильным UA (до запроса)
+        youTubeModeUrl(request.url.toString())?.let { clean ->
+          loadWithUa(clean, view)
+          return true
+        }
+        // Переход на YouTube-видео с выдачи/другого сайта (duopulse-139) — не
+        // страница m.youtube с рекламой, а сразу встроенный плеер
+        // (duopulse-290: перехват — только активной вкладки; фоновая
+        // страница не выкидывает пользователя на плеер)
+        youTubeVideoId(request.url)?.let { id ->
+          if (isActive(view)) openVideoInPlayer(id)
+          return true
+        }
+        // App Link чужого приложения (duopulse-261): VERIFIED домен — Дія
+        // из QR id.gov.ua и подобные; СВОЙ YouTube-перехват выше уже
+        // забрал свои адреса, сюда доходит только то, что DuoPulse не
+        // обрабатывает сам. Должен стоять РАНЬШЕ uaMismatched — тот
+        // перезапускает адрес loadWithUa минуя shouldOverride, и чужое
+        // приложение больше не получило бы свой запуск
+        if (openAppLink(act, request.url, request.hasGesture())) return true
+        // UA под цель до запроса (duopulse-192): youtube↔прочие сайты.
+        // duopulse-210: смена UA гасит эту навигацию — забираем адрес себе
+        // и перезапускаем уже с устоявшимся UA (loadWithUa своей вкладки)
+        if (uaMismatched(request.url.toString(), view)) {
+          loadWithUa(request.url.toString(), view)
+          return true
+        }
+      }
+      return false
+    }
+
+    override fun shouldInterceptRequest(
+      view: WebView, request: WebResourceRequest
+    ): WebResourceResponse? {
+      // duopulse-286: локальные копии изображений («Открыть с помощью») —
+      // страница-просмотрщик и байты из cache/image на псевдохосте
+      // duopulseimage.localhost (MobileImageHelper.intercept); главную
+      // навигацию тоже — это и есть просмотрщик. Фоновая нить: внутри
+      // хелпера WebView-геттеров нет (как ниже — pageUrl, не view.url)
+      MobileImageHelper.intercept(request)?.let { return it }
+      // полный адблок (duopulse-144) + лёгкий фолбэк (duopulse-139):
+      // решает движок adblock-rs (EasyList/uBO, тип запроса Core выводит
+      // из URL/Accept); невырезанное проходит хвостовой хост-лист.
+      // Главную навигацию не трогаем — сайт должен открыться.
+      if (request.isForMainFrame) return null
+      val url = request.url.toString()
+      val headers = request.requestHeaders
+      val referer = headers?.get("Referer") ?: headers?.get("referer") ?: ""
+      val accept = headers?.get("Accept") ?: headers?.get("accept") ?: ""
+      // pageUrl (не view.url!): shouldInterceptRequest — фоновая нить
+      // загрузчика, WebView-геттеры там роняют процесс (поймано смоуком);
+      // duopulse-290: адрес — СВОЕЙ вкладки (поле клиента)
+      if (MobileAdblockNative.engineBlocks(url, pageUrl, referer, accept, false)) {
+        Log.d(TAG, "adblock-engine: $url")
+        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+      }
+      val host = request.url.host?.lowercase() ?: return null
+      if (AD_HOSTS.any { host == it || host.endsWith(".$it") }) {
+        Log.d(TAG, "adblock: $host${request.url.path ?: ""}")
+        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+      }
+      return null
+    }
+
+    override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+      val active = isActive(view)
+      // прогресс: страница грузится — полоса видна (100% погасит onProgress)
+      if (active) progress?.let { it.progress = 5; it.visibility = View.VISIBLE }
+      // duopulse-294: новая страница — видео прежней не предлагает «⬇»
+      if (pageVideo != null) {
+        pageVideo = null
+        if (active) syncHeaderState()
+      }
+      // duopulse-294: серверский редирект привёл на share-ссылку Instagram
+      // (мимо shouldOverrideUrlLoading) — разворачиваем так же
+      if (MobileInstagram.shareOf(Uri.parse(url)) != null &&
+        instagramRedirect(Uri.parse(url), view, inside = false)) {
+        return
+      }
+      if (active) progress?.let { it.progress = 5; it.visibility = View.VISIBLE }
+      // duopulse-250: новая страница — подпись пункта «Установить
+      // приложение» соберётся заново (probe в onPageFinished)
+      MobileWebappsHelper.onPageChanged()
+      // duopulse-191/192: серверный редирект (google.com/goto → 302) не
+      // проходит shouldOverrideUrlLoading — YouTube под режимом ловим и
+      // здесь: адрес под режимом + UA (duopulse-210 — перезапуск и смену
+      // UA ведёт loadWithUa: смена UA в одиночку гасила бы навигацию)
+      youTubeModeUrl(url)?.let { clean ->
+        loadWithUa(clean, view)
+        return
+      }
+      // duopulse-192: редирект мог привести на десктопный YouTube до нашего
+      // ведома (goto несёт app=desktop) — запрос уже ушёл с мобильным UA,
+      // той паре и обязан вис 191: выставить десктоп-UA и перезапросить
+      // (второй проход идёт правильным UA — цикла нет). Уход с YouTube —
+      // вернуть мобильный UA (duopulse-210: ТОЖЕ с перезапуском — голый
+      // сброс UA отменял навигацию, «клин до конца сессии» карточки 192).
+      // duopulse-247/285: цель сравнивается с uaFor ВСЯ, а не с дефолтом:
+      // в расширенном режиме десктопный UA носят страницы YouTube (страницы
+      // входа Google с 285 — мобильный профиль); сравнение «≠ defaultUa»
+      // перезагружало бы YouTube в цикле (loadWithUa при совпавшем UA —
+      // просто loadUrl, onPageStarted — снова, и так по кругу)
+      if (uaMismatched(url, view)) {
+        loadWithUa(url, view)
+        return
+      }
+      // duopulse-290: адрес страницы — в модель вкладки (лист вкладок старта)
+      tabOf(view)?.url = url
+      // чип адреса — сразу (duopulse-192), не дожидаясь onPageFinished
+      if (active) syncChrome(url)
+      // текущий адрес — фоновым нитям загрузчика (движок адблока)
+      pageUrl = url
+      // косметика — пораньше (документ создаётся): скриптлеты до скриптов
+      injectCosmetic(view, url)
+    }
+
+    // duopulse-146: журнал загрузок/ошибок главного фрейма в logcat — у
+    // релиз-сборки нет CDP-сокета webview (полный смоук гоняется debug), а
+    // ERR_CLEARTEXT_NOT_PERMITTED и прочие сетевые ошибки оверлея видны
+    // только по «Webpage not available» на экране. Стенд e2e/mobile/
+    // http-release-smoke.mjs верифицирует релиз по этим строкам.
+    override fun onReceivedError(
+      view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError
+    ) {
+      if (request.isForMainFrame) {
+        Log.d(TAG, "overlay-error: ${request.url} ${error.description}")
+      }
+    }
+
+    override fun onPageFinished(view: WebView, url: String) {
+      Log.d(TAG, "overlay-loaded: $url")
+      // duopulse-290: заголовок/адрес страницы — в модель вкладки и лист
+      // вкладок старта (геттеры WebView — здесь можно: UI-нить)
+      val tab = tabOf(view)
+      if (tab != null) {
+        tab.title = view.title ?: ""
+        tab.url = url
+        pushWebTabs()
+      }
+      if (isActive(view)) syncChrome(url)
+      // duopulse-253: выдача перезагружена после перехвата видео —
+      // подрезаем историю: «назад» из выдачи не попадает на мёртвую
+      // watch-запись с рекламой (закрытие оверлея вместо ad-страницы)
+      val rb = rollbackLoaded
+      if (rb != null && url == rb) {
+        rollbackLoaded = null
+        view.clearHistory()
+      }
+      installUrlWatch(view)
+      // duopulse-236: фолбэк рантайма без DOCUMENT_START_SCRIPT
+      injectGoogleVideoLate(view, url)
+      injectPageVideoLate(view, url) // duopulse-294: фолбэк без DOCUMENT_START_SCRIPT
+      // duopulse-250: мета «установить как приложение» — фолбэк без
+      // DOCUMENT_START_SCRIPT + probe для подписи пункта меню (один на
+      // документ: имя сайта пункт «⋮» знает до своего открытия)
+      injectWebappMetaLate(view)
+      MobileWebappsHelper.probeAfterLoad(view, url)
+      // duopulse-245: перевод всей страницы — пейлоад готовит документ к
+      // пункту «⋮»-меню (идемпотентен, маркер __dpPageTranslate)
+      injectPageTranslate(view)
+      // захват паролей из форм (duopulse-165): пейлоад идемпотентен
+      // (маркер __dpPassWatch), повтор на том же документе — тишина
+      injectPassCapture(view)
+      // автозаполнение (duopulse-166): пейлоад зовёт DuopulseFill.ready(),
+      // логины сайта вернутся в страницу __dpPassAccounts (без паролей)
+      injectPassFill(view)
+      // повтор — на случай холодного движка (пустой пейлоад на старте);
+      // дубли исключены сравнением с последним применённым скриптом
+      injectCosmetic(view, url)
+      // визит в историю мобильной ветки (duopulse-156): URL + заголовок
+      // страницы — в UI Tauri (запись/дедуп/инкогнито решает фронт)
+      if (url.startsWith("http")) {
+        MainActivity.tauriWebView?.evaluateJavascript(
+          "window.__duopulseVisit && window.__duopulseVisit(" +
+            jsonStr(url) + "," + jsonStr(view.title ?: "") + ")", null)
+      }
+    }
+
+    // HTTP Basic-auth (duopulse-156): диалог логин/пароль, как auth.rs
+    // десктопа; прежде запрос авторизации молча проваливал загрузку.
+    override fun onReceivedHttpAuthRequest(
+      view: WebView, handler: HttpAuthHandler, host: String, realm: String
+    ) {
+      val a = MainActivity.current
+      if (a == null) { handler.cancel(); return }
+      val pad = (10 * a.resources.displayMetrics.density).toInt()
+      val user = EditText(a).apply { hint = "Логин" }
+      val pass = EditText(a).apply {
+        hint = "Пароль"
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+      }
+      val box = LinearLayout(a).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(pad, pad / 2, pad, 0)
+        addView(user)
+        addView(pass)
+      }
+      AlertDialog.Builder(a)
+        .setTitle("Вход: $host" + (realm.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""))
+        .setView(box)
+        .setPositiveButton("Войти") { _, _ ->
+          handler.proceed(user.text.toString(), pass.text.toString())
+        }
+        .setNegativeButton(android.R.string.cancel) { _, _ -> handler.cancel() }
+        .setOnCancelListener { handler.cancel() }
+        .show()
+    }
   }
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -1783,7 +2165,9 @@ object MobileWebHelper {
       val id = youTubeVideoId(trustedUrl(wv) ?: "")
       if (id != null) {
         openVideoDownload(id)
-      } else {
+      } else if (!startPageVideoDownload(wv)) {
+        // duopulse-294: видео самой страницы (Instagram-эмбед) качает
+        // startPageVideoDownload; прочее — прежняя подсказка
         Toast.makeText(
           act, "Скачивание — для YouTube-видео: откройте видео в плеере duo",
           Toast.LENGTH_LONG).show()
@@ -1869,6 +2253,7 @@ object MobileWebHelper {
       val url = trustedUrl(wv) ?: return@setOnClickListener
       val on = MobileBookmarksNative.toggle(url, wv.title ?: url)
       syncStar(url)
+      refreshBookmarkBar() // duopulse-290: строка закладок шапки — живая
       Toast.makeText(
         act,
         if (on) "★ Добавлено в закладки" else "☆ Убрано из закладок",
@@ -1901,6 +2286,23 @@ object MobileWebHelper {
       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
     header.addView(urlRow)
 
+    // duopulse-290: строка закладок — третий ряд шапки, зеркало .m-bmbar
+    // старта (duopulse-219; жалоба «зашёл на страницу — закладок сверху
+    // нет, они только при старте»): те же чипы/папки данными UI-webview
+    // (хук __duopulseBookmarkBar, модель bmBarModel), тап по чипу — переход
+    // в текущей вкладке, по папке — экран закладок в группе. Настройка
+    // «Закладки под адресом» и пустая строка — ряд скрыт.
+    val bmScroller = android.widget.HorizontalScrollView(act)
+    bmScroller.isHorizontalScrollBarEnabled = false
+    bmScroller.visibility = View.GONE
+    val bmChips = LinearLayout(act)
+    bmChips.orientation = LinearLayout.HORIZONTAL
+    bmChips.setPadding(dp(10), 0, dp(10), dp(8)) // как .m-bmbar: padding 0 10px 8px (duopulse-294)
+    bmScroller.addView(bmChips)
+    header.addView(bmScroller)
+    bmScroll = bmScroller
+    bmLine = bmChips
+
     // полоса прогресса загрузки (браузерный индикатор): появляется на старте
     // страницы, гаснет на 100% — страница «живая», оверлей ведёт себя как
     // браузер, а не безымянная вьюха
@@ -1930,10 +2332,10 @@ object MobileWebHelper {
     // GONE, если оверлей открыт ярлыком «сайт как приложение»)
     headerBox = header
 
-    val wv = WebView(act)
-    // Инкогнито (duopulse-211): изолированный профиль — строго ДО любого
-    // другого использования WebView (иначе IllegalStateException); куки и
-    // хранилища этого WebView отдельны от основного профиля плеера
+    // Инкогнито (duopulse-211): изолированный профиль готовится здесь, ДО
+    // первого WebView оверлея (назначение каждой вкладке — createWebTab,
+    // строго до любого другого использования: иначе IllegalStateException);
+    // куки и хранилища этих WebView отдельны от основного профиля плеера
     privateProfile = null
     if (wantPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
       try {
@@ -1954,7 +2356,6 @@ object MobileWebHelper {
           }
         }
         privateProfile = store.getOrCreateProfile(PRIVATE_PROFILE)
-        WebViewCompat.setProfile(wv, PRIVATE_PROFILE)
         Log.d(TAG, "private-profile: изолированный профиль назначен")
       } catch (e: Exception) {
         privateProfile = null
@@ -1963,308 +2364,27 @@ object MobileWebHelper {
     } else if (wantPrivate) {
       Log.d(TAG, "private-profile: MULTI_PROFILE не поддержан — общий профиль")
     }
-    wv.settings.javaScriptEnabled = true
-    wv.settings.domStorageEnabled = true
-    // duopulse-218: приоритет рендерера — как у приложения, без сброса в фоне
-    // (фоновая музыка: FGS поднимает процесс, рендерер наследует)
-    MobileMediaHelper.bindRenderer(wv)
-    // подложка страницы — тёмная (duopulse-202): без белой вспышки до
-    // первой отрисовки сайта, как старт приложения
-    wv.setBackgroundColor(Color.parseColor("#0a0e17"))
-    // дефолтный (мобильный) UA (duopulse-192): база переключения на
-    // десктопный для «расширенного» YouTube и обратно. duopulse-259/285:
-    // строка Chrome в reduced-форме — ДО первого запроса, чтобы стартовая
-    // навигация уже шла с ней (WebView-маркеры и полная сборка движка
-    // выдают встроенный браузер страницам входа Google).
-    val rawUa = wv.settings.userAgentString
-    chromeFull = Regex("Chrome/([\\d.]+)").find(rawUa)?.groupValues?.get(1)
-    systemUaMeta = try {
-      if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA))
-        WebSettingsCompat.getUserAgentMetadata(wv.settings) else null
-    } catch (e: Exception) {
-      Log.d(TAG, "chrome-identity: системные хинты не прочитаны (${e.message})")
-      null
-    }
-    defaultUa = chromeMobileUa(rawUa)
-    wv.settings.userAgentString = defaultUa
-    // duopulse-279/285: и client hints — сразу мобильным профилем (первая
-    // навигация уже с Chrome-идентичностью; loadWithUa переустановит под
-    // десктопный профиль, если адрес его получит)
-    applyChromeIdentity(wv, false)
-    wv.webViewClient = object : WebViewClient() {
-      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        // всё открываем в оверлее (youtube/m.youtube/music.youtube — их
-        // мобильные страницы); внешние протоколы не грузим
-        val scheme = request.url.scheme?.lowercase() ?: return false
-        if (scheme != "http" && scheme != "https") {
-          // vnd.youtube://VIDEO (duopulse-261): это видео — DuoPulse играет
-          // сам (встроенный плеер), а не отдаёт приложению YouTube; формат
-          // opaque (vnd.youtube:ID?t=) и иерархический (vnd.youtube://ID)
-          if (scheme == "vnd.youtube" || scheme == "vnd.youtube.launch") {
-            val vid = request.url.host ?: request.url.schemeSpecificPart
-            val m = Regex("^($ID_RE)([:?#].*)?$").find(vid ?: "")
-            if (m != null) {
-              openVideoInPlayer(m.groupValues[1])
-              return true
-            }
-          }
-          // duopulse-191: знакомые приложению схемы (карточка приложения в
-          // выдаче — market://, mailto:, tel:…) отдаём системе — прежде тап
-          // молча пропадал и выглядел зависанием; отказ — тишина.
-          // duopulse-261: и intent://, и незнакомые схемы приложений тоже —
-          // deepLink() (см. выше), а не белый список
-          deepLink(act, request.url)
-          return true
-        }
-        if (request.isForMainFrame) {
-          // YouTube под режимом (duopulse-191/192): мобильный срезает
-          // app=desktop, расширенный переписывает m → www — и грузим с
-          // правильным UA (до запроса)
-          youTubeModeUrl(request.url.toString())?.let { clean ->
-            loadWithUa(clean)
-            return true
-          }
-          // Переход на YouTube-видео с выдачи/другого сайта (duopulse-139) — не
-          // страница m.youtube с рекламой, а сразу встроенный плеер
-          youTubeVideoId(request.url)?.let { id ->
-            openVideoInPlayer(id)
-            return true
-          }
-          // App Link чужого приложения (duopulse-261): VERIFIED домен — Дія
-          // из QR id.gov.ua и подобные; СВОЙ YouTube-перехват выше уже
-          // забрал свои адреса, сюда доходит только то, что DuoPulse не
-          // обрабатывает сам. Должен стоять РАНЬШЕ uaMismatched — тот
-          // перезапускает адрес loadWithUa минуя shouldOverride, и чужое
-          // приложение больше не получило бы свой запуск
-          if (openAppLink(act, request.url, request.hasGesture())) return true
-          // UA под цель до запроса (duopulse-192): youtube↔прочие сайты.
-          // duopulse-210: смена UA гасит эту навигацию — забираем адрес себе
-          // и перезапускаем уже с устоявшимся UA (loadWithUa)
-          if (uaMismatched(request.url.toString())) {
-            loadWithUa(request.url.toString())
-            return true
-          }
-        }
-        return false
-      }
 
-      override fun shouldInterceptRequest(
-        view: WebView, request: WebResourceRequest
-      ): WebResourceResponse? {
-        // duopulse-286: локальные копии изображений («Открыть с помощью») —
-        // страница-просмотрщик и байты из cache/image на псевдохосте
-        // duopulseimage.localhost (MobileImageHelper.intercept); главную
-        // навигацию тоже — это и есть просмотрщик. Фоновая нить: внутри
-        // хелпера WebView-геттеров нет (как ниже — pageUrl, не view.url)
-        MobileImageHelper.intercept(request)?.let { return it }
-        // полный адблок (duopulse-144) + лёгкий фолбэк (duopulse-139):
-        // решает движок adblock-rs (EasyList/uBO, тип запроса Core выводит
-        // из URL/Accept); невырезанное проходит хвостовой хост-лист.
-        // Главную навигацию не трогаем — сайт должен открыться.
-        if (request.isForMainFrame) return null
-        val url = request.url.toString()
-        val headers = request.requestHeaders
-        val referer = headers?.get("Referer") ?: headers?.get("referer") ?: ""
-        val accept = headers?.get("Accept") ?: headers?.get("accept") ?: ""
-        // pageUrl (не view.url!): shouldInterceptRequest — фоновая нить
-        // загрузчика, WebView-геттеры там роняют процесс (поймано смоуком)
-        if (MobileAdblockNative.engineBlocks(url, pageUrl, referer, accept, false)) {
-          Log.d(TAG, "adblock-engine: $url")
-          return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-        }
-        val host = request.url.host?.lowercase() ?: return null
-        if (AD_HOSTS.any { host == it || host.endsWith(".$it") }) {
-          Log.d(TAG, "adblock: $host${request.url.path ?: ""}")
-          return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-        }
-        return null
-      }
-
-      override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-        // прогресс: страница грузится — полоса видна (100% погасит onProgress)
-        progress?.let { it.progress = 5; it.visibility = View.VISIBLE }
-        // duopulse-250: новая страница — подпись пункта «Установить
-        // приложение» соберётся заново (probe в onPageFinished)
-        MobileWebappsHelper.onPageChanged()
-        // duopulse-191/192: серверный редирект (google.com/goto → 302) не
-        // проходит shouldOverrideUrlLoading — YouTube под режимом ловим и
-        // здесь: адрес под режимом + UA (duopulse-210 — перезапуск и смену
-        // UA ведёт loadWithUa: смена UA в одиночку гасила бы навигацию)
-        youTubeModeUrl(url)?.let { clean ->
-          loadWithUa(clean)
-          return
-        }
-        // duopulse-192: редирект мог привести на десктопный YouTube до нашего
-        // ведома (goto несёт app=desktop) — запрос уже ушёл с мобильным UA,
-        // той паре и обязан вис 191: выставить десктоп-UA и перезапросить
-        // (второй проход идёт правильным UA — цикла нет). Уход с YouTube —
-        // вернуть мобильный UA (duopulse-210: ТОЖЕ с перезапуском — голый
-        // сброс UA отменял навигацию, «клин до конца сессии» карточки 192).
-        // duopulse-247/285: цель сравнивается с uaFor ВСЯ, а не с дефолтом:
-        // в расширенном режиме десктопный UA носят страницы YouTube (страницы
-        // входа Google с 285 — мобильный профиль); сравнение «≠ defaultUa»
-        // перезагружало бы YouTube в цикле (loadWithUa при совпавшем UA —
-        // просто loadUrl, onPageStarted — снова, и так по кругу)
-        if (uaMismatched(url)) {
-          loadWithUa(url)
-          return
-        }
-        // чип адреса — сразу (duopulse-192), не дожидаясь onPageFinished
-        syncChrome(url)
-        // текущий адрес — фоновым нитям загрузчика (движок адблока)
-        pageUrl = url
-        // косметика — пораньше (документ создаётся): скриптлеты до скриптов
-        injectCosmetic(view, url)
-      }
-
-      // duopulse-146: журнал загрузок/ошибок главного фрейма в logcat — у
-      // релиз-сборки нет CDP-сокета webview (полный смоук гоняется debug), а
-      // ERR_CLEARTEXT_NOT_PERMITTED и прочие сетевые ошибки оверлея видны
-      // только по «Webpage not available» на экране. Стенд e2e/mobile/
-      // http-release-smoke.mjs верифицирует релиз по этим строкам.
-      override fun onReceivedError(
-        view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError
-      ) {
-        if (request.isForMainFrame) {
-          Log.d(TAG, "overlay-error: ${request.url} ${error.description}")
-        }
-      }
-
-      override fun onPageFinished(view: WebView, url: String) {
-        Log.d(TAG, "overlay-loaded: $url")
-        syncChrome(url)
-        // duopulse-253: выдача перезагружена после перехвата видео —
-        // подрезаем историю: «назад» из выдачи не попадает на мёртвую
-        // watch-запись с рекламой (закрытие оверлея вместо ad-страницы)
-        val rb = rollbackLoaded
-        if (rb != null && url == rb) {
-          rollbackLoaded = null
-          view.clearHistory()
-        }
-        installUrlWatch(view)
-        // duopulse-236: фолбэк рантайма без DOCUMENT_START_SCRIPT
-        injectGoogleVideoLate(view, url)
-        // duopulse-250: мета «установить как приложение» — фолбэк без
-        // DOCUMENT_START_SCRIPT + probe для подписи пункта меню (один на
-        // документ: имя сайта пункт «⋮» знает до своего открытия)
-        injectWebappMetaLate(view)
-        MobileWebappsHelper.probeAfterLoad(view, url)
-        // duopulse-245: перевод всей страницы — пейлоад готовит документ к
-        // пункту «⋮»-меню (идемпотентен, маркер __dpPageTranslate)
-        injectPageTranslate(view)
-        // захват паролей из форм (duopulse-165): пейлоад идемпотентен
-        // (маркер __dpPassWatch), повтор на том же документе — тишина
-        injectPassCapture(view)
-        // автозаполнение (duopulse-166): пейлоад зовёт DuopulseFill.ready(),
-        // логины сайта вернутся в страницу __dpPassAccounts (без паролей)
-        injectPassFill(view)
-        // повтор — на случай холодного движка (пустой пейлоад на старте);
-        // дубли исключены сравнением с последним применённым скриптом
-        injectCosmetic(view, url)
-        // визит в историю мобильной ветки (duopulse-156): URL + заголовок
-        // страницы — в UI Tauri (запись/дедуп/инкогнито решает фронт)
-        if (url.startsWith("http")) {
-          MainActivity.tauriWebView?.evaluateJavascript(
-            "window.__duopulseVisit && window.__duopulseVisit(" +
-              jsonStr(url) + "," + jsonStr(view.title ?: "") + ")", null)
-        }
-      }
-
-      // HTTP Basic-auth (duopulse-156): диалог логин/пароль, как auth.rs
-      // десктопа; прежде запрос авторизации молча проваливал загрузку.
-      override fun onReceivedHttpAuthRequest(
-        view: WebView, handler: HttpAuthHandler, host: String, realm: String
-      ) {
-        val a = MainActivity.current
-        if (a == null) { handler.cancel(); return }
-        val pad = (10 * a.resources.displayMetrics.density).toInt()
-        val user = EditText(a).apply { hint = "Логин" }
-        val pass = EditText(a).apply {
-          hint = "Пароль"
-          inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val box = LinearLayout(a).apply {
-          orientation = LinearLayout.VERTICAL
-          setPadding(pad, pad / 2, pad, 0)
-          addView(user)
-          addView(pass)
-        }
-        AlertDialog.Builder(a)
-          .setTitle("Вход: $host" + (realm.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""))
-          .setView(box)
-          .setPositiveButton("Войти") { _, _ ->
-            handler.proceed(user.text.toString(), pass.text.toString())
-          }
-          .setNegativeButton(android.R.string.cancel) { _, _ -> handler.cancel() }
-          .setOnCancelListener { handler.cancel() }
-          .show()
-      }
-    }
-    // Захват паролей из форм (duopulse-165): страница отдаёт кандидата
-    // напрямую в Kotlin (addJavascriptInterface — пароль не идёт через
-    // консоль-хук, как DPURL); MobilePassNative уносит его в Core.
-    wv.addJavascriptInterface(PassReport, "DuopulsePass")
-    // Автозаполнение (duopulse-166): пейлоад mobile_pass_fill.js спрашивает
-    // логины сайта (ready) и выбор пользователя (pick) — Core решает по
-    // доверенному URL; пароль приходит только credential-заполнением.
-    wv.addJavascriptInterface(PassFill, "DuopulseFill")
-    // Файловые загрузки (duopulse-156): клик по ссылке на файл качает
-    // системный DownloadManager (куки/UA сессии, прогресс в шторке), сбой —
-    // фолбэк внешним браузером; прежде клик просто молчал.
-    // duopulse-272 (жалоба «нажимаю скачать — никакой реакции, а файл
-    // скачался»): видимый старт (LENGTH_LONG) + отслеживание финала —
-    // DownloadManager молчит внутри приложения, итог докладывается тостом
-    // (завершена/не удалась), см. watchDownload.
-    wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-      val a = MainActivity.current
-      if (a == null) { openInBrowserSafe(url); return@setDownloadListener }
-      try {
-        val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
-        val req = DownloadManager.Request(Uri.parse(url))
-        if (mimeType.isNotEmpty()) req.setMimeType(mimeType)
-        CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
-        if (userAgent.isNotEmpty()) req.addRequestHeader("User-Agent", userAgent)
-        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-        req.setTitle(name)
-        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        val dm = a.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val id = dm.enqueue(req)
-        Toast.makeText(a, "Загрузка началась: $name", Toast.LENGTH_LONG).show()
-        watchDownload(a, dm, id, name)
-      } catch (e: Exception) {
-        Log.d(TAG, "download-fallback: $url ${e.message}")
-        openInBrowserSafe(url)
-      }
-    }
-    // duopulse-134: кнопка «на весь экран» YouTube — без WebChromeClient
-    // fullscreen не работает вовсе; консоль — хук DPURL (onConsole);
-    // прогресс — полоса шапки (duopulse-145)
-    wv.webChromeClient = MobileFullscreen.chromeClient(act, wv, { msg -> onConsole(msg) }) { p ->
-      progress?.let { it.progress = p }
-      if (p >= 100) progress?.visibility = View.GONE
-    }
-
-    wv.layoutParams = LinearLayout.LayoutParams(
+    // duopulse-290: страницы оверлея — ВКЛАДКИ, каждая в своём WebView
+    // (прежде один на весь оверлей: каждый новый адрес заменял страницу, а
+    // «домой» убивал её — «не могу открыть несколько вкладок»). Контейнер
+    // под шапкой: активная видна, фоновые GONE и на паузе; первая вкладка —
+    // здесь, открытый адрес грузит в неё open()
+    val pagesBox = FrameLayout(act)
+    pagesBox.layoutParams = LinearLayout.LayoutParams(
       LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-    col.addView(wv)
-    // duopulse-218: щит window-visibility — фоновая музыка оверлея
-    MobileMediaHelper.shield(wv)
-    webView = wv
-    // duopulse-236: видео-результаты выдачи Google — во встроенный плеер
-    installGoogleVideo(wv)
-    // duopulse-250: мета «установить как приложение» — слушатель probe с
-    // document-start (пейлоад идемпотентен; поздний фолбэк — onPageFinished)
-    installWebappMeta(wv)
-    // duopulse-285: navigator.platform как у Chrome — вход Google читает
-    installChromePlatform(wv)
+    col.addView(pagesBox)
+    pages = pagesBox
 
     ov.addView(col)
     root.addView(ov, FrameLayout.LayoutParams(
       FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     act.onBackPressedDispatcher.addCallback(act, backCallback)
     overlay = ov
+    addWebTab(createWebTab(act, external = false))
     return ov
   }
+
 
   /** duopulse-272: отслеживание финала системной загрузки (DownloadManager
    *  из web-оверлея): прогресс живёт только в шторке уведомлений, внутри
@@ -2347,7 +2467,9 @@ object MobileWebHelper {
   /** Доверенный URL текущей страницы (SPA-хук держит pageUrl свежее wv.url,
    *  геттеры WebView — только UI-нить); не-http — null. */
   private fun trustedUrl(wv: WebView): String? {
-    val url = if (pageUrl.startsWith("http")) pageUrl else (wv.url ?: "")
+    // duopulse-290: свежий адрес — у клиента СВОЕЙ вкладки
+    val c = clientOf(wv)
+    val url = if (c != null && c.pageUrl.startsWith("http")) c.pageUrl else (wv.url ?: "")
     return if (url.startsWith("http")) url else null
   }
 
@@ -2408,6 +2530,651 @@ object MobileWebHelper {
     popup.setOnDismissListener { accountSheet = null }
     accountSheet = popup
     popup.showAtLocation(wv, Gravity.BOTTOM, 0, 0)
+  }
+
+  // ── duopulse-290: вкладки web-оверлея и строка закладок шапки ───────────
+  // Жалоба: «в мобильной версии не могу открыть несколько вкладок, и если
+  // зашёл на страницу — нет меню закладок сверху, они только при старте».
+  // Оверлей был одним WebView на все адреса: каждый новый open заменял
+  // страницу, «домой» разбирал оверлей, а лист вкладок старта знал только
+  // видео-iframe. Теперь страницы — вкладки (своя WebView у каждой, состояние
+  // документа — в TabClient), «домой» только прячет оверлей, лист старта
+  // показывает и видео, и страницы, а шапка оверлея несёт строку закладок.
+
+  /** Потолок web-вкладок (как MAX_TABS видео-вкладок старта): свыше —
+   *  закрывается самая старая. */
+  private const val MAX_WEB_TABS = 12
+
+  /** Вкладка web-оверлея: WebView, его клиент (состояние документа) и
+   *  зеркало для листа вкладок (title/url — кэш: JNI-команда mobile_web_tabs
+   *  читает их не с UI-нити, где только и можно звать геттеры WebView).
+   *  external — открыта извне (картинка из системы, приложение-ярлык). */
+  private class WebTab(
+    val id: Int,
+    val web: WebView,
+    val client: TabClient,
+    var title: String = "",
+    var url: String = "",
+    val external: Boolean = false
+  )
+
+  /** Вкладки оверлея в порядке открытия; активная — та, чей WebView стоит в
+   *  webView (все прежние потребители поля работают с активной). */
+  private val webTabs = ArrayList<WebTab>()
+  private var tabSeq = 0
+
+  /** Контейнер WebView-ов вкладок под шапкой оверлея. */
+  private var pages: FrameLayout? = null
+
+  /** Кэш списка вкладок JSON-ом (mobile_web_tabs читает его не с UI-нити). */
+  @Volatile private var tabsJson = "[]"
+
+  /** Строка закладок шапки (duopulse-290): прокрутка, ряд чипов и последний
+   *  JSON от UI-webview (перерисовка только по изменению — скролл строки
+   *  не сбрасывается на каждой загрузке). */
+  private var bmScroll: android.widget.HorizontalScrollView? = null
+  private var bmLine: LinearLayout? = null
+  private var bmBarJson: String? = null
+
+  /** Открытое служебное меню: ссылка (долгое нажатие) или папка строки
+   *  закладок — закрыть при teardown. */
+  private var auxMenu: PopupWindow? = null
+
+  private fun tabOf(view: WebView): WebTab? = webTabs.firstOrNull { it.web === view }
+
+  private fun clientOf(view: WebView): TabClient? = tabOf(view)?.client
+
+  private fun activeTab(): WebTab? {
+    val wv = webView ?: return null
+    return tabOf(wv)
+  }
+
+  /** Добавить вкладку в оверлей и сделать её активной; свыше потолка —
+   *  самая старая уступает место. */
+  private fun addWebTab(tab: WebTab) {
+    pages?.addView(tab.web)
+    webTabs.add(tab)
+    activate(tab)
+    if (webTabs.size > MAX_WEB_TABS) {
+      val victim = webTabs.firstOrNull { it !== tab } ?: return
+      closeTab(victim)
+      MainActivity.current?.let {
+        Toast.makeText(
+          it, "Лимит вкладок ($MAX_WEB_TABS) — самая старая закрыта", Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
+
+  /** Сделать вкладку активной: её WebView виден и ожил, прочие GONE и на
+   *  паузе (медиа ушедшей вкладки — на паузу, как в Chrome), шапка и лист
+   *  вкладок старта — по её адресу. Спрятанный оверлей (hidden) вкладку не
+   *  оживляет — это делает show(). */
+  private fun activate(tab: WebTab) {
+    for (t in webTabs) {
+      val on = t === tab
+      if (!on && t.web === webView) pauseTabMedia(t.web)
+      t.web.visibility = if (on) View.VISIBLE else View.GONE
+      if (on) {
+        if (!hidden) t.web.onResume()
+      } else {
+        t.web.onPause()
+      }
+    }
+    webView = tab.web
+    progress?.visibility = View.GONE // полоса загрузки прежней вкладки не висит
+    syncChrome(trustedUrl(tab.web) ?: tab.web.url)
+    pushWebTabs()
+  }
+
+  /** Пустая вкладка («Новая вкладка» из меню): документа нет, истории нет —
+   *  следующий open() грузит адрес в неё, а не в новую. */
+  private fun isBlankTab(tab: WebTab): Boolean =
+    !tab.web.canGoBack() && (tab.url.isEmpty() || tab.url == "about:blank")
+
+  /** Закрыть вкладку оверлея: активной становится сосед справа, за краем
+   *  списка — слева (как planAfterClose видео-вкладок); последняя — оверлей
+   *  разбирается целиком (close). Внешняя вкладка (картинка из системы,
+   *  приложение-ярлык) при живых соседях соседа НЕ показывает: оверлей
+   *  прячется, как прежде закрывался — пользователь пришёл извне и «назад»
+   *  ожидает вернуть туда же (стартовый экран), а не на оставшуюся страницу. */
+  private fun closeTab(tab: WebTab) {
+    val idx = webTabs.indexOf(tab)
+    if (idx < 0) return
+    val wasActive = tab.web === webView
+    val wasVisible = !hidden
+    webTabs.removeAt(idx)
+    pages?.removeView(tab.web)
+    MobileMediaHelper.unshield(tab.web)
+    // destroy — следующим тактом: закрытие по «назад» не роняет кадр
+    android.os.Handler(android.os.Looper.getMainLooper()).post { destroyWeb(tab.web) }
+    if (webTabs.isEmpty()) {
+      webView = null
+      close()
+      return
+    }
+    if (wasActive) {
+      activate(webTabs[minOf(idx, webTabs.size - 1)])
+      if (tab.external && wasVisible) hide()
+    } else {
+      pushWebTabs()
+    }
+  }
+
+  /** Гасим WebView вкладки (память): пауза снята, как у прежнего
+   *  единственного в teardown. */
+  private fun destroyWeb(wv: WebView) {
+    wv.stopLoading()
+    wv.loadUrl("about:blank")
+    wv.onResume()
+    wv.destroy()
+  }
+
+  /** Медиа вкладки — на паузу (уход в фон / «домой»): та же команда, что у
+   *  кнопки «⏸» фоновой музыки. */
+  private fun pauseTabMedia(wv: WebView) {
+    wv.evaluateJavascript(
+      "(function(){document.querySelectorAll('video,audio')" +
+        ".forEach(function(m){try{m.pause()}catch(e){})})()", null)
+  }
+
+  /** Лист вкладок стартового экрана узнаёт состав web-вкладок: хук
+   *  __duopulseWebTabs в UI-webview (mobile.ts → MobileTabs.setWebTabs).
+   *  Только UI-нить: читает title WebView. */
+  private fun pushWebTabs() {
+    val ja = org.json.JSONArray()
+    for (t in webTabs) {
+      ja.put(org.json.JSONObject().put("id", t.id).put("title", t.title).put("url", t.url))
+    }
+    tabsJson = ja.toString()
+    MainActivity.tauriWebView?.evaluateJavascript(
+      "window.__duopulseWebTabs && window.__duopulseWebTabs($tabsJson)", null)
+  }
+
+  /** Адрес «извне»: просмотрщик картинок (duopulse-286, псевдохост). */
+  private fun isExternalUrl(url: String): Boolean =
+    try { Uri.parse(url).host == MobileImageHelper.HOST } catch (e: Exception) { false }
+
+  /** Ссылка — в новую вкладку (меню долгого нажатия): видео YouTube — во
+   *  встроенный плеер, как GO омнибокса; прочее — новая вкладка оверлея. */
+  private fun openInNewTab(act: MainActivity, url: String) {
+    youTubeVideoId(url)?.let {
+      openVideoInPlayer(it)
+      return
+    }
+    if (overlay == null) return
+    val tab = createWebTab(act, external = false)
+    addWebTab(tab)
+    loadWithUa(url, tab.web)
+  }
+
+  /** «Новая вкладка» из меню «⋮»: пустая вкладка (about:blank) с омнибоксом
+   *  в фокусе — следующий адрес уйдёт в неё. */
+  private fun newBlankTab(act: MainActivity) {
+    if (overlay == null) return
+    addWebTab(createWebTab(act, external = false))
+    // окно меню «⋮» отпускает фокус асинхронно (dismiss): запрос сразу после
+    // закрытия пункта уходил в никуда — фокус и клавиатуру просим чуть позже
+    // (поймано смоуком web-tabs: клавиатура не поднималась)
+    addrEdit?.postDelayed({
+      val edit = addrEdit ?: return@postDelayed
+      edit.requestFocus()
+      val imm = edit.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+      imm.showSoftInput(edit, 0)
+    }, 180)
+  }
+
+  /** Тап по чипу строки закладок: как GO омнибокса — в ТЕКУЩУЮ вкладку
+   *  (видео YouTube — встроенный плеер). */
+  private fun openUrlInTab(url: String) {
+    youTubeVideoId(url)?.let {
+      openVideoInPlayer(it)
+      return
+    }
+    // омнибокс мог остаться в фокусе (пустая вкладка только что открыта, или
+    // пользователь правил адрес): «в правке» поле адресами загрузок не
+    // затирается — страница уходила бы во вкладку с ПУСТЫМ полем (поймано
+    // смоуком web-tabs). Снимаем правку, как это делает GO омнибокса
+    hideKb()
+    addrEdit?.clearFocus()
+    loadWithUa(url)
+  }
+
+  /** Папка строки закладок — экран закладок стартового экрана в этой группе
+   *  (как тап по папке строки старта, duopulse-219): оверлей прячется,
+   *  «назад» вернёт к странице. */
+  private fun openBookmarkGroup(groupId: Int) {
+    hide()
+    MainActivity.tauriWebView?.evaluateJavascript(
+      "window.__duopulseOpenBookmarkGroup && window.__duopulseOpenBookmarkGroup($groupId)", null)
+  }
+
+  /** Список web-вкладок (mobile_web_tabs, duopulse-290): JSON-массив
+   *  [{"id","title","url"}] из кэша pushWebTabs — геттеры WebView только с
+   *  UI-нити, команда читает готовую строку. Стартовый экран зовёт при
+   *  загрузке UI-webview: вкладки переживают его перезагрузку (смена языка). */
+  @JvmStatic fun listTabs(context: Context, unused: String, unused2: String): String = tabsJson
+
+  /** Выбрать вкладку (строка листа старта, mobile_web_select): сделать
+   *  активной и показать оверлей. Дескриптор — как у open/close. */
+  @JvmStatic fun selectTab(context: Context, id: String, unused2: String): String {
+    val act = MainActivity.current ?: return "error: активность не готова"
+    val want = id.trim()
+    act.runOnUiThread {
+      val tab = webTabs.firstOrNull { it.id.toString() == want } ?: return@runOnUiThread
+      if (tab.web === webView && !hidden) return@runOnUiThread
+      activate(tab)
+      show()
+    }
+    return "ok"
+  }
+
+  /** Закрыть вкладку по id (крестик листа старта, mobile_web_close_tab). */
+  @JvmStatic fun closeTabById(context: Context, id: String, unused2: String): String {
+    val act = MainActivity.current ?: return "error: активность не готова"
+    val want = id.trim()
+    act.runOnUiThread {
+      val tab = webTabs.firstOrNull { it.id.toString() == want } ?: return@runOnUiThread
+      closeTab(tab)
+    }
+    return "ok"
+  }
+
+  /** WebView новой вкладки оверлея (duopulse-290: build создавал один на
+   *  весь оверлей — теперь по вкладке): настройки, UA/Chrome-идентичность,
+   *  клиент TabClient, мосты паролей, загрузки, chrome-client и
+   *  document-start пейлоады — как у прежнего единственного. Дефолтный UA и
+   *  системные хинты читаются с ПЕРВОЙ вкладки (движок один на все),
+   *  остальные получают готовые. */
+  private fun createWebTab(act: MainActivity, external: Boolean): WebTab {
+    val wv = WebView(act)
+    // Инкогнито (duopulse-211): изолированный профиль — строго ДО любого
+    // другого использования WebView (иначе IllegalStateException); профиль
+    // подготовлен build()
+    if (privateProfile != null) {
+      try {
+        WebViewCompat.setProfile(wv, PRIVATE_PROFILE)
+      } catch (e: Exception) {
+        Log.d(TAG, "private-profile: вкладке профиль не назначен (${e.message})")
+      }
+    }
+    wv.settings.javaScriptEnabled = true
+    wv.settings.domStorageEnabled = true
+    // duopulse-218: приоритет рендерера — как у приложения, без сброса в фоне
+    // (фоновая музыка: FGS поднимает процесс, рендерер наследует)
+    MobileMediaHelper.bindRenderer(wv)
+    // подложка страницы — тёмная (duopulse-202): без белой вспышки до
+    // первой отрисовки сайта, как старт приложения
+    wv.setBackgroundColor(Color.parseColor("#0a0e17"))
+    // дефолтный (мобильный) UA (duopulse-192): база переключения на
+    // десктопный для «расширенного» YouTube и для номера Chrome в
+    // собираемом десктоп-UA. duopulse-259/285: строка Chrome в reduced-форме
+    // — ДО первого запроса, чтобы стартовая навигация уже шла с ней
+    // (WebView-маркеры и полная сборка движка выдают встроенный браузер
+    // страницам входа Google).
+    if (defaultUa == null) {
+      val rawUa = wv.settings.userAgentString
+      chromeFull = Regex("Chrome/([\\d.]+)").find(rawUa)?.groupValues?.get(1)
+      systemUaMeta = try {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA))
+          WebSettingsCompat.getUserAgentMetadata(wv.settings) else null
+      } catch (e: Exception) {
+        Log.d(TAG, "chrome-identity: системные хинты не прочитаны (${e.message})")
+        null
+      }
+      defaultUa = chromeMobileUa(rawUa)
+    }
+    wv.settings.userAgentString = defaultUa
+    // duopulse-279/285: и client hints — сразу мобильным профилем (первая
+    // навигация уже с Chrome-идентичностью; loadWithUa переустановит под
+    // десктопный профиль, если адрес его получит)
+    applyChromeIdentity(wv, false)
+    val client = TabClient(act)
+    wv.webViewClient = client
+    // Захват паролей из форм (duopulse-165): страница отдаёт кандидата
+    // напрямую в Kotlin (addJavascriptInterface — пароль не идёт через
+    // консоль-хук, как DPURL); MobilePassNative уносит его в Core.
+    wv.addJavascriptInterface(PassReport, "DuopulsePass")
+    // Автозаполнение (duopulse-166): пейлоад mobile_pass_fill.js спрашивает
+    // логины сайта (ready) и выбор пользователя (pick) — Core решает по
+    // доверенному URL; пароль приходит только credential-заполнением.
+    wv.addJavascriptInterface(PassFill, "DuopulseFill")
+    // Файловые загрузки (duopulse-156): клик по ссылке на файл качает
+    // системный DownloadManager (куки/UA сессии, прогресс в шторке), сбой —
+    // фолбэк внешним браузером; прежде клик просто молчал.
+    // duopulse-272 (жалоба «нажимаю скачать — никакой реакции, а файл
+    // скачался»): видимый старт (LENGTH_LONG) + отслеживание финала —
+    // DownloadManager молчит внутри приложения, итог докладывается тостом
+    // (завершена/не удалась), см. watchDownload.
+    wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+      val a = MainActivity.current
+      if (a == null) { openInBrowserSafe(url); return@setDownloadListener }
+      try {
+        val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val req = DownloadManager.Request(Uri.parse(url))
+        if (mimeType.isNotEmpty()) req.setMimeType(mimeType)
+        CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
+        if (userAgent.isNotEmpty()) req.addRequestHeader("User-Agent", userAgent)
+        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+        req.setTitle(name)
+        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        val dm = a.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val id = dm.enqueue(req)
+        Toast.makeText(a, "Загрузка началась: $name", Toast.LENGTH_LONG).show()
+        watchDownload(a, dm, id, name)
+      } catch (e: Exception) {
+        Log.d(TAG, "download-fallback: $url ${e.message}")
+        openInBrowserSafe(url)
+      }
+    }
+    // duopulse-134: кнопка «на весь экран» YouTube — без WebChromeClient
+    // fullscreen не работает вовсе; консоль — хук DPURL (onConsole своей
+    // вкладки); прогресс — полоса шапки (duopulse-145), только активной
+    wv.webChromeClient = MobileFullscreen.chromeClient(act, wv, { msg -> onConsole(msg, wv) }) { p ->
+      if (wv !== webView) return@chromeClient
+      progress?.let { it.progress = p }
+      if (p >= 100) progress?.visibility = View.GONE
+    }
+    // duopulse-290: долгое нажатие на ссылку — меню браузера («Открыть в
+    // новой вкладке» / копировать / системный браузер): жест, которым в
+    // Chrome открывают вторую страницу, не уходя с текущей. Адрес берём
+    // requestFocusNodeHref (асинхронно, знает и картинку-ссылку — hitTest
+    // отдаёт для неё src, не href); press на тексте/пустом месте клиент не
+    // забирает — выделение и «Перевести» ветки живут как жили.
+    var downX = 0
+    var downY = 0
+    wv.setOnTouchListener { _, ev ->
+      if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+        downX = ev.x.toInt()
+        downY = ev.y.toInt()
+      }
+      false
+    }
+    wv.setOnLongClickListener { v ->
+      val w = v as? WebView ?: return@setOnLongClickListener false
+      val hr = w.hitTestResult
+      val isLink = hr.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+        hr.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+      if (!isLink) return@setOnLongClickListener false
+      val h = android.os.Handler(android.os.Looper.getMainLooper()) { m ->
+        val url = m.data?.getString("url")
+        if (!url.isNullOrEmpty() && w === webView) showLinkMenu(act, w, url, downX, downY)
+        true
+      }
+      w.requestFocusNodeHref(android.os.Message.obtain(h))
+      true
+    }
+
+    wv.layoutParams = FrameLayout.LayoutParams(
+      FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+    // duopulse-218: щит window-visibility — фоновая музыка оверлея
+    MobileMediaHelper.shield(wv)
+    // duopulse-236: видео-результаты выдачи Google — во встроенный плеер
+    installGoogleVideo(wv)
+    // duopulse-250: мета «установить как приложение» — слушатель probe с
+    // document-start (пейлоад идемпотентен; поздний фолбэк — onPageFinished)
+    installWebappMeta(wv)
+    installPageVideo(wv) // duopulse-294: адрес видео страницы (Instagram-эмбед)
+    // duopulse-285: navigator.platform как у Chrome — вход Google читает
+    installChromePlatform(wv)
+    return WebTab(++tabSeq, wv, client, external = external)
+  }
+
+  /** Меню долгого нажатия на ссылку (duopulse-290, жест Chrome): открыть в
+   *  новой вкладке / копировать / системный браузер. Показ у точки касания
+   *  (нижняя половина экрана — лист поднимается над пальцем). */
+  private fun showLinkMenu(act: MainActivity, wv: WebView, url: String, x: Int, y: Int) {
+    auxMenu?.dismiss()
+    val popup = menuPopup(
+      act,
+      listOf(
+        "⧉  Открыть в новой вкладке" to { openInNewTab(act, url) },
+        "⧉  Копировать ссылку" to { copyUrl(act, url) },
+        "↗  Открыть в браузере" to { openInBrowser(act, url) }
+      )
+    ) { auxMenu = null }
+    auxMenu = popup
+    val loc = IntArray(2)
+    wv.getLocationInWindow(loc)
+    if (y > wv.height / 2) {
+      popup.showAtLocation(wv, Gravity.BOTTOM or Gravity.START, loc[0] + x, wv.height - y)
+    } else {
+      popup.showAtLocation(wv, Gravity.TOP or Gravity.START, loc[0] + x, loc[1] + y)
+    }
+  }
+
+  /** Всплывающий список пунктов (стиль .m-menu ветки: elevated-фон, рамка
+   *  акцента, ripple по строкам): «⋮»-меню, меню ссылки, папка строки
+   *  закладок. Выбор пункта закрывает список и исполняет действие. */
+  private fun menuPopup(
+    act: MainActivity,
+    items: List<Pair<String, () -> Unit>>,
+    onDismiss: () -> Unit
+  ): PopupWindow {
+    val dp = { v: Int -> (v * act.resources.displayMetrics.density).toInt() }
+    val list = LinearLayout(act)
+    list.orientation = LinearLayout.VERTICAL
+    list.setPadding(dp(6), dp(6), dp(6), dp(6))
+    list.background = GradientDrawable().apply {
+      cornerRadius = dp(16).toFloat()
+      setColor(Color.parseColor("#1d282b")) // --bg-elevated
+      setStroke(dp(1), Color.argb(64, 189, 254, 79)) // рамка .m-menu
+    }
+    // ripple-подсветка пунктов — как у кнопок приложения
+    val ripple = TypedValue().let {
+      act.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
+      it.resourceId
+    }
+    lateinit var popup: PopupWindow
+    for ((label, action) in items) {
+      val row = TextView(act)
+      row.text = label
+      row.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
+      row.textSize = 15f
+      row.gravity = Gravity.CENTER_VERTICAL
+      row.setPadding(dp(12), dp(11), dp(12), dp(11))
+      row.setBackgroundResource(ripple)
+      row.setOnClickListener {
+        popup.dismiss()
+        action()
+      }
+      list.addView(row, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+    popup = PopupWindow(list, LinearLayout.LayoutParams.WRAP_CONTENT,
+      LinearLayout.LayoutParams.WRAP_CONTENT, true)
+    popup.setBackgroundDrawable(ColorDrawable())
+    popup.isOutsideTouchable = true
+    popup.elevation = dp(8).toFloat()
+    popup.setOnDismissListener { onDismiss() }
+    return popup
+  }
+
+  /** Строка закладок шапки — данными UI-webview (duopulse-290): хук
+   *  __duopulseBookmarkBar отдаёт массив [{label,url} | {label,group}] — ту
+   *  же модель, что рисует строку под адресом старта (duopulse-219); пустой
+   *  (строка выключена настройкой/закладок нет) — ряд скрыт. Перерисовка
+   *  только по изменению JSON. */
+  private fun refreshBookmarkBar() {
+    val tw = MainActivity.tauriWebView ?: return
+    // заодно просим UI перечитать стор: ☆ и меню пишут закладки прямо в Core
+    // (JNI), события history:changed нет — перерисовка строки старта пингует
+    // оверлей, второй проход приходит уже со свежим списком (дедуп по JSON
+    // гасит цикл)
+    tw.evaluateJavascript(
+      "(function(){window.__duopulseBookmarkBarRefresh && window.__duopulseBookmarkBarRefresh();" +
+        "return window.__duopulseBookmarkBar ? window.__duopulseBookmarkBar() : null})()"
+    ) { v ->
+      if (v.isEmpty() || v == "null" || v == bmBarJson) return@evaluateJavascript
+      bmBarJson = v
+      try {
+        renderBookmarkBar(org.json.JSONArray(v))
+      } catch (e: Exception) {
+        Log.d(TAG, "bm-bar: ${e.message}")
+      }
+    }
+  }
+
+  /** Нарисовать строку закладок шапки — ЗЕРКАЛО чипов .m-bmbar старта
+   *  (duopulse-294, жалоба «меню закладок на страницах не такое, как на
+   *  старте — сделай одинаковым»; прежде голый текст 13sp): значок-бейдж
+   *  18dp (буква цветом домена, поверх — фавикон сайта), подпись 12sp с
+   *  потолком ширины, пилюля с рамкой --bg-warm-2; закладка без названия —
+   *  чип-значок без подписи; папка — линейная иконка цветом акцента + имя.
+   *  Тап по чипу — переход в текущей вкладке (duopulse-290), по папке —
+   *  экран закладок в группе; long-press чипа — меню закладки старта. */
+  private fun renderBookmarkBar(items: org.json.JSONArray) {
+    val line = bmLine ?: return
+    val a = MainActivity.current ?: return
+    val dp = { v: Int -> (v * a.resources.displayMetrics.density).toInt() }
+    line.removeAllViews()
+    for (i in 0 until items.length()) {
+      val o = items.optJSONObject(i) ?: continue
+      val url = o.optString("url", "")
+      val group = if (o.has("group")) o.optInt("group", -1) else -1
+      val label = o.optString("label", "").trim()
+      if (label.isEmpty() && url.isEmpty()) continue
+      val iconOnly = o.optBoolean("iconOnly", false)
+      val chip = LinearLayout(a)
+      chip.orientation = LinearLayout.HORIZONTAL
+      chip.gravity = Gravity.CENTER_VERTICAL
+      chip.setPadding(dp(10), dp(4), dp(10), dp(4))
+      // :active (opacity .8) у старта — здесь ripple поверх пилюли
+      val shape = GradientDrawable().apply {
+        cornerRadius = dp(999).toFloat()
+        setColor(Color.parseColor("#1d282b")) // --bg-elevated
+        setStroke(dp(1), Color.parseColor("#555138")) // --bg-warm-2, как .m-bmbar-chip
+      }
+      val mask = GradientDrawable().apply { setColor(Color.WHITE) }
+      chip.background = android.graphics.drawable.RippleDrawable(
+        android.content.res.ColorStateList.valueOf(Color.argb(51, 255, 255, 255)), shape, mask)
+      var iconSize = 18
+      if (group >= 0) {
+        iconSize = 13
+        chip.addView(FolderIcon(a), LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(6) })
+      } else {
+        chip.addView(bmBadgeView(a, label, o), LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) })
+      }
+      if (!iconOnly) {
+        val text = TextView(a)
+        text.text = label
+        text.contentDescription = label
+        text.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
+        text.textSize = 12f
+        text.setSingleLine()
+        text.ellipsize = android.text.TextUtils.TruncateAt.END
+        // потолок чипа 150px (border-box) минус поля, рамка, значок и зазор
+        text.maxWidth = dp(150 - 22 - iconSize - 6)
+        chip.addView(text)
+      }
+      chip.setOnClickListener {
+        if (group >= 0) openBookmarkGroup(group) else openUrlInTab(url)
+      }
+      if (group < 0 && url.isNotEmpty()) {
+        chip.setOnLongClickListener {
+          openBookmarkChipMenu(url)
+          true
+        }
+      }
+      line.addView(chip, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+      ).apply { marginEnd = dp(6) })
+    }
+    bmScroll?.visibility = if (line.childCount == 0) View.GONE else View.VISIBLE
+  }
+
+  /** Значок закладки чипа строки (duopulse-294) — перенос bmBadge старта
+   *  (.m-bmbar-badge): фавикон сайта (fav — data-URL из кэша сеанса Core)
+   *  поверх; иконки нет — круг-градиент цветом домена (hue) с буквой. */
+  private fun bmBadgeView(a: MainActivity, label: String, o: org.json.JSONObject): View {
+    val badge = FrameLayout(a)
+    val favBmp = o.optString("fav", "").takeIf { it.startsWith("data:image/") }?.let(::decodeDataUrl)
+    val letter = TextView(a)
+    letter.text = o.optString("letter", "•")
+    letter.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10f)
+    letter.setTextColor(Color.WHITE)
+    letter.gravity = Gravity.CENTER
+    letter.includeFontPadding = false
+    if (favBmp == null) {
+      val hue = o.optDouble("hue", 0.0).toFloat()
+      letter.background = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(hsl(hue, 0.46f, 0.46f), hsl(hue, 0.46f, 0.33f)),
+      ).apply { shape = GradientDrawable.OVAL }
+      badge.addView(letter, FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    } else {
+      val iv = android.widget.ImageView(a)
+      iv.setImageBitmap(favBmp)
+      iv.scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+      iv.contentDescription = label
+      badge.addView(iv, FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+    return badge
+  }
+
+  /** HSL → ARGB (цвет бейджа: hsl(hue 46% 46%) старта). */
+  private fun hsl(h: Float, s: Float, l: Float): Int =
+    androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(h, s, l))
+
+  /** data-URL иконки → Bitmap (data:image/png;base64,…); не удалось — null
+   *  (чип останется с бейджем-буквой). */
+  private fun decodeDataUrl(data: String): android.graphics.Bitmap? = try {
+    val b64 = data.substringAfter("base64,", "")
+    if (b64.isEmpty()) null
+    else {
+      val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+      android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+  } catch (e: Exception) {
+    null
+  }
+
+  /** Long-press чипа строки закладок (duopulse-294): то же меню, что у чипа
+   *  старта (duopulse-268: открыть в новой вкладке / переименовать /
+   *  удалить) — хук __duopulseBookmarkMenu UI-webview; оверлей прячется,
+   *  «назад» вернёт к странице (как папка и «Закладки»). Закладки в модели
+   *  уже нет — оверлей остаётся, строка перечитывается. */
+  private fun openBookmarkChipMenu(url: String) {
+    val tw = MainActivity.tauriWebView ?: return
+    tw.evaluateJavascript(
+      "(window.__duopulseBookmarkMenu ? window.__duopulseBookmarkMenu(${jsonStr(url)}) : false)"
+    ) { opened ->
+      if (opened == "true") hide() else refreshBookmarkBar()
+    }
+  }
+
+  /** Иконка папки строки закладок (duopulse-294) — перенос SVG
+   *  .m-bmbar-folder старта (viewBox 16, контур 1.5, цвет акцента), корпус
+   *  13dp. */
+  private class FolderIcon(act: Context) : View(act) {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+      style = android.graphics.Paint.Style.STROKE
+      strokeJoin = android.graphics.Paint.Join.ROUND
+      strokeCap = android.graphics.Paint.Cap.ROUND
+      color = Color.parseColor("#BDFE4F") // --accent-neon
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+      val box = 13f * resources.displayMetrics.density
+      c.save()
+      c.scale(box / 16f, box / 16f)
+      paint.strokeWidth = 1.5f // юниты viewBox
+      val p = android.graphics.Path()
+      p.moveTo(1.8f, 4.2f)
+      p.rCubicTo(0f, -0.6f, 0.5f, -1.1f, 1.1f, -1.1f)
+      p.rLineTo(3f, 0f)
+      p.rLineTo(1.4f, 1.6f)
+      p.rLineTo(5.8f, 0f)
+      p.rCubicTo(0.6f, 0f, 1.1f, 0.5f, 1.1f, 1.1f)
+      p.rLineTo(0f, 6.9f)
+      p.rCubicTo(0f, 0.6f, -0.5f, 1.1f, -1.1f, 1.1f)
+      p.rLineTo(-10.2f, 0f)
+      p.rCubicTo(-0.6f, 0f, -1.1f, -0.5f, -1.1f, -1.1f)
+      p.close()
+      c.drawPath(p, paint)
+      c.restore()
+    }
   }
 
   /** Мост «страница → Core» автозаполнения (duopulse-166): пейлоад нашёл
@@ -2478,7 +3245,8 @@ object MobileWebHelper {
           if (u.isEmpty() || p.isEmpty()) return@runOnUiThread
           if (u.length > MAX_USER || p.length > MAX_PASS) return@runOnUiThread
           // доверенный URL: SPA-хук держит pageUrl свежее wv.url
-          val url = if (pageUrl.startsWith("http")) pageUrl else (wv.url ?: "")
+          val c = clientOf(wv)
+          val url = if (c != null && c.pageUrl.startsWith("http")) c.pageUrl else (wv.url ?: "")
           if (!url.startsWith("http")) return@runOnUiThread
           MobilePassNative.report(u, p, url, wv.title ?: "")
         } catch (e: Exception) {
@@ -2715,6 +3483,149 @@ object MobileWebHelper {
     }
   }
 
+  /** Регистрация пейлоада адреса видео страницы (duopulse-294): только
+   *  документы Instagram (хост проверяет и сам скрипт) — наблюдатель вешается
+   *  с создания документа, <video> эмбеда ловится в момент появления. */
+  private fun installPageVideo(wv: WebView) {
+    try {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+      val js = pageVideoScript(wv)
+      if (js.isEmpty()) return
+      // правило origin — без пути: «https://www.instagram.com/*» WebView
+      // отвергает как invalid (поймано смоуком duopulse-294)
+      WebViewCompat.addDocumentStartJavaScript(
+        wv, js, setOf("https://www.instagram.com", "https://instagram.com"))
+    } catch (e: Exception) {
+      Log.d(TAG, "page-video: document-start не зарегистрирован (${e.message})")
+    }
+  }
+
+  /** Пейлоад assets/duopulse/page-video.js (кэш на процесс). */
+  private var pageVideoJs: String? = null
+
+  private fun pageVideoScript(wv: WebView): String {
+    pageVideoJs?.let { return it }
+    val js = try {
+      wv.context.assets.open("duopulse/page-video.js")
+        .use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (e: Exception) {
+      Log.d(TAG, "page-video: пейлоад не прочитан (${e.message})")
+      ""
+    }
+    pageVideoJs = js
+    return js
+  }
+
+  /** Фолбэк рантайма без DOCUMENT_START_SCRIPT: пейлоад адреса видео после
+   *  загрузки страницы Instagram (идемпотентен — маркер __dpPageVideo; адрес
+   *  пункт меню и «⬇» спросят по требованию). */
+  private fun injectPageVideoLate(wv: WebView, url: String) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    val host = try { Uri.parse(url).host?.lowercase() } catch (e: Exception) { null }
+    if (!MobileInstagram.isInstagramHost(host)) return
+    val js = pageVideoScript(wv)
+    if (js.isEmpty()) return
+    wv.evaluateJavascript(js, null)
+  }
+
+  /** «⬇ Скачать видео» / тап «⬇» на странице Instagram (duopulse-294): адрес
+   *  спрашивает пейлоад (window.__duopulsePageVideo — JSON {url,name,…}),
+   *  файл качает MobilePageVideo в Movies/DuoPulse, ход — пилюлей внизу
+   *  оверлея. Ответ false — не страница Instagram (вызывающий скажет свое). */
+  private fun startPageVideoDownload(wv: WebView): Boolean {
+    val act = MainActivity.current ?: return false
+    if (!MobileInstagram.isInstagramHost(Uri.parse(wv.url ?: "").host)) return false
+    if (pageVideoBusy) {
+      Toast.makeText(act, "⬇ Видео уже качается", Toast.LENGTH_SHORT).show()
+      return true
+    }
+    wv.evaluateJavascript(
+      "(function(){try{return window.__duopulsePageVideo?window.__duopulsePageVideo():''}catch(e){return ''}})()"
+    ) { v ->
+      // результат evaluateJavascript — JSON-литерал строки: снимаем кавычки
+      val raw = try { org.json.JSONTokener(v).nextValue() as? String } catch (e: Exception) { null }
+      val info = raw?.takeIf { it.isNotEmpty() }?.let { s ->
+        try { org.json.JSONObject(s) } catch (e: Exception) { null }
+      }
+      val videoUrl = info?.optString("url", "")?.takeIf { it.startsWith("https://") }
+      if (info == null || videoUrl == null) {
+        Toast.makeText(act, "На этой странице нет видео для скачивания", Toast.LENGTH_SHORT).show()
+        return@evaluateJavascript
+      }
+      pageVideoBusy = true
+      pageVideoStatus("⬇ Качаю видео…", 0)
+      Log.d(TAG, "page-video: качаю ${videoUrl.take(80)}…")
+      MobilePageVideo.download(act, videoUrl, info.optString("name", ""), { done, total ->
+        pageVideoStatus(pageVideoProgress(done, total), 0)
+      }) { r ->
+        pageVideoBusy = false
+        r.onSuccess { place ->
+          Log.d(TAG, "page-video: сохранено $place")
+          pageVideoStatus("⬇ Сохранено: $place", 6000)
+        }.onFailure { e ->
+          Log.d(TAG, "page-video: не удалось (${e.message})")
+          pageVideoStatus("⬇ Не получилось: ${e.message ?: "ошибка сети"}", 6000)
+        }
+      }
+    }
+    return true
+  }
+
+  /** Строка хода загрузки: «⬇ Видео: 45% · 6.3 из 14.0 МБ» (размер не назван —
+   *  сколько ушло). */
+  private fun pageVideoProgress(done: Long, total: Long): String {
+    val mb = { b: Long -> String.format(java.util.Locale.US, "%.1f", b / 1048576.0) }
+    return if (total > 0) {
+      val pct = (done * 100 / total).coerceIn(0, 100)
+      "⬇ Видео: $pct% · ${mb(done)} из ${mb(total)} МБ"
+    } else {
+      "⬇ Видео: ${mb(done)} МБ"
+    }
+  }
+
+  /** Пилюля статуса загрузки внизу оверлея (как баннер «установить как
+   *  приложение»): autoHideMs > 0 — погасить через столько (итог). */
+  private fun pageVideoStatus(text: String, autoHideMs: Long) {
+    val ov = overlay ?: return
+    val act = MainActivity.current ?: return
+    pageVideoHide?.let { ov.removeCallbacks(it) }
+    pageVideoHide = null
+    var pill = pageVideoPill
+    if (pill == null || pill.parent !== ov) {
+      val dp = { v: Int -> (v * act.resources.displayMetrics.density).toInt() }
+      val made = TextView(act)
+      made.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
+      made.textSize = 13f
+      made.maxLines = 2
+      made.setPadding(dp(14), dp(8), dp(14), dp(8))
+      made.background = GradientDrawable().apply {
+        cornerRadius = dp(18).toFloat()
+        setColor(Color.parseColor("#1d282b")) // --bg-elevated
+        setStroke(dp(1), Color.argb(64, 189, 254, 79)) // рамка .m-menu
+      }
+      made.elevation = dp(8).toFloat()
+      ov.addView(
+        made,
+        FrameLayout.LayoutParams(
+          FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+          Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) },
+      )
+      pill = made
+      pageVideoPill = made
+    }
+    pill.text = text
+    pill.visibility = View.VISIBLE
+    if (autoHideMs > 0) {
+      val hide = Runnable { pill.visibility = View.GONE }
+      pageVideoHide = hide
+      ov.postDelayed(hide, autoHideMs)
+    }
+  }
+
+  private var pageVideoBusy = false
+  private var pageVideoPill: TextView? = null
+  private var pageVideoHide: Runnable? = null
+
   /** Фолбэк рантайма без DOCUMENT_START_SCRIPT: пейлоад меты после загрузки
    *  (идемпотентен — маркер __dpWebappMeta; probe из install самодостаточен,
    *  подпись пункта меню — единственный потребитель «раннего» старта). */
@@ -2775,4 +3686,24 @@ object MobileWebHelper {
     wv.evaluateJavascript(
       "window.__duopulsePageTranslate && window.__duopulsePageTranslate.begin()", null)
   }
-}
+}/*
+ * duopulse-290 — ВКЛАДКИ web-оверлея и строка закладок шапки (жалоба «в
+ * мобильной версии не могу открыть несколько вкладок, и если зашёл на
+ * страницу — нет меню закладок сверху, они только при старте»):
+ *  - страницы — вкладки: каждая в своём WebView (createWebTab), состояние
+ *    документа — в клиенте TabClient; активная видна, фоновые GONE и на
+ *    паузе. Лист вкладок стартового экрана (src/mobile/tabs.ts) показывает
+ *    и видео, и страницы: зеркало ходит хуком __duopulseWebTabs в
+ *    UI-webview, выбор/закрытие — команды mobile_web_select /
+ *    mobile_web_close_tab;
+ *  - каждый open() — новая вкладка (кроме пустой активной), «⌂ домой» только
+ *    прячет оверлей (прежде разбирал: страницы гибли), системный «назад» по
+ *    исчерпании истории закрывает вкладку, последняя — оверлей;
+ *  - долгое нажатие на ссылку — «Открыть в новой вкладке», «⋮» — «Новая
+ *    вкладка»; вкладка извне (картинка из системы, приложение-ярлык) при
+ *    закрытии с живыми соседями соседа не показывает — оверлей прячется, как
+ *    прежде закрывался;
+ *  - строка закладок — третий ряд шапки: та же модель, что у строки под
+ *    адресом старта (duopulse-219), данными хука __duopulseBookmarkBar.
+ */
+

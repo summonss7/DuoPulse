@@ -8,6 +8,12 @@
 // (child-webview) на Android недоступен — вкладки это iframe, не-YouTube
 // адреса по-прежнему уходят в системный браузер (X-Frame-Options).
 //
+// Web-вкладки (duopulse-290, жалоба «не могу открыть несколько вкладок»):
+// страницы web-оверлея (MobileWebHelper) — тоже вкладки, но их WebView
+// живут в Kotlin; здесь лишь зеркало webTabs для листа и бейджа (хук
+// __duopulseWebTabs / команда mobile_web_tabs; тап и ✕ — mobile_web_select
+// и mobile_web_close_tab).
+//
 // Сессия живёт в localStorage (duopulse.mobile.tabs): список videoId/title +
 // индекс активной; пишется на каждое изменение, в инкогнито не пишется и при
 // входе в инкогнито стирается (не оставлять следов, карточка 096). Рестарт
@@ -121,6 +127,58 @@ export function planOpen(hasActive: boolean, newTab: boolean): "replace" | "crea
   return hasActive && !newTab ? "replace" : "create";
 }
 
+// ── web-вкладки (duopulse-290) ─────────────────────────────────────────────
+
+/** Вкладка web-оверлея в зеркале листа: WebView страниц живёт в Kotlin
+ *  (MobileWebHelper), здесь — только подпись и адрес для строки листа. */
+export interface WebTabInfo {
+  id: number;
+  title: string;
+  url: string;
+}
+
+/** Разбор списка web-вкладок (хук __duopulseWebTabs / mobile_web_tabs —
+ *  массив или JSON-строка): мусор и не-массив — пусто, битые id и дубли
+ *  выкидываются, длины режутся. */
+export function parseWebTabs(raw: unknown): WebTabInfo[] {
+  let v: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(v)) return [];
+  const out: WebTabInfo[] = [];
+  const seen = new Set<number>();
+  for (const t of v) {
+    if (!t || typeof t !== "object") continue;
+    const o = t as Record<string, unknown>;
+    const id = o.id;
+    if (typeof id !== "number" || !Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      title: String(o.title ?? "").slice(0, 200),
+      url: String(o.url ?? "").slice(0, 2000),
+    });
+  }
+  return out;
+}
+
+/** Подпись web-вкладки в листе: заголовок страницы → хост → адрес (страница
+ *  без title, about:blank — «…»). */
+export function webTabLabel(tab: WebTabInfo): string {
+  const title = tab.title.trim();
+  if (title) return title;
+  try {
+    return new URL(tab.url).host || tab.url;
+  } catch {
+    return tab.url || "…";
+  }
+}
+
 /** Закрытые вкладки — стек «Восстановить вкладку» (duopulse-156: паритет с
  *  пунктом меню десктопа): LIFO, потолок как у вкладок; выход из инкогнито
  *  (closeAll) чистит стек вместе с вкладками. */
@@ -149,6 +207,13 @@ export interface TabsHost {
   isPrivate: () => boolean;
   /** Активная вкладка сменилась (null — вкладок нет: стартовый экран). */
   onActive: (tab: MobileTab | null) => void;
+  /** Web-вкладки оверлея (duopulse-290): показать вкладку / закрыть по id /
+   *  закрыть все — команды Kotlin (mobile_web_select, mobile_web_close_tab,
+   *  mobile_web_close); необязательные — тестам и десктопной сборке хватает
+   *  видео-вкладок. */
+  selectWeb?: (id: number) => void;
+  closeWeb?: (id: number) => void;
+  closeWebAll?: () => void;
 }
 
 /** Снимок для e2e-стендов (window.__duopulseMobileTabs). */
@@ -159,6 +224,8 @@ export interface TabsSnapshot {
   switcherOpen: boolean;
   /** Есть ли что восстановить (пункт «Восстановить вкладку», duopulse-156). */
   canReopen: boolean;
+  /** Web-вкладки оверлея — зеркало (duopulse-290). */
+  webTabs: WebTabInfo[];
 }
 
 export class MobileTabs {
@@ -169,6 +236,8 @@ export class MobileTabs {
   private seq = 0;
   /** Стек закрытых вкладок («Восстановить вкладку», duopulse-156). */
   private closed: { videoId: string; title: string }[] = [];
+  /** Зеркало web-вкладок оверлея (duopulse-290), см. setWebTabs. */
+  private webTabs: WebTabInfo[] = [];
 
   /** Кнопка в шапке с бейджем количества и лист-переключатель. */
   private readonly btn: HTMLButtonElement;
@@ -216,8 +285,10 @@ export class MobileTabs {
     (window as unknown as { __duopulseMobileTabs?: () => unknown }).__duopulseMobileTabs = () => this.snapshot();
   }
 
+  /** Всего вкладок: видео + страницы web-оверлея (бейдж и хук шапки считают
+   *  все — duopulse-290). */
   get count(): number {
-    return this.order.length;
+    return this.order.length + this.webTabs.length;
   }
 
   get active(): MobileTab | null {
@@ -357,6 +428,7 @@ export class MobileTabs {
     this.persist();
     this.renderBadge();
     this.host.onActive(null);
+    this.host.closeWebAll?.(); // страницы оверлея — тоже (duopulse-290)
   }
 
   /** Есть ли закрытая вкладка для восстановления (меню «⋮», duopulse-156). */
@@ -393,6 +465,25 @@ export class MobileTabs {
     }
     this.activate(saved.tabs.length ? this.order[Math.min(saved.active, this.order.length - 1)] : this.order[0]);
     if (this.order.length) this.host.note(t("Восстановлено вкладок: {n}", { n: this.order.length }));
+  }
+
+  /** Зеркало web-вкладок оверлея (duopulse-290): Kotlin шлёт состав хуком
+   *  __duopulseWebTabs / отдаёт mobile_web_tabs. Тот же список ничего не
+   *  трогает (бейдж не перезаписывается — лишнего пинга шапке нет); открытый
+   *  лист перерисовывается, опустевший целиком — закрывается. */
+  setWebTabs(list: WebTabInfo[]): void {
+    const same =
+      list.length === this.webTabs.length &&
+      list.every((w, i) => {
+        const prev = this.webTabs[i];
+        return prev.id === w.id && prev.title === w.title && prev.url === w.url;
+      });
+    if (same) return;
+    this.webTabs = list;
+    this.renderBadge();
+    if (!this.switcherOpen) return;
+    if (!this.order.length && !list.length) this.setSwitcher(false);
+    else this.renderSwitcher();
   }
 
   /** Показать/спрятать контент вкладок (просмотрщик PDF поверх). */
@@ -448,9 +539,10 @@ export class MobileTabs {
   }
 
   private renderBadge(): void {
-    this.badge.textContent = String(this.order.length || "");
-    this.badge.hidden = this.order.length === 0;
-    this.btn.title = this.order.length ? t("Вкладки ({n})", { n: this.order.length }) : t("Вкладки");
+    const total = this.count;
+    this.badge.textContent = String(total || "");
+    this.badge.hidden = total === 0;
+    this.btn.title = total ? t("Вкладки ({n})", { n: total }) : t("Вкладки");
   }
 
   /** Открыть лист вкладок извне (duopulse-210: кнопка вкладок шапки
@@ -489,6 +581,30 @@ export class MobileTabs {
       row.append(main, del);
       rows.push(row);
     }
+    // duopulse-290: страницы web-оверлея — те же строки листа; тап —
+    // показать вкладку (команда Kotlin), ✕ — закрыть
+    for (const w of this.webTabs) {
+      const row = document.createElement("div");
+      row.className = "m-tabs-row m-tabs-web";
+      row.dataset.webId = String(w.id);
+      const main = document.createElement("button");
+      main.type = "button";
+      main.className = "m-tabs-main";
+      main.textContent = `🌐 ${webTabLabel(w)}`;
+      main.addEventListener("click", () => {
+        this.setSwitcher(false);
+        this.host.selectWeb?.(w.id);
+      });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "m-tabs-del";
+      del.title = t("Закрыть вкладку");
+      del.setAttribute("aria-label", t("Закрыть вкладку"));
+      del.textContent = "✕";
+      del.addEventListener("click", () => this.host.closeWeb?.(w.id));
+      row.append(main, del);
+      rows.push(row);
+    }
     if (!rows.length) {
       const empty = document.createElement("p");
       empty.className = "m-bm-empty";
@@ -500,7 +616,7 @@ export class MobileTabs {
 
   private snapshot(): TabsSnapshot {
     return {
-      count: this.order.length,
+      count: this.count,
       activeVideoId: this.active?.videoId ?? null,
       tabs: this.order.map((id) => {
         const m = this.meta.get(id)!;
@@ -509,6 +625,7 @@ export class MobileTabs {
       }),
       switcherOpen: this.switcherOpen,
       canReopen: this.closed.length > 0,
+      webTabs: this.webTabs.map((w) => ({ ...w })),
     };
   }
 

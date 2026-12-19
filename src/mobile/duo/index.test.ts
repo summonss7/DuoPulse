@@ -250,3 +250,75 @@ describe("MobileDuo: субтитры всегда включены + прави
     }, 1500);
   });
 });
+
+describe("MobileDuo: ручная дорожка прежде авто (duopulse-288)", () => {
+  /** ErlMXIe8R3I: авто-английская первой, ручная — «en-US» (живой ответ 19.12.2026). */
+  const antidotePlayer = {
+    videoDetails: { videoId: "ErlMXIe8R3I", title: "Anne Bloom - Antidote" },
+    playabilityStatus: { status: "OK" },
+    captions: {
+      playerCaptionsTracklistRenderer: {
+        captionTracks: [
+          { languageCode: "en", kind: "asr", baseUrl: "https://x/tt?lang=en", name: { simpleText: "English (auto-generated)" }, isTranslatable: true },
+          { languageCode: "en-US", baseUrl: "https://x/tt?lang=en-US", name: { simpleText: "English (United States)" }, isTranslatable: true },
+        ],
+        translationLanguages: [{ languageCode: "ru" }],
+        audioTracks: [],
+      },
+    },
+  };
+
+  const makeAntidoteDuo = () => {
+    const fetched: string[] = [];
+    const gtx: Array<{ from: string; to: string }> = [];
+    const invoke: DuoInvoke = (cmd, args) => {
+      if (cmd === "duo_yt_player") return Promise.resolve(antidotePlayer);
+      if (cmd === "duo_fetch_cues") {
+        fetched.push(String((args as { url: string }).url));
+        return Promise.resolve({ status: 200, cues: [{ startMs: 0, endMs: 900, text: "antidote" }] });
+      }
+      if (cmd === "duo_translate_texts") {
+        const a = args as { from: string; to: string; texts: string[] };
+        gtx.push({ from: a.from, to: a.to });
+        return Promise.resolve(a.texts.map((t) => `✓${t}`));
+      }
+      return Promise.resolve({});
+    };
+    return { ...makeDuo(invoke), fetched, gtx };
+  };
+
+  it("свежий профиль: основа — ручная en-US, тело качается у неё, перевод gtx идёт с первичного подтега en", async () => {
+    localStorage.clear();
+    const { duo, fetched, gtx } = makeAntidoteDuo();
+    await duo.open("ErlMXIe8R3I");
+    expect(duo.currentSettings.originalId).toBe("yt:en-US"); // не yt:en:asr первой дорожкой
+    await vi.waitFor(() => expect(gtx.length).toBe(1), 1500);
+    expect(fetched[0]).toContain("lang=en-US"); // cue — ручной дорожки
+    expect(gtx[0]).toEqual({ from: "en", to: "ru" }); // источник «en-US» → gtx ждёт базовый код
+  });
+
+  it("сохранённый АВТО-оригинал прошлого видео не залипает: заменяется ручной того же языка", async () => {
+    localStorage.clear();
+    // прежний дефолт оставил в профиле авто-английскую — без правки id «жив»
+    localStorage.setItem(
+      "duopulse.duo.mobile.v1",
+      JSON.stringify({ enabled: true, originalId: "yt:en:asr", translation: "auto" }),
+    );
+    const { duo, fetched } = makeAntidoteDuo();
+    await duo.open("ErlMXIe8R3I");
+    expect(duo.currentSettings.originalId).toBe("yt:en-US");
+    await vi.waitFor(() => expect(fetched.length).toBeGreaterThan(0), 1500);
+    expect(fetched[0]).toContain("lang=en-US");
+  });
+
+  it("сохранённый РУЧНОЙ выбор не трогается: ручная иного/этого языка живёт как выбрал пользователь", async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "duopulse.duo.mobile.v1",
+      JSON.stringify({ enabled: true, originalId: "yt:en-US", translation: "none" }),
+    );
+    const { duo } = makeAntidoteDuo();
+    await duo.open("ErlMXIe8R3I");
+    expect(duo.currentSettings.originalId).toBe("yt:en-US");
+  });
+});

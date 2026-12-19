@@ -108,6 +108,7 @@ import { installAppMenu } from "./appmenu";
 import { installAudioBalance } from "./audio-balance";
 import { installPopupShim } from "./popup-shim";
 import { installSandboxDownloads } from "./sandbox-downloads";
+import { instagramHost, redirectInstagram } from "./instagram-embed";
 import { installPasswordFill } from "./passwords-fill";
 import { installSubsDownload } from "./download-subs";
 import { lastDuoEnabled, preferredLangs } from "./defaults";
@@ -136,6 +137,17 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
     (location.hostname === "localhost" && location.port === "5173")
   )
     return;
+  // Instagram без входа (duopulse-294): публикация, открытая извне, и
+  // share-ссылки — страница-эмбед (показывает ролик без login-стены, адрес
+  // файла берёт прямой путь загрузки). Самый ранний момент — до установок
+  // бандла; не-Instagram модуль отсекает одним сравнением хоста.
+  if (instagramHost(location.hostname)) {
+    void redirectInstagram({
+      href: location.href,
+      referrer: document.referrer,
+      replace: (url) => location.replace(url),
+    });
+  }
   // Поканальный баланс 5.1/7.1 (duopulse-204): включается настройкой «Звук»;
   // до включения пассивен (звук страниц не трогаем). Ставится и в топ, и во
   // фреймы плееров (embed-агент ниже — только пересылка субтитров).

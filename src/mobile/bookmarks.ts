@@ -29,7 +29,7 @@
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark } from "../bridge";
 import { MAX_GROUP_DEPTH, groupPath, groupTreeOrder } from "../chrome/groups-tree";
-import { bmBarModel, badgeHue, badgeHost, badgeLetter, applyFavicon } from "../chrome/bmbar";
+import { applyFavicon, badgeHue, badgeHost, badgeLetter, bmBarModel, faviconCached, warmFavicon } from "../chrome/bmbar";
 import { t } from "../i18n";
 
 /** Значок закладки (duopulse-235): бейдж-буква цветом домена, поверх —
@@ -103,6 +103,53 @@ export function folderRowsForView(
   };
   addKids(sel);
   return ordered.filter((g) => ids.has(g.id));
+}
+
+/** Пункт строки закладок для шапки web-оверлея (duopulse-290, жалоба
+ *  «зашёл на страницу — нет меню закладок сверху, только при старте»): чип с
+ *  url либо папка с id группы. duopulse-294 (жалоба «меню закладок на
+ *  страницах не такое, как на старте — сделай одинаковым»): чип несёт и вид
+ *  значка старта — букву, цвет и фавикон (нативные чипы Kotlin рисуют тем же). */
+export interface BmBarItem {
+  label: string;
+  url?: string;
+  group?: number;
+  /** Закладка без названия — чип-значок без подписи (как .m-bmbar-icon старта). */
+  iconOnly?: boolean;
+  /** Цвет бейджа-буквы (hue, как bmBadge старта). */
+  hue?: number;
+  /** Буква бейджа. */
+  letter?: string;
+  /** Фавикон сайта (data-URL из кэша сеанса) — есть в кэше, иначе бейдж-буква. */
+  fav?: string;
+}
+
+/** Чистая: модель строки → пункты шапки оверлея (чипы, затем папки — тот же
+ *  порядок, что рисует renderBar старта); закладка без названия — чип-значок
+ *  (подпись хостом — только для подсказки/поиска). Модели нет/строка
+ *  выключена — пусто. */
+export function bmBarItems(
+  model: { chips: { url: string; title: string }[]; folders: { id: number; name: string }[] } | null,
+  enabled: boolean,
+): BmBarItem[] {
+  if (!enabled || !model) return [];
+  return [
+    ...model.chips.map((c) => {
+      const host = badgeHost(c.url);
+      const title = c.title.trim();
+      const fav = faviconCached(c.url);
+      const item: BmBarItem = { label: title || hostLabel(c.url), url: c.url };
+      if (!title) item.iconOnly = true;
+      if (!fav) {
+        item.hue = badgeHue(host || c.url);
+        item.letter = badgeLetter(title, host);
+      } else {
+        item.fav = fav;
+      }
+      return item;
+    }),
+    ...model.folders.map((f) => ({ label: f.name, group: f.id })),
+  ];
 }
 
 /** Задержка long-press до старта тяги, мс (как перетаскивание на рабочем
@@ -364,6 +411,7 @@ export class MobileBookmarks {
   async refreshBar(): Promise<void> {
     if (!bmBarEnabled()) {
       this.barRow.hidden = true;
+      this.barModel = null;
       return;
     }
     try {
@@ -379,11 +427,32 @@ export class MobileBookmarks {
       this.renderBar(bmBarModel(groups, defMembers, ung.bookmarks));
     } catch {
       this.barRow.hidden = true; // история недоступна — строку не показываем
+      this.barModel = null;
     }
+  }
+
+  /** Строка закладок данными (duopulse-290): тот же список, что рисует
+   *  renderBar, — его отдаёт хук __duopulseBookmarkBar шапке web-оверлея
+   *  (MobileWebHelper): на открытой странице закладки под рукой, а не только
+   *  на старте. Выключена настройкой или ещё не загружена — пусто. */
+  barItems(): BmBarItem[] {
+    return bmBarItems(this.barModel, bmBarEnabled());
+  }
+
+  /** Меню long-press чипа строки (duopulse-294: long-press чипа шапки
+   *  web-оверлея открывает то же меню, что и у чипа старта, duopulse-268 —
+   *  хук __duopulseBookmarkMenu mobile.ts). Закладка ищется в модели строки;
+   *  ответ — нашлась ли (нет — оверлей остаётся на странице). */
+  openBarMenu(url: string): boolean {
+    const b = this.barChips.find((c) => c.url === url);
+    if (!b) return false;
+    this.openBookmarkMenu(b, false);
+    return true;
   }
 
   private renderBar(model: ReturnType<typeof bmBarModel>): void {
     this.barChips = model.chips; // меню long-press чипа (268) ищет закладку
+    this.barModel = model;
     const chip = (url: string, title: string): HTMLButtonElement => {
       const label = title.trim();
       const el = document.createElement("button");
@@ -425,6 +494,17 @@ export class MobileBookmarks {
       ...model.folders.map((f) => folder(f.id, f.name)),
     );
     this.barRow.hidden = !(model.chips.length > 0 || model.folders.length > 0);
+    // duopulse-294: фавиконы — и в чипы шапки web-оверлея (нативные берут
+    // иконку из того же кэша): прогреть и, когда иконка пришла, попросить
+    // оверлей перерисовать строку (хук __duopulseBookmarkBarPing mobile.ts;
+    // там дедуп по JSON — лишней перерисовки не будет)
+    for (const c of model.chips) {
+      if (faviconCached(c.url)) continue; // иконка уже была в пунктах
+      void warmFavicon(c.url).then((icon) => {
+        if (!icon) return;
+        (window as unknown as { __duopulseBookmarkBarPing?: () => void }).__duopulseBookmarkBarPing?.();
+      });
+    }
   }
 
   /** Показать/спрятать строку под адресом (переключатель меню «⋮»):
@@ -438,7 +518,10 @@ export class MobileBookmarks {
       /* без localStorage — настройка живёт до перезапуска */
     }
     if (on) void this.refreshBar();
-    else this.barRow.hidden = true;
+    else {
+      this.barRow.hidden = true;
+      this.barModel = null;
+    }
   }
 
   /** Открыть экран закладок сразу в группе (тап по папке строки, duopulse-219):
@@ -1092,6 +1175,8 @@ export class MobileBookmarks {
    *  (duopulse-268) ищет закладку по url — без «Перетащить» (тяги на
    *  строке нет). */
   private barChips: { url: string; title: string }[] = [];
+  /** Последняя модель строки (barItems — шапка web-оверлея, duopulse-290). */
+  private barModel: ReturnType<typeof bmBarModel> | null = null;
 
   /** Режим «Перетащить» (duopulse-268): url закладки, чью тягу разрешили
    *  пунктом меню; следующее прикосновение к строке стартует тягу сразу. */

@@ -345,6 +345,21 @@ function faviconOf(host: string, url: string): Promise<string | null> {
   return p;
 }
 
+/** Прогреть фавикон хоста (duopulse-294: строка закладок шапки web-оверлея —
+ *  нативные чипы Kotlin берут иконку из этого же кэша faviconCached);
+ *  data-URL либо null. */
+export function warmFavicon(url: string): Promise<string | null> {
+  const host = favHost(url);
+  return host ? faviconOf(host, url) : Promise.resolve(null);
+}
+
+/** Фавикон хоста из кэша сеанса (без запроса к Core): data-URL, не грелся
+ *  либо иконки нет — undefined. */
+export function faviconCached(url: string): string | undefined {
+  const host = favHost(url);
+  return host ? favMemo.get(host) : undefined;
+}
+
 /** Показать фавикон сайта в значке чипа/строки (duopulse-161): Core разбирает
  * `<link rel=icon>` в HTML страницы (фолбэки /favicon.ico, /apple-touch-icon)
  * и отдаёт data-URL — покрывает сайты без корневого .ico, которых не видел

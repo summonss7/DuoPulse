@@ -27,8 +27,9 @@ pub fn mobile_web_open(url: String, incognito: Option<bool>) -> Result<String, S
     jni_impl::call("open", &url, if incognito.unwrap_or(false) { "1" } else { "" })
 }
 
-/// mobile.web_close: закрыть оверлей и освободить WebView (UI зовёт при
-/// «домой»/закрытии, чтобы не держать страницу в фоне).
+/// mobile.web_close: закрыть оверлей со всеми вкладками и освободить WebView
+/// (UI зовёт «Закрыть все» и входом в инкогнито; «домой» с duopulse-290
+/// оверлей только прячет — страницы живут).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub fn mobile_web_close() -> Result<String, String> {
@@ -45,6 +46,40 @@ pub fn mobile_web_close() -> Result<String, String> {
 #[tauri::command]
 pub fn mobile_web_header_ping() -> Result<String, String> {
     jni_impl::call("headerPing", "", "")
+}
+
+/// mobile.web_tabs: список web-вкладок оверлея JSON-массивом
+/// [{"id","title","url"}] (duopulse-290 — страницы оверлея стали вкладками:
+/// Kotlin держит WebView каждой, лист вкладок старта показывает и видео, и
+/// страницы). Кэш Kotlin-стороны: геттеры WebView — только UI-нить. Стартовый
+/// экран зовёт при загрузке UI-webview — вкладки переживают его перезагрузку.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_web_tabs() -> Result<String, String> {
+    jni_impl::call("listTabs", "", "")
+}
+
+/// mobile.web_select: сделать web-вкладку активной и показать оверлей (строка
+/// листа вкладок старта). id — строковый: поверхность JNI у всех команд
+/// оверлея одна — (Context, String, String) → String.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_web_select(id: String) -> Result<String, String> {
+    if id.trim().is_empty() {
+        return Err("пустой id вкладки".into());
+    }
+    jni_impl::call("selectTab", &id, "")
+}
+
+/// mobile.web_close_tab: закрыть web-вкладку по id (крестик листа старта):
+/// активная уступает соседу, последняя — оверлей разбирается целиком.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_web_close_tab(id: String) -> Result<String, String> {
+    if id.trim().is_empty() {
+        return Err("пустой id вкладки".into());
+    }
+    jni_impl::call("closeTabById", &id, "")
 }
 
 #[cfg(target_os = "android")]

@@ -19,8 +19,11 @@
 //     карточка предписывает именно так) → standalone-режим appMode:
 //     нативной шапки НЕТ в uiautomator-дампе (desc «Меню»/«Адресная строка»
 //     отсутствуют), контент жив по CDP;
-//   - системный «назад» (keyevent 4) закрывает оверлей, приложение живо
-//     (pidof; мёртвая CDP-цель не отвечает);
+//   - системный «назад» (keyevent 4) закрывает appMode-ВКЛАДКУ; модель вкладок
+//     duopulse-290: при живых соседях оверлей ПРЯЧЕТСЯ (сосед не показывается
+//     — внешняя вкладка), сосед-WebView остаётся жив, «мёртвая CDP-цель»
+//     больше не маркер — проверяем спрятанный оверлей (шапка без «Меню»,
+//     стартовый экран с «Настройки»), вкладок меньше, pidof жив;
 //   - повторный запуск интентом — снова сайт в appMode; обычный
 //     mobile_web_open — прежний режим со шапкой (проверка «appMode не
 //     протекает в обычные сессии»).
@@ -475,16 +478,33 @@ try {
   check("appMode: контент жив (CDP, title=dp250)", alive === "dp250", String(alive));
   shot("app-mode");
 
-  // 10) системный «назад» закрывает оверлей, приложение живо
+  // 10) системный «назад» закрывает appMode-ВКЛАДКУ (duopulse-291: модель
+  //     вкладок 290 — при живых соседях закрывается только внешняя вкладка,
+  //     оверлей ПРЯЧЕТСЯ, сосед не показывается; сосед-WebView жив, потому
+  //     «мёртвая CDP-цель» больше не маркер закрытия)
+  const webBefore = JSON.parse(await ui.evalJs(
+    "JSON.stringify(window.__duopulseMobileTabs ? window.__duopulseMobileTabs().webTabs : [])"));
   adb("shell", "input", "keyevent", "4");
   await sleep(1500);
-  const deadEval = await Promise.race([
-    ov.evalJs("1").then(() => "alive").catch(() => "dead"),
-    sleep(3000).then(() => "dead"),
-  ]);
+  // стартовый экран за оверлеем: ждём его маркер в дампе (после hide()
+  // uiautomator может не доспать до idle и отдать пустой/прошлый дамп —
+  // ловушка duopulse-256; пустой дамп не годится как «оверлей спрятан»).
+  // Маркер: «⋮» старта — DOM-кнопка, uiautomator отдаёт её TEXT «Настройки»
+  // (content-desc пуст), в отличие от нативного «⋮» шапки оверлея
+  let backNodes = [];
+  let startShown = false;
+  for (let t = 0; t < 10 && !startShown; t++) {
+    backNodes = dumpNodes(await uiDump());
+    startShown = backNodes.some((n) => n.text === "Настройки"); // старт: «⋮» = text
+    if (!startShown) await sleep(700);
+  }
+  const overlayHidden = !backNodes.some((n) => n.desc === "Меню" || n.desc === "Адресная строка");
+  const webAfter = JSON.parse(await ui.evalJs(
+    "JSON.stringify(window.__duopulseMobileTabs ? window.__duopulseMobileTabs().webTabs : [])"));
   const pid = adb("shell", "pidof", PKG).trim();
-  check("«назад» закрыл оверлей (CDP-цель мертва), приложение живо (pidof)",
-    deadEval === "dead" && pid.length > 0, `eval=${deadEval} pid=${pid ? "есть" : "нет"}`);
+  check("«назад» закрыл appMode-вкладку: оверлей спрятан (сосед не показан, duopulse-290), вкладок меньше, приложение живо",
+    overlayHidden && startShown && webAfter.length === webBefore.length - 1 && pid.length > 0,
+    `оверлей=${overlayHidden ? "спрятан" : "ВИДИМ"} старт=${startShown} webTabs=${webBefore.length}→${webAfter.length} pid=${pid ? "есть" : "нет"}`);
 
   // 11) повторный запуск интентом — снова сайт в appMode
   adb("shell", "am", "start", "-n", `${PKG}/dev.duopulse.mobile.MainActivity`,

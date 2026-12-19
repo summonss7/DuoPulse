@@ -395,6 +395,104 @@ describe("MobileBookmarks: фавикон сайта в значках (duopulse
   });
 });
 
+// ── duopulse-294: строка закладок шапки web-оверлея — зеркало старта ────────
+// Жалоба «меню закладок избранного на страницах не такое, как на стартовой
+// странице — сделай одинаковым»: нативные чипы Kotlin рисуют по пунктам
+// barItems(), потому чип несёт и ВИД значка старта — букву и цвет бейджа,
+// фавикон из кэша сеанса, у закладки без названия — чип-значок без подписи.
+// Фавикон приходит позже модели — строка старта прогревает кэш и пингует
+// оверлей хуком __duopulseBookmarkBarPing; long-press чипа шапки открывает
+// то же меню закладки (openBarMenu → хук __duopulseBookmarkMenu mobile.ts).
+describe("MobileBookmarks: пункты строки для шапки web-оверлея (duopulse-294)", () => {
+  const invokeMock = vi.mocked(invoke);
+  const icon = "data:image/png;base64,BBB";
+  const withIcon = "https://fav294a.example/page";
+  const plain = "https://example.com/x";
+  const list = [
+    bm(withIcon, "С иконкой", 1),
+    bm(plain, "   ", 1),
+  ];
+  const api = () => ({
+    history: {
+      groupList: vi.fn().mockResolvedValue({ groups: [] }),
+      bookmarkList: vi.fn().mockResolvedValue({ bookmarks: list, total: list.length }),
+    },
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    document.body.innerHTML = `
+      <div id="mobile">
+        <div id="mUrlrow"><input id="mOmnibox"><button id="mGo"></button></div>
+        <main class="m-content">
+          <section id="mStart"><p class="m-hint"></p></section>
+        </main>
+      </div>`;
+    invokeMock.mockImplementation((cmd, args) => {
+      if (cmd !== "history_favicon") return Promise.resolve(true);
+      const { url } = (args as { params: { url: string } }).params;
+      return Promise.resolve({ icon: url === withIcon ? icon : null });
+    });
+  });
+
+  afterEach(() => invokeMock.mockReturnValue(Promise.resolve(true)));
+
+  const make = (): MobileBookmarks =>
+    new MobileBookmarks(
+      { currentVideo: () => null, open: () => {}, note: () => {} },
+      api() as unknown as ConstructorParameters<typeof MobileBookmarks>[1],
+    );
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("чип несёт вид значка старта: фавикон из кэша, иначе буква цветом домена; без названия — значок", async () => {
+    // фавикон приходит позже модели — строка прогревает кэш и пингует оверлей
+    // перерисовать (хук __duopulseBookmarkBarPing); «иконки нет» — без пинга
+    const ping = vi.fn();
+    (window as unknown as { __duopulseBookmarkBarPing?: () => void }).__duopulseBookmarkBarPing = ping;
+    const inst = make();
+    await vi.waitFor(() => expect(inst.barItems()[0]?.fav).toBe(icon));
+    expect(ping).toHaveBeenCalledTimes(1);
+    const [fav, untitled] = inst.barItems();
+    expect(fav).toMatchObject({ label: "С иконкой", url: withIcon, fav: icon });
+    expect(fav?.hue).toBeUndefined(); // иконка есть — бейдж-буква не нужна
+    expect(fav?.iconOnly).toBeUndefined();
+    expect(untitled).toEqual({
+      label: "example.com",
+      url: plain,
+      iconOnly: true, // чип-значок без подписи, как .m-bmbar-icon старта
+      hue: expect.any(Number),
+      letter: "E",
+    });
+    delete (window as unknown as { __duopulseBookmarkBarPing?: () => void }).__duopulseBookmarkBarPing;
+  });
+
+  it("перерисовка строки при уже прогретом кэше — без нового пинга", async () => {
+    const ping = vi.fn();
+    (window as unknown as { __duopulseBookmarkBarPing?: () => void }).__duopulseBookmarkBarPing = ping;
+    try {
+      make(); // хост fav294a уже в кэше (предыдущий тест) — иконка была в пунктах сразу
+      await settle();
+      expect(ping).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as { __duopulseBookmarkBarPing?: () => void }).__duopulseBookmarkBarPing;
+    }
+  });
+
+  it("openBarMenu: закладка строки — то же меню, что long-press старта; чужой адрес — false", async () => {
+    const inst = make();
+    await settle();
+    expect(inst.openBarMenu("https://no-such.example/")).toBe(false);
+    expect(inst.openBarMenu(withIcon)).toBe(true);
+    const sheetOpen = () => (window as unknown as { __bmDebug: () => { sheetOpen: boolean } }).__bmDebug().sheetOpen;
+    expect(sheetOpen()).toBe(true);
+    // пункты — меню чипа строки (без «Перетащить»): открыть / переименовать / удалить
+    const labels = [...document.querySelectorAll(".m-sheet-item")].map((b) => b.textContent);
+    expect(labels).toHaveLength(3);
+    expect(labels.join("|")).not.toContain("Перетащить");
+    expect(labels.join("|")).toContain("Переименовать");
+  });
+});
+
 // ── duopulse-267: папки-строки и переименование нижним листом ───────────────
 // Жалоба «не могу переименовать название закладки в избранном, перетягивание
 // тоже не работает»: прежний инлайн-инпут терял правку по blur (тап мимо поля
