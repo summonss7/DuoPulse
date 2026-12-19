@@ -59,6 +59,7 @@ import type {
 import { detectMetaLanguage, type MetaLangTexts } from "./meta-lang";
 import type { Cue, Track } from "../types";
 import { videoKeyFor } from "../detector/videoKey";
+import { pickOriginal, primaryLang } from "../set-defaults";
 
 export const YOUTUBE_ADAPTER_VERSION = "2026.11";
 
@@ -235,6 +236,21 @@ export function originalLangsOf(response: unknown, uiLang?: string): Set<string>
   return out;
 }
 
+/** Язык дорожки — язык оригинала? Точный код (п.4 originalLangsOf собирает все
+ *  совпадающие коды ручных дорожек) либо тот же первичный подтег (duopulse-288):
+ *  сигнал asr/аудио называет базовый код «en», а ручная дорожка автора часто
+ *  идёт региональным «en-US» — по точному коду она оставалась без флага, хотя
+ *  это субтитры языка оригинала (панель показывала «· оригинал» лишь у авто). */
+export function isOriginalLang(originalLangs: ReadonlySet<string>, lang: string): boolean {
+  if (originalLangs.has(lang)) return true;
+  const primary = lang.toLowerCase().split("-")[0] ?? "";
+  if (!primary) return false;
+  for (const known of originalLangs) {
+    if (known.toLowerCase().split("-")[0] === primary) return true;
+  }
+  return false;
+}
+
 /** Идентификаторы базовых дорожек: yt:<lang> / yt:<lang>:asr; дубликаты — :2, :3…
  * (несколько дорожек одного языка бывают manual+asr и региональные варианты). */
 export function normalizeBaseTracks(
@@ -261,7 +277,7 @@ export function normalizeBaseTracks(
       kind,
       vssId: typeof t.vssId === "string" ? t.vssId : "",
       translatable: t.isTranslatable === true,
-      original: originalLangs.has(lang),
+      original: isOriginalLang(originalLangs, lang),
       baseUrl: typeof t.baseUrl === "string" && t.baseUrl ? t.baseUrl : undefined,
     });
   }
@@ -410,7 +426,14 @@ function matchesTranslation(
 ): boolean {
   if (!c.body) return false;
   const p = paramsOf(c.url);
-  return p.get("v") === videoId && p.get("lang") === baseLang && p.get("tlang") === tlang;
+  // duopulse-296: база набора может нести региональный код («en-US» — ручная
+  // дорожка по duopulse-288), а плеер качает свои переведённые CC с базовым
+  // («lang=en») — бесплатные тела буфера матчатся в оба направления.
+  return (
+    p.get("v") === videoId &&
+    p.get("tlang") === tlang &&
+    (p.get("lang") === baseLang || p.get("lang") === primaryLang(baseLang))
+  );
 }
 
 /** Подмена fetch/XHR страницы: тела timedtext-ответов — в кольцевой буфер.
@@ -943,14 +966,14 @@ export class YouTubeAdapter implements Adapter {
   }
 
   /** Базовая дорожка по умолчанию для голого кода перевода («ru» → yt:en+ru):
-   * язык оригинала (ручная, иначе asr), иначе при неизвестном оригинале —
+   * язык оригинала (ручная прежде asr, в том числе региональный код —
+   * pickOriginal, duopulse-288), иначе при неизвестном оригинале —
    * en-ручная прежде первой (duopulse-184: порядок дорожек нестабилен, без
    * сигнала en — самый вероятный язык контента), иначе первая ручная/любая. */
   private defaultBase(): BaseTrackInfo | null {
     const base = this.lastList?.base ?? [];
     return (
-      base.find((t) => t.original && t.kind === "manual") ??
-      base.find((t) => t.original) ??
+      pickOriginal(base) ??
       base.find((t) => t.kind === "manual" && t.lang.split("-")[0] === "en") ??
       base.find((t) => t.kind === "manual") ??
       base[0] ??
@@ -1086,7 +1109,9 @@ export class YouTubeAdapter implements Adapter {
         return;
       }
       try {
-        const cues = await translateCuesGtx(base.cues, base.lang, ref.lang, gtx);
+        // duopulse-288: источник — первичный подтег (основа «en-US» → sl=en):
+        // gtx ждёт базовый код языка, региональный не гарантирован.
+        const cues = await translateCuesGtx(base.cues, primaryLang(base.lang), ref.lang, gtx);
         const track: Track = { id: ref.id, source: "youtube", lang: ref.lang, role: "translation", cues };
         parsedById.set(ref.id, track);
         ports.onTrack?.(track); // прогрессивная выдача (duopulse-175)
@@ -1127,6 +1152,9 @@ export class YouTubeAdapter implements Adapter {
     const capture = this.opts.capture ?? installTimedtextCapture(this.opts.win);
     const videoId = videoIdFromHref(this.opts.win.location.href) ?? "";
     const liveUrls = new Map<string, string>();
+    // cue скрыто снятых баз (duopulse-296): топливо gtx-фолбэка переводов,
+    // чья база в набор не входит.
+    const hiddenCues = new Map<string, Cue[]>();
 
     const parseInto = async (ref: TrackRef, payload: string): Promise<void> => {
       try {
@@ -1191,6 +1219,16 @@ export class YouTubeAdapter implements Adapter {
         }
         liveUrls.set(ref.id, cap.url);
         if (collect) await parseInto(ref, cap.body);
+        else {
+          // cue скрытой базы — топливо gtx-фолбэка перевода (duopulse-296);
+          // в набор база не идёт, onTrack не зовётся.
+          try {
+            const { cues } = await ports.parser.parse(cap.body);
+            if (cues.length) hiddenCues.set(ref.id, cues);
+          } catch {
+            /* тело скрытой базы не разобрано — фолбэк без него */
+          }
+        }
       };
       for (const ref of basesWanted) await loadBase(ref, true);
       for (const id of hiddenBaseIds) {
@@ -1248,6 +1286,36 @@ export class YouTubeAdapter implements Adapter {
           }
         }),
       );
+    }
+    // duopulse-296: tlang-перевод не вытянул (квота 429/200-пустышка без cue —
+    // на ручной базе с региональным кодом «en-US» стабильно; жалоба Артёма:
+    // «не удалось подключить дорожку ru она без cue») — догоняем переводом cue
+    // базы бесплатным gtx в ядре (тот же конвейер, что фолбэк-режим duopulse-
+    // 228 и мобильная ветка). Оригинал уже показан прогрессивно; отказ gtx
+    // оставляет прежний failure с причиной tlang.
+    const gtx = this.opts.gtxTranslate;
+    if (gtx) {
+      for (const ref of translations) {
+        if (parsedById.has(ref.id)) continue;
+        const baseId = ref.baseId ?? "";
+        const base = parsedById.get(baseId);
+        // cue базы: явной из набора, иначе тихо снятой скрытой (duopulse-296)
+        const baseCues = base?.cues ?? hiddenCues.get(baseId);
+        const baseLang =
+          base?.lang ?? this.lastList?.base.find((b) => b.id === baseId)?.lang;
+        if (!baseCues || !baseLang) continue; // без cue базы переводить нечего
+        try {
+          const cues = await translateCuesGtx(baseCues, primaryLang(baseLang), ref.lang, gtx);
+          const track: Track = { id: ref.id, source: "youtube", lang: ref.lang, role: "translation", cues };
+          parsedById.set(ref.id, track);
+          ports.onTrack?.(track); // прогрессивная выдача (duopulse-175)
+        } catch {
+          /* отказ gtx — failure перевода остаётся */
+        }
+      }
+      for (let i = failures.length - 1; i >= 0; i--) {
+        if (parsedById.has(failures[i].ref.id)) failures.splice(i, 1);
+      }
     }
     const tracks = refs.map((r) => parsedById.get(r.id)).filter((t): t is Track => !!t);
     const usedPath = began

@@ -195,6 +195,45 @@ describe("извлечение списка из player-ответа (фикст
     expect(originalLangsOf(playerResponseOf(fx))).toEqual(new Set(["ko"]));
   });
 
+  it("duopulse-288: ErlMXIe8R3I (asr en первой + ручная en-US) — основа дефолта и перевода РУЧНАЯ", async () => {
+    // живой ответ ANDROID-клиента 19.12.2026 (подписи вырезаны): YouTube сам
+    // рекомендует ручную (defaultCaptionTrackIndex=1), наш дефолт брал первую
+    const response = {
+      videoDetails: { videoId: "ErlMXIe8R3I", title: "Anne Bloom - Antidote // Darkwave, Post Punk" },
+      playabilityStatus: { status: "OK" },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            { baseUrl: "https://x/tt?lang=en", name: { simpleText: "English (auto-generated)" }, vssId: "a.en", languageCode: "en", kind: "asr", isTranslatable: true },
+            { baseUrl: "https://x/tt?lang=en-US", name: { simpleText: "English (United States)" }, vssId: ".en-US", languageCode: "en-US", isTranslatable: true },
+          ],
+          translationLanguages: [
+            { languageCode: "ar", languageName: { simpleText: "Arabic" } },
+            { languageCode: "ru", languageName: { simpleText: "Russian" } },
+          ],
+          audioTracks: [{ captionTrackIndices: [1, 0], defaultCaptionTrackIndex: 1, hasDefaultTrack: true, captionsInitialState: "CAPTIONS_INITIAL_STATE_OFF_RECOMMENDED" }],
+        },
+      },
+    };
+    expect(originalLangsOf(response)).toEqual(new Set(["en"])); // сигнал языка — asr («en»)
+    const adapter = new YouTubeAdapter({
+      win: makeWindow({ href: "https://www.youtube.com/watch?v=ErlMXIe8R3I&list=RDErlMXIe8R3I", playerResponse: response }),
+    });
+    const list = await adapter.listTracks();
+    expect(list!.base.map((b) => [b.id, b.kind, b.original])).toEqual([
+      ["yt:en:asr", "asr", true],
+      ["yt:en-US", "manual", true], // язык оригинала по первичному подтегу (en-US ≈ en)
+    ]);
+    // дефолт-набор video-auto/Alt+D и пресеты панели: ручная + перевод по правилу дуо
+    expect(defaultSetIds(list)).toEqual(["yt:en-US", "ru"]);
+    // перевод отталкивается от ручной: голый код клеится к базе-оригиналу…
+    expect(adapter.resolveIds(["ru"]).refs).toEqual([
+      { id: "yt:en-US+ru", lang: "ru", role: "translation", source: "youtube", baseId: "yt:en-US" },
+    ]);
+    // …и к базе ИЗ ЭТОГО ЖЕ набора (duopulse-278), не к авто-дорожке
+    expect(adapter.resolveIds(["yt:en-US", "ru"]).refs.map((r) => r.id)).toEqual(["yt:en-US", "yt:en-US+ru"]);
+  });
+
   it("duopulse-159: мульти-даб (Милан ru+en-US) — оригинал ru по первому audioTrackId, asr-дуб en не оригинал", async () => {
     const fx = fixtures.find((f) => f.videoId === "Rc-AVTv5nMI")!;
     // фикстура — живой web-ответ 16.11.2026: captionTracks [en:asr, ru:asr],
@@ -665,10 +704,13 @@ describe("адаптер: выбор дорожек по id", () => {
 
 const cue = (n: number, text: string): Cue => ({ startMs: n * 1000, endMs: n * 1000 + 900, text });
 
-/** Фейковый разбор: тело-маркер «track:XX»/«trans:XX» → 2 cue. */
+/** Фейковый разбор: тело-маркер «track:XX»/«trans:XX» → 2 cue; «empty:XX» —
+ * 200-пустышка tlang без слов (duopulse-296: «дорожка без cue»). */
 const fakeParser: SubtitlesParser = {
   async parse(payload) {
-    const m = /^(track|trans):(\w+)$/.exec(payload.trim());
+    const trimmed = payload.trim();
+    if (/^empty:\w+$/.test(trimmed)) return { cues: [], warnings: [] };
+    const m = /^(track|trans):(\w+)$/.exec(trimmed);
     if (!m) throw new Error("битый payload");
     return { cues: [cue(0, `${m[1]}-${m[2]}-a`), cue(1, `${m[1]}-${m[2]}-b`)], warnings: [] };
   },
@@ -697,7 +739,10 @@ class FakeTransport implements YouTubeTransport {
 }
 
 /** Окно с плеером, списком (en/ja + переводы ru/es) и подменённым fetch. */
-function makeLoadWindow(urls: { [u: string]: { ok: boolean; body?: string } }): {
+function makeLoadWindow(
+  urls: { [u: string]: { ok: boolean; body?: string } },
+  extraTracks: unknown[] = [],
+): {
   win: PageWindow;
   requested: string[];
 } {
@@ -709,6 +754,7 @@ function makeLoadWindow(urls: { [u: string]: { ok: boolean; body?: string } }): 
         captionTracks: [
           { languageCode: "en", vssId: ".en", name: { simpleText: "en" } },
           { languageCode: "ja", vssId: ".ja", name: { simpleText: "ja" } },
+          ...extraTracks,
         ],
         translationLanguages: [
           { languageCode: "ru", languageName: { simpleText: "ru" } },
@@ -837,6 +883,89 @@ describe("адаптер: загрузка выбранного набора 2�
       { parser: fakeParser },
     );
     expect(res.failures[0].reason).toContain("разбор не удался");
+  });
+
+  it("duopulse-296: 200-пустышка tlang без cue — перевод догоняется gtx от cue базы, failures пусты", async () => {
+    const liveEnUS = { url: "https://x/timedtext?v=TEST&lang=en-US&fmt=json3&pot=P", body: "track:manual" };
+    const transUrl = "https://x/timedtext?v=TEST&lang=en-US&fmt=json3&pot=P&tlang=ru";
+    const { win, requested } = makeLoadWindow({ [transUrl]: { ok: true, body: "empty:ru" } });
+    const transport = new FakeTransport(new Map([["en-US", liveEnUS]]));
+    const adapter = new YouTubeAdapter({
+      win,
+      transport,
+      gtxTranslate: async (texts, from, to) => texts.map((t) => `[${from}>${to}] ${t}`),
+    });
+    await adapter.listTracks();
+    const onTrack: string[] = [];
+    const { tracks, failures } = await adapter.loadTracks(
+      [
+        { id: "yt:en-US", lang: "en-US", role: "original", source: "youtube", languageCode: "en-US" },
+        { id: "yt:en-US+ru", lang: "ru", role: "translation", source: "youtube", baseId: "yt:en-US" },
+      ],
+      { parser: fakeParser, onTrack: (t) => onTrack.push(t.id) },
+    );
+    expect(tracks.map((t) => t.id)).toEqual(["yt:en-US", "yt:en-US+ru"]);
+    expect(failures).toHaveLength(0); // пустышка погашена фолбэком — тоста и ретраев нет
+    expect(tracks[0].cues).toHaveLength(2);
+    expect(tracks[1].lang).toBe("ru");
+    expect(tracks[1].cues.map((c) => c.text)).toEqual([
+      "[en>ru] track-manual-a", // источник нормализован: en-US → en (duopulse-288)
+      "[en>ru] track-manual-b",
+    ]);
+    expect(requested).toEqual([transUrl]); // попытка tlang была
+    expect(onTrack).toEqual(["yt:en-US", "yt:en-US+ru"]); // перевод выдан прогрессивно
+  });
+
+  it("duopulse-296: 429 tlang — обе попытки, затем gtx-фолбэк без failures", async () => {
+    let calls = 0;
+    const { win } = makeLoadWindow({});
+    const fetchImpl = (() => {
+      calls++;
+      return Promise.resolve({ ok: false, status: 429, text: () => Promise.resolve("") });
+    }) as unknown as typeof fetch;
+    const transport = new FakeTransport(new Map([["en", liveEn]]));
+    const adapter = new YouTubeAdapter({
+      win,
+      transport,
+      gtxTranslate: async (texts, from, to) => texts.map((t) => `[${from}>${to}] ${t}`),
+    });
+    await adapter.listTracks();
+    const { tracks, failures } = await adapter.loadTracks(
+      [{ id: "yt:en+ru", lang: "ru", role: "translation", source: "youtube", baseId: "yt:en" }],
+      { parser: fakeParser, fetchImpl },
+    );
+    expect(calls).toBe(2); // квоту по-прежнему не долбим
+    expect(tracks.map((t) => t.id)).toEqual(["yt:en+ru"]);
+    expect(tracks[0].cues.map((c) => c.text)).toEqual(["[en>ru] track-en-a", "[en>ru] track-en-b"]);
+    expect(failures).toHaveLength(0);
+  });
+
+  it("duopulse-296: перевод, скачанный плеером с базовым кодом (lang=en), матчится базе en-US — без fetch", async () => {
+    const nativeUrl = "https://x/timedtext?v=TEST&lang=en&tlang=ru&fmt=json3&x=native";
+    const liveEnUS = { url: "https://x/timedtext?v=TEST&lang=en-US&fmt=json3&pot=P", body: "track:manual" };
+    const { win, requested } = makeLoadWindow(
+      { [nativeUrl]: { ok: true, body: "trans:ru" } },
+      [{ languageCode: "en-US", vssId: ".en-US", name: { simpleText: "en-US" } }],
+    );
+    const capture = installTimedtextCapture(win);
+    await win.fetch(nativeUrl); // плеер скачал ru-перевод от базового кода en
+    await new Promise((r) => setTimeout(r, 10));
+    expect(capture.findTranslationFor("TEST", "en-US", "ru")?.body).toBe("trans:ru"); // матч по подтегу
+    const transport = new FakeTransport(new Map([["en-US", liveEnUS]]));
+    const adapter = new YouTubeAdapter({ win, transport, capture });
+    const list = await adapter.listTracks();
+    expect(list?.base.map((b) => b.id)).toContain("yt:en-US");
+    const res = await adapter.loadTracks(
+      [
+        { id: "yt:en-US", lang: "en-US", role: "original", source: "youtube", languageCode: "en-US" },
+        { id: "yt:en-US+ru", lang: "ru", role: "translation", source: "youtube", baseId: "yt:en-US" },
+      ],
+      { parser: fakeParser },
+    );
+    expect(res.tracks.map((t) => t.id)).toEqual(["yt:en-US", "yt:en-US+ru"]);
+    expect(res.tracks[1].cues).toHaveLength(2); // тело плеера, не gtx
+    expect(res.failures).toHaveLength(0);
+    expect(requested).toEqual([nativeUrl]); // своего fetch перевода не было
   });
 
   // duopulse-175: перевод с 429 не должен держать показ готового оригинала,
