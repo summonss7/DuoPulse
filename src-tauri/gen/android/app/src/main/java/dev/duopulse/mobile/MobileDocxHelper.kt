@@ -44,6 +44,10 @@ object MobileDocxHelper {
   fun handle(context: Context, intent: Intent?) {
     val action = intent?.action
     val mime = intent?.type ?: ""
+    // duopulse-286: картинка (mime image/*, либо имя с расширением изображения
+    // при пустом mime) — не наша, её берёт MobileImageHelper: прежде при пустом
+    // mime каждый хелпер считал интент своим
+    if (MobileImageHelper.claims(context, intent)) return
     val docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     // пустой mime — у части менеджеров VIEW идёт без типа: копируем, фильтр
     // tauri-CLI уже ограничил интент pathPattern'ом .docx

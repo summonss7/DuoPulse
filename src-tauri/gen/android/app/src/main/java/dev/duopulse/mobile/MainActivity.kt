@@ -31,6 +31,9 @@ class MainActivity : TauriActivity() {
     MobileDocxHelper.handle(this, intent)
     // duopulse-179: видео из «Открыть с помощью» (ACTION_VIEW video/*)
     MobileVideoHelper.handle(this, intent)
+    // duopulse-286: изображение из «Открыть с помощью» (ACTION_VIEW
+    // image/*) — копия в cache/image, просмотрщик откроет web-оверлеем
+    MobileImageHelper.handle(this, intent)
     // duopulse-250: ярлык «сайт как приложение» с главного экрана (explicit
     // intent + extra duopulse_webapp_url) — сразу web-оверлей в standalone
     MobileWebappsHelper.handle(this, intent)
@@ -175,6 +178,8 @@ class MainActivity : TauriActivity() {
     MobileDocxHelper.handle(this, intent)
     // duopulse-179: видео при живом приложении — так же
     MobileVideoHelper.handle(this, intent)
+    // duopulse-286: изображение при живом приложении — так же
+    MobileImageHelper.handle(this, intent)
     // duopulse-250: ярлык «сайт как приложение» при живом приложении —
     // standalone-оверлей поверх текущего состояния
     MobileWebappsHelper.handle(this, intent)

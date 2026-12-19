@@ -2051,6 +2051,12 @@ object MobileWebHelper {
       override fun shouldInterceptRequest(
         view: WebView, request: WebResourceRequest
       ): WebResourceResponse? {
+        // duopulse-286: локальные копии изображений («Открыть с помощью») —
+        // страница-просмотрщик и байты из cache/image на псевдохосте
+        // duopulseimage.localhost (MobileImageHelper.intercept); главную
+        // навигацию тоже — это и есть просмотрщик. Фоновая нить: внутри
+        // хелпера WebView-геттеров нет (как ниже — pageUrl, не view.url)
+        MobileImageHelper.intercept(request)?.let { return it }
         // полный адблок (duopulse-144) + лёгкий фолбэк (duopulse-139):
         // решает движок adblock-rs (EasyList/uBO, тип запроса Core выводит
         // из URL/Accept); невырезанное проходит хвостовой хост-лист.

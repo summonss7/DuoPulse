@@ -55,6 +55,11 @@
 # (MobileVideoHelper.take) — та же грабля, что 083/102/119: без Java-ссылок
 # R8 вырезает метод в release.
 -keep class dev.duopulse.mobile.MobileVideoHelper { *; }
+# duopulse-286: JNI-хелпер приёма изображений из «Открыть с помощью»
+# (MobileImageHelper.take — mobile_image.rs зовёт по имени через JNI; take
+# опрашивается поллом мобильного UI на каждом старте, src/mobile/image.ts).
+# Та же грабля, что 179: без Java-ссылок R8 вырезает метод в release.
+-keep class dev.duopulse.mobile.MobileImageHelper { *; }
 # duopulse-168: JNI-хелпер локального ASR-движка (MobileAsrHelper.external
 # nativeInit/nativeTranscribe/nativeFree — libwhisperjni.so; зовётся из Rust
 # по имени через JNI, asr/engine.rs local_jni). Та же грабля, что 083/102:

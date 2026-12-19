@@ -2441,10 +2441,38 @@ fn build_unix_stamp() -> u64 {
     env!("DUOPULSE_BUILD_UNIX").parse::<u64>().unwrap_or(0)
 }
 
+/// Изображения (duopulse-286): рендерит сам WebView2 из file:// — как
+/// PDF/видео. В отличие от них НЕ попадают в fileAssociations tauri.conf:
+/// NSIS-шаблон Tauri каждой ассоциацией ЗАБИРАЕТ дефолт расширения
+/// (APP_ASSOCIATE пишет ProgId значением «(По умолчанию)» .ext — так DuoPulse
+/// стал просмотрщиком PDF), для jpg/png это silently уводило бы двойной клик
+/// от «Фотографий». Список «Открыть с помощью» пишет хук установщика
+/// src-tauri/windows/hooks.nsh (те же расширения — сверяет тест
+/// image_extensions_match_installer_hook). tif/heic движок не декодирует —
+/// в ассоциации не даём.
+const SHELL_IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp", "svg", "avif", "ico",
+];
+
 /// Расширения ассоциированных файлов (duopulse-119 — PDF; duopulse-176 —
 /// видео, играющее встроенным плеером WebView2: mp4/m4v/mkv/webm; avi
-/// движок не открывает — в ассоциации не даём).
+/// движок не открывает — в ассоциации не даём). Изображения — отдельным
+/// списком SHELL_IMAGE_EXTENSIONS (duopulse-286).
 const SHELL_OPEN_EXTENSIONS: &[&str] = &["pdf", "mp4", "m4v", "mkv", "webm", "docx", "doc"];
+
+/// NSIS-хук установщика — источник правды для списка «Открыть с помощью»:
+/// тест сверяет, что каждое расширение SHELL_IMAGE_EXTENSIONS зарегистрировано
+/// хуком.
+#[cfg(test)]
+const INSTALLER_HOOKS_NSH: &str = include_str!("../windows/hooks.nsh");
+
+/// Расширение — из ассоциаций (общий список + изображения), без учёта регистра.
+fn is_shell_open_ext(ext: &std::ffi::OsStr) -> bool {
+    SHELL_OPEN_EXTENSIONS
+        .iter()
+        .chain(SHELL_IMAGE_EXTENSIONS)
+        .any(|x| ext.eq_ignore_ascii_case(x))
+}
 
 /// Ассоциации файлов (карточка duopulse-119 — PDF, duopulse-176 — видео):
 /// вытащить из argv путь к ассоциированному файлу — так Windows shell
@@ -2458,11 +2486,7 @@ fn shell_arg_candidate<I: IntoIterator<Item = String>>(args: I) -> Option<std::p
         .map(std::path::PathBuf::from)
         .find(|p| {
             !p.starts_with("-")
-                && p.extension().is_some_and(|e| {
-                    SHELL_OPEN_EXTENSIONS
-                        .iter()
-                        .any(|x| e.eq_ignore_ascii_case(x))
-                })
+                && p.extension().is_some_and(is_shell_open_ext)
         })
 }
 
@@ -2512,7 +2536,10 @@ fn window_title(version: &str, build_unix: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_unix_stamp, chrome_identity_from_ua, shell_arg_candidate, shell_arg_url, window_title};
+    use super::{
+        build_unix_stamp, chrome_identity_from_ua, shell_arg_candidate, shell_arg_url,
+        window_title, INSTALLER_HOOKS_NSH,
+    };
     use chrono::TimeZone;
 
     #[test]
@@ -2542,6 +2569,67 @@ mod tests {
             .map(|p| p.to_string_lossy().into_owned()),
             Some("D:\\Фильмы\\клип.mkv".into())
         );
+        // изображения из ассоциаций duopulse-286 (регистр не важен);
+        // tif движок не декодирует — мимо
+        assert_eq!(
+            shell_arg_candidate(args(&[
+                "duopulse.exe",
+                "C:\\Users\\Артём\\Pictures\\отпуск.JPG",
+                "D:\\scan.tiff"
+            ]))
+            .map(|p| p.to_string_lossy().into_owned()),
+            Some("C:\\Users\\Артём\\Pictures\\отпуск.JPG".into())
+        );
+    }
+
+    #[test]
+    fn shell_arg_candidate_image_extensions() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for ext in super::SHELL_IMAGE_EXTENSIONS {
+            let upper = format!("photo.{ext}").to_uppercase();
+            let got = shell_arg_candidate(args(&["duopulse.exe", "--flag=1", &upper]))
+                .map(|p| p.to_string_lossy().into_owned());
+            assert_eq!(got.as_deref(), Some(upper.as_str()), "{ext}");
+        }
+        // не-изображения: Chromium их не декодирует — ассоциацию не даём
+        for ext in ["tif", "tiff", "heic", "heif", "psd", "raw"] {
+            let name = format!("photo.{ext}");
+            assert_eq!(
+                shell_arg_candidate(args(&["duopulse.exe", &name])),
+                None,
+                "{ext}"
+            );
+        }
+    }
+
+    /// Список «Открыть с помощью» в NSIS-хукe (windows/hooks.nsh) и список
+    /// argv (SHELL_IMAGE_EXTENSIONS) — одни и те же расширения: расхождение
+    /// = shell предлагает DuoPulse для файла, который тот не откроет
+    /// (или наоборот), duopulse-286.
+    #[test]
+    fn image_extensions_match_installer_hook() {
+        let registered: std::collections::BTreeSet<String> = INSTALLER_HOOKS_NSH
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("!insertmacro DP_IMAGE_OPENWITH "))
+            .map(|rest| rest.trim_matches('"').to_ascii_lowercase())
+            .collect();
+        let expected: std::collections::BTreeSet<String> =
+            super::SHELL_IMAGE_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+        assert_eq!(registered, expected);
+        // дефолт расширений хук не забирает (в этом смысл хука вместо
+        // fileAssociations): записи в раздел расширения — только свои
+        // значения в OpenWithProgids, значение «(По умолчанию)» .ext и чужие
+        // ключи не трогаются, сам раздел не удаляется
+        for line in INSTALLER_HOOKS_NSH.lines() {
+            let l = line.trim();
+            if l.starts_with("WriteReg") && l.contains("\"Software\\Classes\\.") {
+                assert!(l.contains("\\OpenWithProgids\" "), "запись вне OpenWithProgids: {l}");
+            }
+            if l.starts_with("DeleteReg") && l.contains("\"Software\\Classes\\.") {
+                assert!(l.starts_with("DeleteRegValue") && l.contains("\\OpenWithProgids\" "),
+                    "удаление вне своего значения OpenWithProgids: {l}");
+            }
+        }
     }
 
     #[test]
@@ -2583,6 +2671,25 @@ mod tests {
             assert!(url.query().unwrap_or_default().contains("src="), "{name}");
             let _ = std::fs::remove_file(&doc);
         }
+        // изображения (duopulse-286) — file://-URL вкладкой: рендерит сам
+        // WebView2 (как PDF/видео), внутренняя страница не нужна
+        for name in ["shot.PNG", "logo.svg", "icon.ico"] {
+            let img = dir.join(name);
+            std::fs::write(&img, b"\x89PNG").unwrap();
+            let argv = vec!["duopulse.exe".to_string(), img.to_string_lossy().into_owned()];
+            let url = shell_arg_url(&argv, "")
+                .unwrap_or_else(|| panic!("существующий {name} — URL"));
+            assert_eq!(url.scheme(), "file", "{name}");
+            assert!(url.to_string().ends_with(name), "{url}");
+            let _ = std::fs::remove_file(&img);
+        }
+        // кириллица/пробелы в имени — как из shell
+        let img = dir.join("фото кота.JPG");
+        std::fs::write(&img, b"\xFF\xD8\xFF").unwrap();
+        let argv = vec!["duopulse.exe".to_string(), img.to_string_lossy().into_owned()];
+        let url = shell_arg_url(&argv, "").expect("существующий .JPG — URL");
+        assert_eq!(url.scheme(), "file");
+        assert!(url.to_string().contains("%20"), "{url}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

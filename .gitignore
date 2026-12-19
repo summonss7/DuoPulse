@@ -130,3 +130,7 @@ e2e/mobile/docs-smoke-last-run.json
 e2e/settings/audio-channels-last-run.json
 # Рантайм-артефакт стенда Google-входа web-оверлея (e2e/mobile/google-signin-smoke.mjs, duopulse-279)
 e2e/mobile/google-signin-smoke-last-run.json
+
+# Рантайм-артефакты стендов просмотра изображений (duopulse-286)
+e2e/mobile/image-open-smoke-last-run.json
+e2e/page/image-open-last-run.json

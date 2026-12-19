@@ -31,6 +31,10 @@ object MobilePdfHelper {
   fun handle(context: Context, intent: Intent?) {
     val action = intent?.action
     val mime = intent?.type ?: ""
+    // duopulse-286: картинка (mime image/*, либо имя с расширением изображения
+    // при пустом mime) — не наша, её берёт MobileImageHelper: прежде при пустом
+    // mime каждый хелпер считал интент своим
+    if (MobileImageHelper.claims(context, intent)) return
     val pdf = mime.isEmpty() || mime.equals("application/pdf", ignoreCase = true)
     if (!pdf) return
     val data: Uri? = when (action) {

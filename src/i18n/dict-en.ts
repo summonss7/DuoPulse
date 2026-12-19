@@ -706,6 +706,8 @@ export const dict: Record<string, string> = {
   "Видео «{name}» открыто.": "Video “{name}” opened.",
   "Видео не открылось: {error}": "Video failed to open: {error}",
   "Видео не открыто: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Video not opened: no access to the file. Open it from the file manager once more.",
+  "Изображение «{name}» открыто.": "Image “{name}” opened.",
+  "Изображение не открыто: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Image not opened: no access to the file. Open it again from the file manager.",
   "формат не поддержан плеером WebView (код {code})": "format is not supported by the WebView player (code {code})",
   "YT.Player не появился": "YT.Player never appeared",
   "YouTube не отвечает — обновите страницу видео и попробуйте снова": "YouTube is not responding — reload the video page and try again",

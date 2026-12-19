@@ -53,6 +53,25 @@
 
 ## Изменения плана
 
+- 2026-12-19 — **просмотр изображений из системы** (duopulse-286, пожелание
+  «открыть изображение в нашем браузере — в списке программ DuoPulse не
+  зарегистрирована; на Андроиде тоже»): DuoPulse открывает jpg/jpeg/jfif/
+  png/gif/webp/bmp/svg/avif/ico. Windows — вкладкой file:// (рендерит сам
+  WebView2, как PDF/видео), регистрация «Открыть с помощью» — БЕЗ захвата
+  дефолта: в отличие от pdf/docx/видео картинки НЕ в fileAssociations
+  (NSIS-шаблон Tauri каждой ассоциацией забирает дефолт расширения — у jpg/
+  png это молча уводило бы двойной клик от «Фотографий»), а в хуке
+  установщика src-tauri/windows/hooks.nsh (installerHooks: ProgId
+  «DuoPulse.Image» + OpenWithProgids + Applications; списки расширений
+  сверяет cargo-тест). Android — intent-filter image/* (генерит tauri-CLI),
+  копия content-URI в cache/image (MobileImageHelper, паттерн видео 179;
+  гард claims — старшие хелперы PDF/docx/видео при пустом mime чужой интент
+  больше не разбирают), просмотр web-оверлеем: страницу и байты отдаёт
+  intercept оверлея на псевдохосте duopulseimage.localhost (как
+  WebViewAssetLoader, без сети), зум/прокрутка — жесты Chromium, чистка копий
+  (8 последних), noperm — подсказка (141); смоуки — e2e/mobile/image-open-
+  smoke.mjs (32 проверки) и e2e/page/image-open-smoke.mjs (23: CDP-вкладки,
+  реестр, SHAssocEnumHandlers — API Проводника видит DuoPulse в списке).
 - 2026-12-18 — **закладки: четырёхзначный счётчик уведомлений YouTube
   (доработка duopulse-274, жалоба Артёма с телефона)** (duopulse-282):
   прежний срез «(1–3 цифры) + пробел» исходил из «счётчик не дорастёт до

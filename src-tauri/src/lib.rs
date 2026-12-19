@@ -84,6 +84,10 @@ pub mod mobile_docx;
 // MobileVideoHelper + команда mobile_video_take и протокол mobilevideo
 // (Range/206-куски cache/video для <video> во фронтенде).
 pub mod mobile_video;
+// Приём изображений из «Открыть с помощью» (карточка duopulse-286):
+// Kotlin-хелпер MobileImageHelper + команда mobile_image_take; просмотр —
+// web-оверлей (страницу и байты отдаёт intercept хелпера).
+pub mod mobile_image;
 // Диагностика мобильной ветки (duopulse-164, паритет 1/8): команда
 // diag_snapshot для листа «Диагностика» в меню «⋮» — версия/канал, сеанс,
 // RSS, счётчики сторов и адблока. Чистые функции — везде (тесты на хосте),
@@ -303,6 +307,7 @@ fn mobile_run() {
             mobile_docx::mobile_docx_pick_save,
             mobile_docx::mobile_docx_take_save_result,
             mobile_video::mobile_video_take,
+            mobile_image::mobile_image_take,
             mobile_diag::diag_snapshot,
             // Тоннель WireGuard (duopulse-169, паритет 6/8): ядро без UI —
             // команды зеркалят контракт vpn.* десктопа для переиспользования

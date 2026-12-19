@@ -692,6 +692,8 @@ export const dict: Record<string, string> = {
   "Видео «{name}» открыто.": "Videoclipul „{name}” a fost deschis.",
   "Видео не открылось: {error}": "Videoclipul nu s-a deschis: {error}",
   "Видео не открыто: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Videoclipul nu s-a deschis: nu există acces la fișier. Deschideți fișierul încă o dată din managerul de fișiere.",
+  "Изображение «{name}» открыто.": "Imaginea „{name}” a fost deschisă.",
+  "Изображение не открыто: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Imaginea nu s-a deschis: nu există acces la fișier. Deschideți fișierul din nou din managerul de fișiere.",
   "формат не поддержан плеером WebView (код {code})": "formatul nu este acceptat de playerul WebView (cod {code})",
   "YT.Player не появился": "YT.Player nu a apărut",
   "YouTube не отвечает — обновите страницу видео и попробуйте снова": "YouTube nu răspunde — reîncărcați pagina videoclipului și încercați din nou",

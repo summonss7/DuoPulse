@@ -48,6 +48,24 @@
         "description": "Видеофайл WebM",
         "mimeType": "video/webm",
         "role": "Viewer"
+      },
+      {
+        "ext": [
+          "jpg",
+          "jpeg",
+          "jfif",
+          "png",
+          "gif",
+          "webp",
+          "bmp",
+          "svg",
+          "avif",
+          "ico"
+        ],
+        "name": "DuoPulse Image",
+        "description": "Изображение",
+        "mimeType": "image/*",
+        "role": "Viewer"
       }
     ]
   },

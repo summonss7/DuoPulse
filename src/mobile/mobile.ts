@@ -51,6 +51,7 @@ import {
 import { createMobilePdf } from "./pdf";
 import { createMobileDocs } from "./docs";
 import { createMobileVideo } from "./video";
+import { createMobileImage } from "./image";
 
 const chromeRoot = document.getElementById("app");
 // DOM десктоп-хрома не трогаем, просто прячем: не [hidden] — стили десктопа
@@ -796,10 +797,19 @@ const docxView = createMobileDocs({
   },
 });
 docsView = docxView;
+// Просмотр изображений из «Открыть с помощью» (duopulse-286): intent-filter
+// image/*, хелпер копирует файл в cache/image, показывает web-оверлей —
+// страницу и байты отдаёт intercept оверлея (жесты зума — Chromium). Режим
+// инкогнито — текущий, как у обычного openUrl
+const imageView = createMobileImage({
+  note,
+  incognito: () => incognito,
+});
 const pollFiles = () => {
   void pdfView.poll();
   void video.poll();
   void docxView.poll();
+  void imageView.poll();
 };
 pollFiles();
 window.addEventListener("focus", pollFiles);
@@ -813,6 +823,8 @@ document.addEventListener("visibilitychange", () => {
   video.snapshot();
 (window as { __duopulseMobileDocs?: () => unknown }).__duopulseMobileDocs = () =>
   docxView.snapshot();
+(window as { __duopulseMobileImage?: () => unknown }).__duopulseMobileImage = () =>
+  imageView.snapshot();
 // диагностика стендов (e2e/selection/mobile.mjs)
 (window as { __duopulseMobileTranslate?: () => unknown }).__duopulseMobileTranslate = () =>
   selectionTranslate.stateSnapshot();
