@@ -190,8 +190,14 @@ export class SubtitlesEngine {
     return this.offsetMs;
   }
 
+  /** Дорожки текущего набора показа как есть (вшивание в видео duopulse-289):
+   *  копия cue/ролей/верхних реплик живой плашки — снять набор для .ass. */
+  displayTracks(): Track[] {
+    return this.tracks.map((b) => b.track);
+  }
+
   /** Привязать часы: подписки на timeupdate/seeked + покадровый цикл rVFC
-   * (если доступен) + немедленный пересчёт. */
+   *  (если доступен) + немедленный пересчёт. */
   attach(video: VideoLike): void {
     if (this.video === video) return;
     this.detach();

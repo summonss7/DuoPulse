@@ -1049,6 +1049,11 @@
               "null"
             ]
           },
+          "hardsub": {
+            "default": false,
+            "description": "Вшить субтитры в видео (duopulse-289, mode=video): строки ТЕКУЩЕГО набора плашки (оригинал + перевод, как видит их живая вкладка) рендерятся в стилизованный .ass и перекодируются в кадр ffmpeg'ом — итог один .mp4 «<имя> (с субтитрами)», промежуточный сносится.",
+            "type": "boolean"
+          },
           "mode": {
             "description": "video | audio | subs.",
             "type": "string"
@@ -1170,7 +1175,7 @@
                 "type": "number"
               },
               "phase": {
-                "description": "prepare | tools | download | convert | subs | done | error | canceled.",
+                "description": "prepare | tools | download | convert | subs | hardsub | done | error | canceled.",
                 "type": "string"
               },
               "speed": {
@@ -7275,7 +7280,7 @@
             "type": "number"
           },
           "phase": {
-            "description": "tools | download | convert | subs.",
+            "description": "tools | download | convert | subs | hardsub.",
             "type": "string"
           },
           "speed": {

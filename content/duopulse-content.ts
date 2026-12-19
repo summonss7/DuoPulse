@@ -1287,6 +1287,9 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
       getTrackList: () => trackList,
       parser,
       title: () => document.title,
+      // вшивание в видео (duopulse-289): снимок ЖИВОГО набора плашки
+      getDuoTracks: () => engine.displayTracks(),
+      getOffsetMs: () => engine.getOffset(),
     },
   );
 

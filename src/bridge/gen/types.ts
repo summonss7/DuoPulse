@@ -571,6 +571,10 @@ export interface DownloadBeginParams {
    */
   dir?: string | null;
   /**
+   * Вшить субтитры в видео (duopulse-289, mode=video): строки ТЕКУЩЕГО набора плашки (оригинал + перевод, как видит их живая вкладка) рендерятся в стилизованный .ass и перекодируются в кадр ffmpeg'ом — итог один .mp4 «<имя> (с субтитрами)», промежуточный сносится.
+   */
+  hardsub?: boolean;
+  /**
    * video | audio | subs.
    */
   mode: string;
@@ -644,7 +648,7 @@ export interface DownloadJobInfo {
    */
   percent: number;
   /**
-   * prepare | tools | download | convert | subs | done | error | canceled.
+   * prepare | tools | download | convert | subs | hardsub | done | error | canceled.
    */
   phase: string;
   speed: string;
@@ -2256,7 +2260,7 @@ export interface DownloadProgress {
   jobId: number;
   percent: number;
   /**
-   * tools | download | convert | subs.
+   * tools | download | convert | subs | hardsub.
    */
   phase: string;
   speed: string;

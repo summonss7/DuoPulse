@@ -281,6 +281,76 @@ pub fn is_filepath_line(line: &str) -> bool {
         && (t.starts_with(r"\\") || t.as_bytes()[1] == b':' || t.starts_with('/'))
 }
 
+/// Аргументы ffmpeg для вшивания субтитров (duopulse-289): кадр уходит на
+/// перекодирование libx264 (без этого вшить в кадр физически нельзя), звук —
+/// как есть; контейнер webm (opus/vorbis) в mp4 без строгих флагов не едет —
+/// его звук конвертируется в aac. ass_name — ИМЯ файла .ass (не путь): ffmpeg
+/// запускается с cwd в каталоге .ass (пути с «D:»/не-ASCII внутри значения
+/// фильтра требуют экранирования — пустое имя каталога обходится целиком).
+pub fn build_burn_args(input: &str, ass_name: &str, output: &str) -> Vec<String> {
+    let webm = std::path::Path::new(input)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("webm"))
+        .unwrap_or(false);
+    let mut a: Vec<String> = vec![
+        "-y".into(),
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-i".into(),
+        input.into(),
+        "-vf".into(),
+        format!("ass={ass_name}"),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        "23".into(),
+    ];
+    if webm {
+        a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+    } else {
+        a.extend(["-c:a".into(), "copy".into()]);
+    }
+    a.extend(["-movflags".into(), "+faststart".into(), output.into()]);
+    a
+}
+
+/// Аргументы ffprobe: длительность входного видео (для процента вшивания).
+pub fn build_probe_args(input: &str) -> Vec<String> {
+    vec![
+        "-v".into(),
+        "error".into(),
+        "-show_entries".into(),
+        "format=duration".into(),
+        "-of".into(),
+        "csv=p=0".into(),
+        input.into(),
+    ]
+}
+
+/// `time=00:00:05.12` из -stats строки ffmpeg → секунды. Прочие строки — None.
+pub fn parse_ffmpeg_time(line: &str) -> Option<f64> {
+    let t = line.trim();
+    let rest = t.split_once("time=").map(|(_, r)| r)?;
+    let clock = rest.split_whitespace().next()?;
+    let mut it = clock.split(':');
+    let h: f64 = it.next()?.parse().ok()?;
+    let m: f64 = it.next()?.parse().ok()?;
+    let s: f64 = it.next()?.parse().ok()?;
+    if !(h.is_finite() && m.is_finite() && s.is_finite()) {
+        return None;
+    }
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+/// Вывод ffprobe (`csv=p=0` — одно число) → длительность, сек.
+pub fn parse_probe_duration(out: &str) -> Option<f64> {
+    let v: f64 = out.trim().parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +514,39 @@ mod tests {
         assert!(!is_filepath_line("dl:@ 42.1%@ @ "));
         assert!(!is_filepath_line("[download] Destination: x"));
         assert!(!is_filepath_line("Deleting original file"));
+    }
+
+    // --- вшивание субтитров (duopulse-289) -------------------------------------
+
+    #[test]
+    fn burn_args_filter_codec_and_faststart() {
+        // mp4: звук копией, кадр — libx264, фильтр ass= по ИМЕНИ файла
+        let a = build_burn_args("D:/Загрузки/Песня.mp4", "duopulse_hardsub_7.ass", "D:/Загрузки/Песня (с субтитрами).mp4");
+        assert!(a.windows(2).any(|w| w[0] == "-vf" && w[1] == "ass=duopulse_hardsub_7.ass"));
+        assert!(a.windows(2).any(|w| w[0] == "-c:v" && w[1] == "libx264"));
+        assert!(a.windows(2).any(|w| w[0] == "-c:a" && w[1] == "copy"));
+        assert!(a.windows(2).any(|w| w[0] == "-movflags" && w[1] == "+faststart"));
+        assert_eq!(a.last().unwrap(), "D:/Загрузки/Песня (с субтитрами).mp4");
+        assert!(a.contains(&"-nostdin".into()) && a.contains(&"-hide_banner".into()));
+        // webm-контейнер: opus/vorbis в mp4 не едет — звук конвертируется в aac
+        let webm = build_burn_args("D:/Загрузки/Песня.webm", "b.ass", "D:/Загрузки/Песня (с субтитрами).mp4");
+        assert!(webm.windows(2).any(|w| w[0] == "-c:a" && w[1] == "aac"));
+        assert!(!webm.contains(&"copy".into()));
+    }
+
+    #[test]
+    fn ffmpeg_time_and_probe_duration_parsing() {
+        // -stats строка ffmpeg: time= среди frame=/bitrate=
+        assert_eq!(
+            parse_ffmpeg_time("frame=  123 fps= 45 q=28.0 size=    1234kB time=00:01:05.12 bitrate= 154.3kbits/s speed=1.2x"),
+            Some(65.12)
+        );
+        assert_eq!(parse_ffmpeg_time("frame=    1 fps=0.0 time=00:00:00.00"), Some(0.0));
+        assert_eq!(parse_ffmpeg_time("time=1:02:03.50"), Some(3723.5));
+        assert_eq!(parse_ffmpeg_time("frame=  10 fps=2.0 q=0.0 size=       0kB time=N/A"), None);
+        assert_eq!(parse_ffmpeg_time("Stream mapping:"), None);
+        // ffprobe csv: одно число
+        assert_eq!(parse_probe_duration("123.456\n"), Some(123.456));
+        assert_eq!(parse_probe_duration("N/A"), None);
     }
 }

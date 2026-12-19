@@ -87,6 +87,8 @@ export function phaseLabel(phase: string): string {
       return t("загрузка");
     case "convert":
       return t("обработка (ffmpeg)");
+    case "hardsub":
+      return t("вшивание субтитров (ffmpeg)");
     case "subs":
       return t("получение дорожки");
     case "done":

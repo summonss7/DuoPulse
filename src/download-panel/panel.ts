@@ -303,7 +303,7 @@ export function initDownloadButton(): void {
   void (async () => {
     try {
       const [files, status] = await Promise.all([bridge.filedl.status(), bridge.download.status()]);
-      const ACTIVE = new Set(["prepare", "tools", "download", "convert", "subs"]);
+      const ACTIVE = new Set(["prepare", "tools", "download", "convert", "subs", "hardsub"]);
       fileLive.clear();
       for (const f of files.files) {
         if (f.state === "active") fileLive.set(f.id, { received: f.received, speed: f.speed });
@@ -680,6 +680,8 @@ function renderMode(): void {
     .querySelectorAll<HTMLButtonElement>("button[data-mode]")
     .forEach((b) => b.classList.toggle("on", b.dataset.mode === state.mode));
   $("dlQualityField").hidden = state.mode !== "video";
+  // duopulse-289: вшивание субтитров — только у видео
+  $("dlHardsubField").hidden = state.mode !== "video";
   $("dlAudioField").hidden = state.mode !== "audio";
   $("dlLangField").hidden = state.mode !== "subs" || (state.base.length === 0 && state.translations.length === 0);
   $("dlPlainField").hidden = $("dlLangField").hidden;
@@ -698,6 +700,8 @@ function startDownload(): void {
       quality: state.mode === "video" ? (($("dlQuality") as HTMLSelectElement).value || "best") : "",
       audioMp3: state.mode === "audio" && ($("dlAudioFormat") as HTMLSelectElement).value === "mp3",
       subsPlain: state.mode === "subs" && ($("dlPlain") as HTMLInputElement).checked,
+      // duopulse-289: вшить строки живой плашки в кадр (только у видео)
+      hardsub: state.mode === "video" && ($("dlHardsub") as HTMLInputElement).checked,
       rangeStartSec: null,
       rangeEndSec: null,
       dir: null,
@@ -747,7 +751,7 @@ function renderProgress(p: DownloadProgress): void {
   if (p.speed) bits.push(p.speed);
   if (p.eta) bits.push(t("осталось {t}", { t: p.eta }));
   $("dlProgressText").textContent = bits.join(" · ");
-  $("dlCancel").hidden = !(p.phase === "tools" || p.phase === "download" || p.phase === "subs");
+  $("dlCancel").hidden = !(p.phase === "tools" || p.phase === "download" || p.phase === "subs" || p.phase === "hardsub");
 }
 
 function renderFinished(f: DownloadFinished): void {
@@ -778,7 +782,7 @@ async function refreshJobs(): Promise<void> {
 function renderJobs(jobs: DownloadJobInfo[]): void {
   const host = $("dlJobs");
   host.textContent = "";
-  const ACTIVE = new Set(["prepare", "tools", "download", "convert", "subs"]);
+  const ACTIVE = new Set(["prepare", "tools", "download", "convert", "subs", "hardsub"]);
   for (const j of jobs.filter((x) => ACTIVE.has(x.phase) || x.phase === "done" || x.error).slice(0, 5)) {
     const row = document.createElement("div");
     row.className = "dl-job";

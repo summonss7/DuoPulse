@@ -25,6 +25,11 @@ export interface SubsDownloadDeps {
   parser: SubtitlesParser;
   /** Заголовок документа для имени файла. */
   title(): string;
+  /** Дорожки ЖИВОГО набора плашки (вшивание в видео, duopulse-289):
+   *  оригинал + перевод как видит их движок показа. */
+  getDuoTracks(): Track[];
+  /** Сдвиг показа пользователя, мс (вшить с тем же сдвигом, что плашка). */
+  getOffsetMs(): number;
 }
 
 /** Ответ в Core (duopulse:download-subs). */
@@ -37,9 +42,38 @@ export interface SubsDownloadReply {
   name?: string;
   title?: string;
   cues?: { startMs: number; endMs: number; text: string }[];
+  /** Ответ набора плашки (duoSet): дорожки живого набора со сдвигом показа. */
+  duo?: { role: "original" | "translation"; cues: { startMs: number; endMs: number; text: string }[]; topStarts: number[] }[];
+  offsetMs?: number;
 }
 
 const FAILURE_TEXT = "язык недоступен (список сменился?)";
+
+/** Снимок набора ЖИВОЙ плашки для вшивания в видео (duopulse-289): дорожки
+ *  движка показа — оригинал + перевод как видит их страница, со сдвигом
+ *  пользователя и верхними репликами. Плашка пуста — честная ошибка
+ *  «включите субтитры» (вшить нечего). */
+export function duoSetReply(deps: SubsDownloadDeps, reqId: number): SubsDownloadReply {
+  const base = { duopulse: "download-subs" as const, reqId };
+  const tracks = deps.getDuoTracks().filter((t) => t.cues.length > 0);
+  if (tracks.length === 0) {
+    return {
+      ...base,
+      ok: false,
+      error: "на плашке нет дорожек — включите субтитры на странице и повторите",
+    };
+  }
+  return {
+    ...base,
+    ok: true,
+    duo: tracks.map((t) => ({
+      role: t.role,
+      cues: t.cues.map((c) => ({ startMs: c.startMs, endMs: c.endMs, text: c.text })),
+      topStarts: t.topStarts ?? [],
+    })),
+    offsetMs: deps.getOffsetMs(),
+  };
+}
 
 /** Загрузить дорожку по trackId и вернуть ответ для Core (без отправки). */
 export async function subsDownloadReply(
@@ -85,17 +119,23 @@ export async function subsDownloadReply(
   };
 }
 
-/** Установить слушатель duopulse-download-subs (идемпотентен). */
+/** Установить слушатель duopulse-download-subs (идемпотентен). Detail — либо
+ *  {reqId, trackId} (выгрузка дорожки), либо {reqId, duoSet: true} — снимок
+ *  живого набора плашки для вшивания (duopulse-289). */
 export function installSubsDownload(
   doc: Document,
   ports: SubsDownloadPorts,
   deps: SubsDownloadDeps,
 ): void {
   doc.addEventListener("duopulse-download-subs", (e) => {
-    const detail = (e as CustomEvent<{ reqId?: unknown; trackId?: unknown }>).detail;
+    const detail = (e as CustomEvent<{ reqId?: unknown; trackId?: unknown; duoSet?: unknown }>)
+      .detail;
     const reqId = typeof detail?.reqId === "number" ? detail.reqId : 0;
-    const trackId = typeof detail?.trackId === "string" ? detail.trackId : "";
     if (!reqId) return;
-    void subsDownloadReply(deps, reqId, trackId).then((reply) => ports.post(reply as unknown as Record<string, unknown>));
+    const reply =
+      detail?.duoSet === true
+        ? duoSetReply(deps, reqId)
+        : subsDownloadReply(deps, reqId, typeof detail?.trackId === "string" ? detail.trackId : "");
+    void Promise.resolve(reply).then((r) => ports.post(r as unknown as Record<string, unknown>));
   });
 }

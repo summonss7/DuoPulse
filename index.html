@@ -264,6 +264,13 @@
           <span data-i18n="Качество">Качество</span>
           <select id="dlQuality" class="dl-select"></select>
         </label>
+        <!-- duopulse-289: вшивание субтитров в кадр — строки ЖИВОЙ плашки
+             (оригинал + перевод) рендерятся в .ass и перекодируются ffmpeg'ом
+             в один .mp4; наполняет src/download-panel/panel.ts -->
+        <label class="dl-field dl-plain" id="dlHardsubField" hidden title="Дорожки берутся с живой плашки — включите дуо на странице; вшивание = перекодирование видео (ffmpeg): длинные ролики готовятся дольше, файл чуть тяжелее" data-i18n-title="Дорожки берутся с живой плашки — включите дуо на странице; вшивание = перекодирование видео (ffmpeg): длинные ролики готовятся дольше, файл чуть тяжелее">
+          <input type="checkbox" id="dlHardsub" />
+          <span data-i18n="вшить субтитры в видео (как в плашке)">вшить субтитры в видео (как в плашке)</span>
+        </label>
         <label class="dl-field" id="dlAudioField">
           <span data-i18n="Формат музыки">Формат музыки</span>
           <select id="dlAudioFormat" class="dl-select"></select>

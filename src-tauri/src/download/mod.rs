@@ -53,6 +53,12 @@ pub struct DownloadBeginParams {
     /// Субтитры без тайм-кодов (subs): чистый текст репликами, файл .txt.
     #[serde(default)]
     pub subs_plain: bool,
+    /// Вшить субтитры в видео (duopulse-289, mode=video): строки ТЕКУЩЕГО
+    /// набора плашки (оригинал + перевод, как видит их живая вкладка)
+    /// рендерятся в стилизованный .ass и перекодируются в кадр ffmpeg'ом —
+    /// итог один .mp4 «<имя> (с субтитрами)», промежуточный сносится.
+    #[serde(default)]
+    pub hardsub: bool,
     /// Диапазон куска, сек (video/audio): начало.
     pub range_start_sec: Option<f64>,
     /// Конец диапазона (None до конца видео).
@@ -80,7 +86,7 @@ pub struct DownloadJobInfo {
     pub job_id: u64,
     /// video | audio | subs.
     pub mode: String,
-    /// prepare | tools | download | convert | subs | done | error | canceled.
+    /// prepare | tools | download | convert | subs | hardsub | done | error | canceled.
     pub phase: String,
     /// 0–100 (фазы без процентов — 0).
     pub percent: f64,
@@ -112,7 +118,7 @@ pub struct DownloadStatusResult {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
     pub job_id: u64,
-    /// tools | download | convert | subs.
+    /// tools | download | convert | subs | hardsub.
     pub phase: String,
     pub percent: f64,
     pub speed: String,
@@ -323,6 +329,30 @@ fn free_path(dir: &std::path::Path, stem: &str, ext: &str) -> std::path::PathBuf
 
 // --- команды -------------------------------------------------------------------
 
+/// Эвал JS в активную вкладку — строго на главном потоке (eval из async-пула
+/// тихо не исполняется, e2e 3.6). Общий путь duopulse-download-subs (subs и
+/// hardsub duopulse-289): ответ придёт WebMessage'ом «download-subs» (main.rs
+/// → deliver_subs_reply).
+fn eval_in_active_tab(
+    app: &tauri::AppHandle,
+    manager: &crate::tabs::TabManager,
+    js: &str,
+) -> Result<(), String> {
+    match manager.active_webview(app) {
+        None if manager.active_is_lazy() => Err("вкладка спит — разбудите её и повторите".into()),
+        None => Err("активной вкладки нет".into()),
+        Some(wv) => {
+            let js = js.to_string();
+            let (ok_tx, ok_rx) = mpsc::channel::<Result<(), String>>();
+            app.run_on_main_thread(move || {
+                let _ = ok_tx.send(wv.eval(&js).map_err(|e| format!("eval: {e}")));
+            })
+            .map_err(|e| format!("планирование на главном потоке: {e}"))?;
+            ok_rx.recv().map_err(|e| format!("eval-канал: {e}"))?
+        }
+    }
+}
+
 /// download.begin: запустить задание (video/audio — yt-dlp, subs — контент-адаптер
 /// активной вкладки). Синхронно регистрирует задание и диспатчит запрос
 /// субтитров (eval — строго главный поток, паттерн subtitles.load_file);
@@ -354,27 +384,12 @@ pub async fn download_begin(
             let detail = serde_json::json!({"reqId": id, "trackId": params.track_id});
             let detail_json =
                 serde_json::to_string(&detail).map_err(|e| format!("сериализация detail: {e}"))?;
-            let mut js = String::from(
-                "document.dispatchEvent(new CustomEvent('duopulse-download-subs',{detail:",
+            let js = format!(
+                "document.dispatchEvent(new CustomEvent('duopulse-download-subs',{{detail:{detail_json}}}))"
             );
-            js.push_str(&detail_json);
-            js.push_str("}))");
             let (tx, rx) = mpsc::channel::<serde_json::Value>();
             service.set_subs_sender(id, tx);
-            match manager.active_webview(&app) {
-                None if manager.active_is_lazy() => {
-                    return Err("вкладка спит — разбудите её и повторите".into());
-                }
-                None => return Err("активной вкладки нет".into()),
-                Some(wv) => {
-                    let (ok_tx, ok_rx) = mpsc::channel::<Result<(), String>>();
-                    app.run_on_main_thread(move || {
-                        let _ = ok_tx.send(wv.eval(&js).map_err(|e| format!("eval: {e}")));
-                    })
-                    .map_err(|e| format!("планирование на главном потоке: {e}"))?;
-                    ok_rx.recv().map_err(|e| format!("eval-канал: {e}"))??;
-                }
-            }
+            eval_in_active_tab(&app, &manager, &js)?;
             service.update(id, |i| i.phase = "subs".into());
             // Фолбэк (карточка duopulse-118): браузерная сессия YouTube может
             // быть помечена (плеер «видео недоступно», PO-токена нет) — тогда
@@ -397,6 +412,28 @@ pub async fn download_begin(
             if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Err("адрес страницы не указан".into());
             }
+            // duopulse-289 вшивание: дорожки берутся с ЖИВОЙ плашки активной
+            // вкладки — запрос уходит сразу (fail-fast до скачивания видео)
+            let hardsub_rx = if params.hardsub && mode == "video" {
+                let detail = serde_json::json!({"reqId": id, "duoSet": true});
+                let detail_json = serde_json::to_string(&detail)
+                    .map_err(|e| format!("сериализация detail: {e}"))?;
+                let js = format!(
+                    "document.dispatchEvent(new CustomEvent('duopulse-download-subs',{{detail:{detail_json}}}))"
+                );
+                let (tx, rx) = mpsc::channel::<serde_json::Value>();
+                service.set_subs_sender(id, tx);
+                if let Err(e) = eval_in_active_tab(&app, &manager, &js) {
+                    service.update(id, |i| {
+                        i.phase = "error".into();
+                        i.error = Some(e.clone());
+                    });
+                    return Err(e);
+                }
+                Some(rx)
+            } else {
+                None
+            };
             let range = match (params.range_start_sec, params.range_end_sec) {
                 (Some(s), e) if s >= 0.0 => Some((s, e.unwrap_or(f64::MAX))),
                 _ => None,
@@ -417,7 +454,9 @@ pub async fn download_begin(
             let app2 = app.clone();
             // инструменты — в профиль (profile/dl/bin), не в каталог загрузок
             let profile = crate::proxy::profile_dir();
-            std::thread::spawn(move || run_media_job(app2, id, mode == "audio", spec, profile));
+            std::thread::spawn(move || {
+                run_media_job(app2, id, mode == "audio", spec, profile, hardsub_rx)
+            });
         }
     }
     Ok(DownloadBeginResult { job_id: id })
@@ -489,12 +528,14 @@ fn tools_progress_cb(app: &tauri::AppHandle, id: u64) -> impl FnMut(u64, u64) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_media_job(
     app: tauri::AppHandle,
     id: u64,
     is_audio: bool,
     mut spec: RunSpec,
     profile_dir: std::path::PathBuf,
+    hardsub: Option<mpsc::Receiver<serde_json::Value>>,
 ) {
     let service = app.state::<DownloadService>();
     let fail = |error: String| {
@@ -527,6 +568,80 @@ fn run_media_job(
             },
         );
     };
+    // 0) duopulse-289 вшивание: дорожки ЖИВОЙ плашки — ДО старта yt-dlp
+    // (fail-fast: плашки нет — качать нечего вшивать). Копия набора уходит
+    // в память (.ass пишется после докачки инструментов — фейл инструментов
+    // не оставляет хвостов), сдвиг показа пользователя учитывается как
+    // в плашке.
+    let mut ass_content: Option<String> = None;
+    if let Some(rx) = hardsub {
+        service.update(id, |i| i.phase = "subs".into());
+        let reply = rx.recv_timeout(std::time::Duration::from_secs(120));
+        if service.is_canceled(id) {
+            return finish_canceled();
+        }
+        let v = match reply {
+            Ok(v) => v,
+            Err(_) => return fail("плашка не ответила за 2 минуты (вкладка жива?)".into()),
+        };
+        if v.get("canceledByUser").and_then(|x| x.as_bool()).unwrap_or(false) {
+            return finish_canceled();
+        }
+        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+            let msg = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("дорожки плашки не получены");
+            return fail(msg.to_string());
+        }
+        let offset = v.get("offsetMs").and_then(|x| x.as_i64()).unwrap_or(0);
+        // duo: [{role, cues:[{startMs,endMs,text}], topStarts}]
+        let mut tracks: Vec<(bool, Vec<crate::subtitles::Cue>, Vec<i64>)> = Vec::new();
+        if let Some(arr) = v.get("duo").and_then(|x| x.as_array()) {
+            for t in arr {
+                let translation = t.get("role").and_then(|x| x.as_str()) == Some("translation");
+                let mut cues = Vec::new();
+                if let Some(cs) = t.get("cues").and_then(|x| x.as_array()) {
+                    for c in cs {
+                        let (Some(start), Some(end), Some(text)) = (
+                            c.get("startMs").and_then(|x| x.as_i64()),
+                            c.get("endMs").and_then(|x| x.as_i64()),
+                            c.get("text").and_then(|x| x.as_str()),
+                        ) else {
+                            continue;
+                        };
+                        cues.push(crate::subtitles::Cue {
+                            start_ms: start,
+                            end_ms: end,
+                            text: text.to_string(),
+                        });
+                    }
+                }
+                let top: Vec<i64> = t
+                    .get("topStarts")
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                    .unwrap_or_default();
+                if !cues.is_empty() {
+                    tracks.push((translation, cues, top));
+                }
+            }
+        }
+        if tracks.is_empty() {
+            return fail(
+                "на плашке нет дорожек — включите субтитры на странице и повторите".into(),
+            );
+        }
+        let ass_tracks: Vec<crate::subtitles::ass::AssTrack> = tracks
+            .iter()
+            .map(|(tr, cues, top)| crate::subtitles::ass::AssTrack {
+                translation: *tr,
+                cues,
+                top_starts: top,
+            })
+            .collect();
+        ass_content = Some(crate::subtitles::ass::write_ass(&ass_tracks, offset));
+    }
     // 1) инструменты: yt-dlp + deno (JS-runtime экстрактора YouTube — без него
     // форматы YouTube отдают 403) всегда; ffmpeg — видео (лучшие качества идут
     // отдельными дорожками), mp3 и диапазонам; m4a целиком обходится без него
@@ -553,6 +668,17 @@ fn run_media_job(
     }
     if tools::ffmpeg_ready(&profile_dir) {
         spec.ffmpeg_dir = Some(tools::bin_dir(&profile_dir).display().to_string());
+    }
+    // 1.5) .ass в bin-каталог профиля (ASCII-имя: ffmpeg пойдёт с cwd=bin —
+    // значение фильтра ass= без экранирования путей с «D:»/не-ASCII)
+    let mut ass_plan: Option<(std::path::PathBuf, String)> = None;
+    if let Some(content) = ass_content {
+        let name = format!("duopulse_hardsub_{id}.ass");
+        let path = tools::bin_dir(&profile_dir).join(&name);
+        if let Err(e) = std::fs::write(&path, content) {
+            return fail(format!("запись {}: {e}", path.display()));
+        }
+        ass_plan = Some((path, name));
     }
     // сессия YouTube из профиля приложения (нет кук — стартуем анонимно)
     if let Some(cookies) = cookies::export_for_ytdlp(&tools::bin_dir(&profile_dir)) {
@@ -671,6 +797,65 @@ fn run_media_job(
                 .expect("download: лок не отравлен")
                 .clone()
                 .or_else(|| newest_file(&spec.out_dir)); // печать не замечена — свежий файл
+            // duopulse-289: вшивание — вместо «готово» перекодируем видео с
+            // .ass (каждый кадр, минуты на длинных роликах — прогрев панели)
+            if let Some((ass_path, ass_name)) = ass_plan {
+                let Some(input) = path else {
+                    let _ = std::fs::remove_file(&ass_path);
+                    return fail("yt-dlp не отдал путь скачанного файла".into());
+                };
+                service.update(id, |i| {
+                    i.phase = "hardsub".into();
+                    i.percent = 0.0;
+                    i.speed.clear();
+                    i.eta.clear();
+                });
+                let burn = run_burn(&app, id, &tools::bin_dir(&profile_dir), &ass_name, &input, &spec.out_dir);
+                let _ = std::fs::remove_file(&ass_path);
+                match burn {
+                    Ok(out) => {
+                        service.update(id, |i| {
+                            i.phase = "done".into();
+                            i.percent = 100.0;
+                            i.out_path = Some(out.clone());
+                        });
+                        emit_finished(
+                            &app,
+                            DownloadFinished {
+                                job_id: id,
+                                mode: mode.into(),
+                                ok: true,
+                                canceled: false,
+                                path: Some(out),
+                                error: None,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        // видео без сабов остаётся у пользователя — честнее,
+                        // чем терять скачанное из-за фейла вшивания
+                        let canceled = service.is_canceled(id);
+                        service.update(id, |i| {
+                            i.phase = if canceled { "canceled".into() } else { "error".into() };
+                            if !canceled {
+                                i.error = Some(error.clone());
+                            }
+                        });
+                        emit_finished(
+                            &app,
+                            DownloadFinished {
+                                job_id: id,
+                                mode: mode.into(),
+                                ok: false,
+                                canceled,
+                                path: None,
+                                error: if canceled { None } else { Some(error) },
+                            },
+                        );
+                    }
+                }
+                return;
+            }
             service.update(id, |i| {
                 i.phase = "done".into();
                 i.percent = 100.0;
@@ -691,6 +876,9 @@ fn run_media_job(
         Some(Ok(_)) => {
             let canceled = service.is_canceled(id);
             let error = diag_tail(&diag);
+            if let Some((p, _)) = &ass_plan {
+                let _ = std::fs::remove_file(p);
+            }
             service.update(id, |i| {
                 i.phase = if canceled { "canceled".into() } else { "error".into() };
                 if !canceled {
@@ -709,7 +897,118 @@ fn run_media_job(
                 },
             );
         }
-        _ => fail("процесс yt-dlp завершился аварийно".into()),
+        _ => {
+            if let Some((p, _)) = &ass_plan {
+                let _ = std::fs::remove_file(p);
+            }
+            fail("процесс yt-dlp завершился аварийно".into())
+        }
+    }
+}
+
+/// Вшивание .ass в скачанное видео (duopulse-289): ffmpeg -vf ass=NAME —
+/// перекодирование каждого кадра (libx264), звук копией (webm-контейнер —
+/// aac). Прогресс — time= из -stats против длительности ffprobe (не вышло —
+/// без процента, не фейл). Итог — «<имя> (с субтитрами).mp4» в каталоге
+/// загрузок; промежуточный (без сабов) сносится, ошибка/отмена чистит
+/// незаконченный итог сами (ffmpeg пишет сразу в конечный файл).
+fn run_burn(
+    app: &tauri::AppHandle,
+    id: u64,
+    bin: &std::path::Path,
+    ass_name: &str,
+    input: &str,
+    out_dir: &str,
+) -> Result<String, String> {
+    let service = app.state::<DownloadService>();
+    let duration = std::process::Command::new(bin.join("ffprobe.exe"))
+        .args(runner::build_probe_args(input))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| runner::parse_probe_duration(&s));
+    let stem = std::path::Path::new(input)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "видео".into());
+    let out = free_path(
+        std::path::Path::new(out_dir),
+        &format!("{} (с субтитрами)", sanitize_filename(&stem)),
+        "mp4",
+    );
+    let out_str = out.display().to_string();
+    let mut cmd = std::process::Command::new(bin.join("ffmpeg.exe"));
+    cmd.args(runner::build_burn_args(input, ass_name, &out_str))
+        .current_dir(bin)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Err(format!("запуск ffmpeg: {e}")),
+    };
+    let stderr = child.stderr.take();
+    let child_ref = Arc::new(Mutex::new(Some(child)));
+    service.set_child_handle(id, Arc::clone(&child_ref));
+    let diag: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut readers = Vec::new();
+    if let Some(err) = stderr {
+        let app2 = app.clone();
+        let diag2 = Arc::clone(&diag);
+        readers.push(std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(2);
+            for line in std::io::BufReader::new(err).lines().map_while(|l| l.ok()) {
+                if let Some(t) = runner::parse_ffmpeg_time(&line) {
+                    if last_emit.elapsed() >= std::time::Duration::from_millis(400) {
+                        last_emit = std::time::Instant::now();
+                        let percent = duration
+                            .filter(|d| *d > 0.0)
+                            .map(|d| (t / d * 100.0).clamp(0.0, 99.9))
+                            .unwrap_or(0.0);
+                        app2.state::<DownloadService>().update(id, |i| i.percent = percent);
+                        emit_progress(
+                            &app2,
+                            DownloadProgress {
+                                job_id: id,
+                                phase: "hardsub".into(),
+                                percent,
+                                speed: String::new(),
+                                eta: String::new(),
+                            },
+                        );
+                    }
+                } else {
+                    note_diag(&diag2, &line);
+                }
+            }
+        }));
+    }
+    for r in readers {
+        let _ = r.join();
+    }
+    let status = child_ref
+        .lock()
+        .expect("download: лок не отравлен")
+        .as_mut()
+        .map(std::process::Child::wait);
+    match status {
+        Some(Ok(st)) if st.success() => {
+            let _ = std::fs::remove_file(input); // промежуточный (без сабов) не нужен
+            Ok(out_str)
+        }
+        _ => {
+            let _ = std::fs::remove_file(&out);
+            Err(format!("ffmpeg: {}", diag_tail(&diag)))
+        }
     }
 }
 

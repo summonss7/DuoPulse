@@ -190,6 +190,195 @@ fn clean_text(raw: &str) -> (String, bool) {
     (out, top)
 }
 
+// ---------------------------------------------------------------------------
+// Генерация .ass (duopulse-289): вшивание дуо-строк в видео (ffmpeg -vf ass).
+// Пишется ДИАМЕТРАЛЬНО упрощённый, но честный файл: заголовок с одним стилем
+// «как плашка» (гайд 06 §6: оригинал — белый 100% кегля, перевод — фирменный
+// лайм #bdfe4f 85%, третья и далее — 75% с прозрачностью), строки набора
+// мержатся в реплики сегментами — активные cue всех дорожек на склейке их
+// границ, порядок показа — перевод сверху (rowDisplayOrder плашки). Реплики
+// верхнего расположения (top_starts, duopulse-178) идут событиями {\an8}.
+// ---------------------------------------------------------------------------
+
+/// Потолок ОДНОЙ строки набора (duopulse-200, тот же смысл, что в плашке
+/// content/overlay/style.ts MAX_ROW_LINES/MAX_ROW_CHARS): ASR-окна и лирика
+/// приходят cue по много строк — в кадре показываем хвост, обрезка помечается.
+pub const MAX_ROW_LINES: usize = 3;
+pub const MAX_ROW_CHARS: usize = 240;
+
+/// Дорожка набора для рендера: индекс в наборе задаёт стиль строки (как
+/// rowStyleFor плашки — индекс дорожки, а не позиция показа).
+pub struct AssTrack<'a> {
+    /// 0 — дорожка набора (стиль по индексу), роль нужна только для порядка
+    /// показа: перевод сверху, оригинал снизу (rowDisplayOrder без swap).
+    pub translation: bool,
+    pub cues: &'a [Cue],
+    /// startMs реплик верхнего расположения (\an7/8/9 исходного файла,
+    /// duopulse-178): их границы уходят в события плашки-верха.
+    pub top_starts: &'a [i64],
+}
+
+/// Таймстамп `H:MM:SS.cc` (сантисекунды, формат [Events]).
+fn fmt_ass_time(ms: i64) -> String {
+    let cs = (ms.max(0) / 10) as u64;
+    let (h, rest) = (cs / 360_000, cs % 360_000);
+    let (m, rest) = (rest / 6_000, rest % 6_000);
+    let (s, c) = (rest / 100, rest % 100);
+    format!("{h}:{m:02}:{s:02}.{c:02}")
+}
+
+/// Потолок строки плашки в Rust (дуо плашки, duopulse-200): cue длиннее
+/// потолка обрезается с хвоста (последние MAX_ROW_LINES строк / последние
+/// MAX_ROW_CHARS символов, обрез по границе слова) с меткой «…» спереди —
+/// в кадре то же, что видит плашка.
+fn visible_row_text(text: &str) -> String {
+    let norm = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = norm.split('\n').collect();
+    if norm.chars().count() <= MAX_ROW_CHARS {
+        if lines.len() <= MAX_ROW_LINES {
+            return norm;
+        }
+        let tail: Vec<&str> = lines[lines.len() - MAX_ROW_LINES..].to_vec();
+        let joined = tail.join("\n").trim_start().to_string();
+        return format!("…{joined}");
+    }
+    let chars: Vec<char> = norm.chars().collect();
+    let from = chars.len() - MAX_ROW_CHARS;
+    let mut tail: String = chars[from..].iter().collect();
+    // без полуслова: до первого пробела
+    if let Some(sp) = tail.find(char::is_whitespace) {
+        tail = tail[sp..].trim_start().to_string();
+    }
+    let tl: Vec<&str> = tail.split('\n').collect();
+    if tl.len() > MAX_ROW_LINES {
+        tail = tl[tl.len() - MAX_ROW_LINES..].join("\n");
+    }
+    let out = format!("…{}", tail.trim_start());
+    if out.trim() == "…" {
+        String::new()
+    } else {
+        out
+    }
+}
+
+/// Текст реплики для .ass: литеральные `{`/`}` уводятся в полноширинные
+/// (libass считывает `{\…}` override-блоками — скобка в реплике съела бы
+/// хвост строки), переносы cue → `\N`.
+fn escape_ass_text(text: &str) -> String {
+    text.replace('{', "｛").replace('}', "｝").replace('\n', "\\N")
+}
+
+/// Стиль строки по индексу дорожки в наборе (rowStyleFor плашки): 0 —
+/// оригинал (белый, 100% кегля), 1 — перевод (лайм #bdfe4f, 85%), далее —
+/// 75% кегля с прозрачностью 25%. Возвращает override-блок строки.
+fn row_override(index: usize) -> String {
+    // ASS-цвета &HAABBGGRR: лайм #bdfe4f → B=4f G=fe R=bd → &H004FFEBD;
+    // прозрачность 25% → альфа 0x40.
+    match index {
+        0 => "{\\fs54\\c&H00FFFFFF&}".into(),
+        1 => "{\\fs46\\c&H004FFEBD&}".into(),
+        _ => "{\\fs41\\c&H40FFFFFF&}".into(),
+    }
+}
+
+/// Собрать .ass набора дорожек со сдвигом показа offset_ms (сдвиг
+/// пользователя — в кадре то же, что видит плашка; уехавшие до нуля реплики
+/// обрезаются/выбрасываются). Пустой набор — файл с заголовком без реплик.
+pub fn write_ass(tracks: &[AssTrack], offset_ms: i64) -> String {
+    // (start, end, text, top) со сдвигом; выброшенные cue сдвигом не участвуют
+    let shifted: Vec<Vec<(i64, i64, String, bool)>> = tracks
+        .iter()
+        .map(|t| {
+            let top: std::collections::HashSet<i64> =
+                t.top_starts.iter().copied().collect();
+            t.cues
+                .iter()
+                .filter_map(|c| {
+                    let start = c.start_ms + offset_ms;
+                    let end = c.end_ms + offset_ms;
+                    if end <= 0 || start >= end {
+                        return None;
+                    }
+                    let text = visible_row_text(&c.text);
+                    if text.trim().is_empty() {
+                        return None;
+                    }
+                    Some((start.max(0), end, text, top.contains(&c.start_ms)))
+                })
+                .collect()
+        })
+        .collect();
+    // склейки сегментов — все границы всех дорожек
+    let mut points: Vec<i64> = Vec::new();
+    for tr in &shifted {
+        for (s, e, _, _) in tr {
+            points.push(*s);
+            points.push(*e);
+        }
+    }
+    points.sort_unstable();
+    points.dedup();
+    let mut out = String::from(
+        "[Script Info]\n\
+         ; DuoPulse — вшитые дуо-субтитры (duopulse-289), стиль как у плашки\n\
+         ScriptType: v4.00+\n\
+         PlayResX: 1920\n\
+         PlayResY: 1080\n\
+         WrapStyle: 0\n\
+         ScaledBorderAndShadow: yes\n\
+         \n\
+         [V4+ Styles]\n\
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: DP,Arial,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,2,0,2,120,120,40,1\n\
+         \n\
+         [Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    );
+    for w in points.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        // порядок показа — как rowDisplayOrder плашки: переводы сверху,
+        // внутри групп порядок набора стабилен
+        let mut order: Vec<usize> = (0..tracks.len())
+            .filter(|&i| !shifted[i].is_empty())
+            .collect();
+        order.sort_by_key(|&i| !tracks[i].translation);
+        let mut lines: Vec<String> = Vec::new();
+        let mut top_lines: Vec<String> = Vec::new();
+        for &i in &order {
+            // активный cue дорожки на t0: последний начавшийся и не закончившийся
+            let cue = shifted[i]
+                .iter()
+                .filter(|(s, e, _, _)| *s <= t0 && *e > t0)
+                .max_by_key(|(s, _, _, _)| *s);
+            let Some((_, _, text, top)) = cue else { continue };
+            let line = format!("{}{}", row_override(i), escape_ass_text(text));
+            if *top {
+                top_lines.push(line);
+            } else {
+                lines.push(line);
+            }
+        }
+        if !lines.is_empty() {
+            out.push_str(&format!(
+                "Dialogue: 0,{},{},DP,,0,0,0,,{}\n",
+                fmt_ass_time(t0),
+                fmt_ass_time(t1),
+                lines.join("\\N"),
+            ));
+            // верхняя плашка — своё событие на тот же сегмент
+        }
+        if !top_lines.is_empty() {
+            out.push_str(&format!(
+                "Dialogue: 0,{},{},DP,,0,0,0,,{{\\an8}}{}\n",
+                fmt_ass_time(t0),
+                fmt_ass_time(t1),
+                top_lines.join("\\N"),
+            ));
+        }
+    }
+    out
+}
+
 /// Значение числового тега `\имя<цифры>` в блоке override (`\an8` → 8);
 /// отрицательные/дробные значения тегов не бывает у интересующих нас тегов.
 fn tag_u32(block: &str, name: &str) -> Option<u32> {
@@ -412,5 +601,141 @@ mod tests {
         // SRT-подобный вход по-прежнему идёт в SubRip (не в ass по «[»)
         let srt = "1\n00:00:01,000 --> 00:00:02,000\nhi\n";
         assert_eq!(super::super::parse_auto(srt).cues.len(), 1);
+    }
+
+    // --- генерация (duopulse-289): вшивание дуо в видео ----------------------
+
+    fn cue(start: i64, end: i64, text: &str) -> Cue {
+        Cue { start_ms: start, end_ms: end, text: text.into() }
+    }
+
+    fn dialogues(s: &str) -> Vec<&str> {
+        s.lines().filter(|l| l.starts_with("Dialogue: ")).collect()
+    }
+
+    #[test]
+    fn write_ass_duo_segment_translation_on_top() {
+        // оригинал + перевод на общем окне — ОДНА реплика двумя строками,
+        // перевод сверху (rowDisplayOrder плашки), стили по индексу дорожки
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[] },
+        ];
+        let out = write_ass(&tracks, 0);
+        let d = dialogues(&out);
+        assert_eq!(d.len(), 1, "одна склейка на общее окно: {out}");
+        assert!(
+            d[0].starts_with("Dialogue: 0,0:00:01.00,0:00:03.00,DP,,0,0,0,,"),
+            "{d:?}"
+        );
+        // перевод (индекс 1, лайм) — ПЕРВЫЙ, оригинал (белый) — вторым, \N между
+        let text = d[0].rsplit("0,,").next().unwrap();
+        assert_eq!(
+            text,
+            "{\\fs46\\c&H004FFEBD&}Привет мир\\N{\\fs54\\c&H00FFFFFF&}Hello world"
+        );
+        // заголовок — стиль плашки на 1080p-канве
+        assert!(out.contains("PlayResX: 1920") && out.contains("PlayResY: 1080"));
+        assert!(out.contains("Style: DP,Arial,54"));
+    }
+
+    #[test]
+    fn write_ass_separate_windows_and_order_stable() {
+        // непересекающиеся окна — реплики раздельно; два перевода сверху в
+        // порядке набора, оригинал снизу
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(0, 1_000, "A"), cue(4_000, 5_000, "B")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(4_000, 5_000, "А")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(4_000, 5_000, "А2")], top_starts: &[] },
+        ];
+        let out = write_ass(&tracks, 0);
+        let d = dialogues(&out);
+        assert_eq!(d.len(), 2, "{out}");
+        assert_eq!(
+            d[0].rsplit("0,,").next().unwrap(),
+            "{\\fs54\\c&H00FFFFFF&}A"
+        );
+        assert_eq!(
+            d[1].rsplit("0,,").next().unwrap(),
+            "{\\fs46\\c&H004FFEBD&}А\\N{\\fs41\\c&H40FFFFFF&}А2\\N{\\fs54\\c&H00FFFFFF&}B"
+        );
+    }
+
+    #[test]
+    fn write_ass_offset_shifts_and_clamps() {
+        let tracks = [AssTrack { translation: false, cues: &[cue(1_000, 3_000, "x"), cue(500, 900, "y")], top_starts: &[] }];
+        // сдвиг пользователя +2 с: оба живы, времена уехали
+        let out = write_ass(&tracks, 2_000);
+        assert!(out.contains("0:00:02.50,0:00:02.90"), "{out}");
+        assert!(out.contains("0:00:03.00,0:00:05.00"), "{out}");
+        // сдвиг −1,1 с: «y» уехал до нуля и выброшен, «x» подрезан стартом
+        let out = write_ass(&tracks, -1_100);
+        let d = dialogues(&out);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].contains("0:00:00.00,0:00:01.90"), "{d:?}");
+    }
+
+    #[test]
+    fn write_ass_row_cap_takes_tail() {
+        // ASR-окно гигантом (duopulse-200): хвост 3 строк, метка «…»
+        let long = "l1\nl2\nl3\nl4\nl5";
+        let tracks = [AssTrack { translation: false, cues: &[cue(0, 1_000, long)], top_starts: &[] }];
+        let out = write_ass(&tracks, 0);
+        assert!(out.contains("…l3\\Nl4\\Nl5"), "{out}");
+        // обычные двухстрочные реплики — без изменений
+        let ok = [AssTrack { translation: false, cues: &[cue(0, 1_000, "a\nb")], top_starts: &[] }];
+        assert!(write_ass(&ok, 0).contains("a\\Nb"));
+    }
+
+    #[test]
+    fn write_ass_escapes_braces_and_top_cues() {
+        // литеральные { } — полноширинные (libass иначе съест текст как блок)
+        let tracks = [AssTrack {
+            translation: false,
+            cues: &[cue(0, 1_000, "{шутка}")],
+            top_starts: &[0],
+        }];
+        let out = write_ass(&tracks, 0);
+        let d = dialogues(&out);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].contains("{\\an8}{\\fs54\\c&H00FFFFFF&}｛шутка｝"), "{d:?}");
+    }
+
+    #[test]
+    fn write_ass_empty_set_is_header_only() {
+        let out = write_ass(&[], 0);
+        assert!(out.contains("[Events]"));
+        assert!(dialogues(&out).is_empty());
+        // пустой текст реплики — реплики нет
+        let tracks = [AssTrack { translation: false, cues: &[cue(0, 1_000, "  ")], top_starts: &[] }];
+        assert!(dialogues(&write_ass(&tracks, 0)).is_empty());
+    }
+
+    #[test]
+    #[ignore = "смоук duopulse-289: DUOPULSE_289_ASS_OUT=<файл> выгружает .ass дуо-набора для ручной проверки ffmpeg-вшивания (вшить кадр testsrc, сверить рендер libass)"]
+    fn write_ass_smoke_fixture() {
+        let out_path = std::env::var("DUOPULSE_289_ASS_OUT").unwrap();
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(500, 3_500, "Hello, DuoPulse friends")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(500, 3_500, "Привет, друзья DuoPulse")], top_starts: &[] },
+        ];
+        std::fs::write(&out_path, write_ass(&tracks, 0)).unwrap();
+    }
+
+    #[test]
+    fn write_ass_parses_back_roundtrip() {
+        // файл, который пишет DuoPulse, обязан читаться собственным парсером
+        // (round-trip: подхватят и drop, и переводчики)
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[1_000] },
+        ];
+        let out = write_ass(&tracks, -500);
+        let parsed = parse(&out);
+        assert_eq!(parsed.cues.len(), 2, "{out}"); // плашка-низ + плашка-верх
+        // override-блоки вырезаны парсером — тексты строк на месте
+        assert!(parsed.cues[0].text.contains("Hello world"));
+        assert!(parsed.cues[1].text.contains("Привет мир"));
+        assert_eq!(parsed.top_cue_starts, vec![500]); // \an8 верх, старт после сдвига
     }
 }
