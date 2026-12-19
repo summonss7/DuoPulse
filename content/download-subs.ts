@@ -9,6 +9,7 @@
 // базы), «ru» (перевод базы по умолчанию), «yt:en:asr» (конкретная asr).
 import type { YouTubeAdapter } from "./adapters/youtube";
 import type { AdapterTrackList, SubtitlesParser, TrackRef } from "./adapters/types";
+import { collectPageMedia, type PageMediaInfo } from "./page-media";
 import type { Track } from "./types";
 
 /** Минимальный транспорт WebMessage (content/messaging). */
@@ -45,6 +46,8 @@ export interface SubsDownloadReply {
   /** Ответ набора плашки (duoSet): дорожки живого набора со сдвигом показа. */
   duo?: { role: "original" | "translation"; cues: { startMs: number; endMs: number; text: string }[]; topStarts: number[] }[];
   offsetMs?: number;
+  /** Медиа страницы для прямого пути (duopulse-297): запрос {reqId, media: true}. */
+  media?: PageMediaInfo;
 }
 
 const FAILURE_TEXT = "язык недоступен (список сменился?)";
@@ -121,21 +124,30 @@ export async function subsDownloadReply(
 
 /** Установить слушатель duopulse-download-subs (идемпотентен). Detail — либо
  *  {reqId, trackId} (выгрузка дорожки), либо {reqId, duoSet: true} — снимок
- *  живого набора плашки для вшивания (duopulse-289). */
+ *  живого набора плашки для вшивания (duopulse-289); {reqId, media: true} —
+ *  медиа страницы для прямого скачивания (duopulse-297), совмещается с duoSet
+ *  одним запросом задания. */
 export function installSubsDownload(
   doc: Document,
   ports: SubsDownloadPorts,
   deps: SubsDownloadDeps,
 ): void {
   doc.addEventListener("duopulse-download-subs", (e) => {
-    const detail = (e as CustomEvent<{ reqId?: unknown; trackId?: unknown; duoSet?: unknown }>)
+    const detail = (e as CustomEvent<{ reqId?: unknown; trackId?: unknown; duoSet?: unknown; media?: unknown }>)
       .detail;
     const reqId = typeof detail?.reqId === "number" ? detail.reqId : 0;
     if (!reqId) return;
-    const reply =
+    const wantMedia = detail?.media === true;
+    const reply: SubsDownloadReply | Promise<SubsDownloadReply> =
       detail?.duoSet === true
         ? duoSetReply(deps, reqId)
-        : subsDownloadReply(deps, reqId, typeof detail?.trackId === "string" ? detail.trackId : "");
-    void Promise.resolve(reply).then((r) => ports.post(r as unknown as Record<string, unknown>));
+        : wantMedia
+          ? { duopulse: "download-subs", reqId, ok: true }
+          : subsDownloadReply(deps, reqId, typeof detail?.trackId === "string" ? detail.trackId : "");
+    void Promise.resolve(reply).then((r) => {
+      // медиа читаем в момент ответа: подписи URL короткоживущие
+      if (wantMedia) r.media = collectPageMedia(doc, deps.title());
+      ports.post(r as unknown as Record<string, unknown>);
+    });
   });
 }

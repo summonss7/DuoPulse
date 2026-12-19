@@ -16,6 +16,7 @@
 //! download:finished идут в UI контрактом; отмена убивает процесс.
 
 pub mod cookies;
+pub mod direct;
 pub mod filedl;
 pub mod runner;
 pub mod tools;
@@ -412,28 +413,37 @@ pub async fn download_begin(
             if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Err("адрес страницы не указан".into());
             }
-            // duopulse-289 вшивание: дорожки берутся с ЖИВОЙ плашки активной
-            // вкладки — запрос уходит сразу (fail-fast до скачивания видео)
-            let hardsub_rx = if params.hardsub && mode == "video" {
-                let detail = serde_json::json!({"reqId": id, "duoSet": true});
-                let detail_json = serde_json::to_string(&detail)
-                    .map_err(|e| format!("сериализация detail: {e}"))?;
+            // Вопрос ЖИВОЙ вкладке — один на задание, тем же каналом, что и
+            // дорожки вшивания (duopulse-download-subs → WebMessage
+            // «download-subs» → deliver_subs_reply): {media:true} — медиа
+            // страницы для прямого пути (duopulse-297), {duoSet:true} — строки
+            // плашки для вшивания (duopulse-289; fail-fast до скачивания).
+            let hardsub = params.hardsub && mode == "video";
+            let mut page_rx: Option<mpsc::Receiver<serde_json::Value>> = None;
+            {
+                let detail = serde_json::json!({"reqId": id, "media": true, "duoSet": hardsub});
+                let detail_json =
+                    serde_json::to_string(&detail).map_err(|e| format!("сериализация detail: {e}"))?;
                 let js = format!(
                     "document.dispatchEvent(new CustomEvent('duopulse-download-subs',{{detail:{detail_json}}}))"
                 );
                 let (tx, rx) = mpsc::channel::<serde_json::Value>();
                 service.set_subs_sender(id, tx);
-                if let Err(e) = eval_in_active_tab(&app, &manager, &js) {
-                    service.update(id, |i| {
-                        i.phase = "error".into();
-                        i.error = Some(e.clone());
-                    });
-                    return Err(e);
+                match eval_in_active_tab(&app, &manager, &js) {
+                    // вшивание без ответа плашки невозможно — ошибка сразу (как
+                    // до duopulse-297); медиа страницы — необязательная добавка:
+                    // вкладка не ответила — остаётся путь yt-dlp
+                    Err(e) if hardsub => {
+                        service.update(id, |i| {
+                            i.phase = "error".into();
+                            i.error = Some(e.clone());
+                        });
+                        return Err(e);
+                    }
+                    Err(_) => {}
+                    Ok(()) => page_rx = Some(rx),
                 }
-                Some(rx)
-            } else {
-                None
-            };
+            }
             let range = match (params.range_start_sec, params.range_end_sec) {
                 (Some(s), e) if s >= 0.0 => Some((s, e.unwrap_or(f64::MAX))),
                 _ => None,
@@ -455,7 +465,7 @@ pub async fn download_begin(
             // инструменты — в профиль (profile/dl/bin), не в каталог загрузок
             let profile = crate::proxy::profile_dir();
             std::thread::spawn(move || {
-                run_media_job(app2, id, mode == "audio", spec, profile, hardsub_rx)
+                run_media_job(app2, id, mode == "audio", spec, profile, page_rx, hardsub)
             });
         }
     }
@@ -535,7 +545,8 @@ fn run_media_job(
     is_audio: bool,
     mut spec: RunSpec,
     profile_dir: std::path::PathBuf,
-    hardsub: Option<mpsc::Receiver<serde_json::Value>>,
+    page: Option<mpsc::Receiver<serde_json::Value>>,
+    hardsub: bool,
 ) {
     let service = app.state::<DownloadService>();
     let fail = |error: String| {
@@ -568,132 +579,284 @@ fn run_media_job(
             },
         );
     };
-    // 0) duopulse-289 вшивание: дорожки ЖИВОЙ плашки — ДО старта yt-dlp
-    // (fail-fast: плашки нет — качать нечего вшивать). Копия набора уходит
-    // в память (.ass пишется после докачки инструментов — фейл инструментов
-    // не оставляет хвостов), сдвиг показа пользователя учитывается как
-    // в плашке.
+    // 0) ответ ЖИВОЙ вкладки на duopulse-download-subs {media, duoSet}: дорожки
+    // плашки вшивания (duopulse-289) — ДО старта скачивания (fail-fast: плашки
+    // нет — качать нечего вшивать); медиа страницы (duopulse-297) — основа
+    // прямого пути (ffmpeg минуя yt-dlp). Копия набора уходит в память (.ass
+    // пишется после скачивания — фейл инструментов не оставляет хвостов), сдвиг
+    // показа пользователя учитывается как в плашке.
     let mut ass_content: Option<String> = None;
-    if let Some(rx) = hardsub {
-        service.update(id, |i| i.phase = "subs".into());
-        let reply = rx.recv_timeout(std::time::Duration::from_secs(120));
+    let mut page_media: Option<direct::PageMedia> = None;
+    if let Some(rx) = page {
+        if hardsub {
+            service.update(id, |i| i.phase = "subs".into());
+        }
+        // вшивание ждёт плашку как раньше (2 минуты); медиа — необязательная
+        // добавка: без ответа (бандла на странице нет) остаётся путь yt-dlp
+        let reply = rx.recv_timeout(std::time::Duration::from_secs(if hardsub { 120 } else { 15 }));
         if service.is_canceled(id) {
             return finish_canceled();
         }
-        let v = match reply {
-            Ok(v) => v,
-            Err(_) => return fail("плашка не ответила за 2 минуты (вкладка жива?)".into()),
-        };
-        if v.get("canceledByUser").and_then(|x| x.as_bool()).unwrap_or(false) {
-            return finish_canceled();
-        }
-        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
-            let msg = v
-                .get("error")
-                .and_then(|x| x.as_str())
-                .unwrap_or("дорожки плашки не получены");
-            return fail(msg.to_string());
-        }
-        let offset = v.get("offsetMs").and_then(|x| x.as_i64()).unwrap_or(0);
-        // duo: [{role, cues:[{startMs,endMs,text}], topStarts}]
-        let mut tracks: Vec<(bool, Vec<crate::subtitles::Cue>, Vec<i64>)> = Vec::new();
-        if let Some(arr) = v.get("duo").and_then(|x| x.as_array()) {
-            for t in arr {
-                let translation = t.get("role").and_then(|x| x.as_str()) == Some("translation");
-                let mut cues = Vec::new();
-                if let Some(cs) = t.get("cues").and_then(|x| x.as_array()) {
-                    for c in cs {
-                        let (Some(start), Some(end), Some(text)) = (
-                            c.get("startMs").and_then(|x| x.as_i64()),
-                            c.get("endMs").and_then(|x| x.as_i64()),
-                            c.get("text").and_then(|x| x.as_str()),
-                        ) else {
-                            continue;
-                        };
-                        cues.push(crate::subtitles::Cue {
-                            start_ms: start,
-                            end_ms: end,
-                            text: text.to_string(),
-                        });
+        match reply {
+            Err(_) if hardsub => return fail("плашка не ответила за 2 минуты (вкладка жива?)".into()),
+            Err(_) => {}
+            Ok(v) => {
+                page_media = direct::PageMedia::from_reply(&v);
+                if hardsub {
+                    if v.get("canceledByUser").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        return finish_canceled();
                     }
-                }
-                let top: Vec<i64> = t
-                    .get("topStarts")
-                    .and_then(|x| x.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
-                    .unwrap_or_default();
-                if !cues.is_empty() {
-                    tracks.push((translation, cues, top));
+                    if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+                        let msg = v
+                            .get("error")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("дорожки плашки не получены");
+                        return fail(msg.to_string());
+                    }
+                    let offset = v.get("offsetMs").and_then(|x| x.as_i64()).unwrap_or(0);
+                    // duo: [{role, cues:[{startMs,endMs,text}], topStarts}]
+                    let mut tracks: Vec<(bool, Vec<crate::subtitles::Cue>, Vec<i64>)> = Vec::new();
+                    if let Some(arr) = v.get("duo").and_then(|x| x.as_array()) {
+                        for t in arr {
+                            let translation = t.get("role").and_then(|x| x.as_str()) == Some("translation");
+                            let mut cues = Vec::new();
+                            if let Some(cs) = t.get("cues").and_then(|x| x.as_array()) {
+                                for c in cs {
+                                    let (Some(start), Some(end), Some(text)) = (
+                                        c.get("startMs").and_then(|x| x.as_i64()),
+                                        c.get("endMs").and_then(|x| x.as_i64()),
+                                        c.get("text").and_then(|x| x.as_str()),
+                                    ) else {
+                                        continue;
+                                    };
+                                    cues.push(crate::subtitles::Cue {
+                                        start_ms: start,
+                                        end_ms: end,
+                                        text: text.to_string(),
+                                    });
+                                }
+                            }
+                            let top: Vec<i64> = t
+                                .get("topStarts")
+                                .and_then(|x| x.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                                .unwrap_or_default();
+                            if !cues.is_empty() {
+                                tracks.push((translation, cues, top));
+                            }
+                        }
+                    }
+                    if tracks.is_empty() {
+                        return fail(
+                            "на плашке нет дорожек — включите субтитры на странице и повторите".into(),
+                        );
+                    }
+                    let ass_tracks: Vec<crate::subtitles::ass::AssTrack> = tracks
+                        .iter()
+                        .map(|(tr, cues, top)| crate::subtitles::ass::AssTrack {
+                            translation: *tr,
+                            cues,
+                            top_starts: top,
+                        })
+                        .collect();
+                    ass_content = Some(crate::subtitles::ass::write_ass(&ass_tracks, offset));
                 }
             }
         }
-        if tracks.is_empty() {
-            return fail(
-                "на плашке нет дорожек — включите субтитры на странице и повторите".into(),
-            );
-        }
-        let ass_tracks: Vec<crate::subtitles::ass::AssTrack> = tracks
-            .iter()
-            .map(|(tr, cues, top)| crate::subtitles::ass::AssTrack {
-                translation: *tr,
-                cues,
-                top_starts: top,
-            })
-            .collect();
-        ass_content = Some(crate::subtitles::ass::write_ass(&ass_tracks, offset));
     }
-    // 1) инструменты: yt-dlp + deno (JS-runtime экстрактора YouTube — без него
-    // форматы YouTube отдают 403) всегда; ffmpeg — видео (лучшие качества идут
+    // 1) инструменты. Прямой путь страницы (duopulse-297: конфиг плеера несёт
+    // ступени качества) обходится без yt-dlp и deno — нужен только ffmpeg;
+    // путь yt-dlp: yt-dlp + deno (JS-runtime экстрактора YouTube — без него
+    // форматы YouTube отдают 403) всегда, ffmpeg — видео (лучшие качества идут
     // отдельными дорожками), mp3 и диапазонам; m4a целиком обходится без него
-    let need_ffmpeg = !is_audio || spec.audio_mp3 || spec.range.is_some();
-    if let Err(e) = tools::ensure_ytdlp(&profile_dir, &mut tools_progress_cb(&app, id)) {
-        return fail(format!("докачка yt-dlp: {e}"));
-    }
-    if service.is_canceled(id) {
-        return finish_canceled();
-    }
-    if let Err(e) = tools::ensure_deno(&profile_dir, &mut tools_progress_cb(&app, id)) {
-        return fail(format!("докачка deno: {e}"));
-    }
-    if service.is_canceled(id) {
-        return finish_canceled();
-    }
-    if need_ffmpeg {
+    let mut got: Option<Option<String>> = None;
+    let mut failure: Option<String> = None;
+    if let Some(media) = page_media.as_ref().filter(|m| !m.streams.is_empty()) {
         if let Err(e) = tools::ensure_ffmpeg(&profile_dir, &mut tools_progress_cb(&app, id)) {
             return fail(format!("докачка ffmpeg: {e}"));
         }
+        if service.is_canceled(id) {
+            return finish_canceled();
+        }
+        match direct::run_direct_job(&app, id, is_audio, &spec, &profile_dir, media) {
+            Ok(p) => got = Some(Some(p)),
+            Err(e) => failure = Some(e),
+        }
+        if service.is_canceled(id) {
+            return finish_canceled();
+        }
+    }
+    if got.is_none() {
+        let need_ffmpeg = failure.is_some() || !is_audio || spec.audio_mp3 || spec.range.is_some();
+        if let Err(e) = tools::ensure_ytdlp(&profile_dir, &mut tools_progress_cb(&app, id)) {
+            return fail(format!("докачка yt-dlp: {e}"));
+        }
+        if service.is_canceled(id) {
+            return finish_canceled();
+        }
+        if let Err(e) = tools::ensure_deno(&profile_dir, &mut tools_progress_cb(&app, id)) {
+            return fail(format!("докачка deno: {e}"));
+        }
+        if service.is_canceled(id) {
+            return finish_canceled();
+        }
+        if need_ffmpeg {
+            if let Err(e) = tools::ensure_ffmpeg(&profile_dir, &mut tools_progress_cb(&app, id)) {
+                return fail(format!("докачка ffmpeg: {e}"));
+            }
+        }
+        if service.is_canceled(id) {
+            return finish_canceled();
+        }
+        if tools::ffmpeg_ready(&profile_dir) {
+            spec.ffmpeg_dir = Some(tools::bin_dir(&profile_dir).display().to_string());
+        }
+        match run_ytdlp_job(&app, id, &mut spec, &profile_dir) {
+            Ok(p) => got = Some(p),
+            Err(e) => {
+                // запасной путь (duopulse-297): yt-dlp сайт не взял, а на
+                // странице есть прямое видео (<video src>) — та же прямая дорога
+                let plain = page_media
+                    .as_ref()
+                    .filter(|m| m.streams.is_empty() && !m.sources.is_empty());
+                match plain {
+                    Some(media) => {
+                        if let Err(err) = tools::ensure_ffmpeg(&profile_dir, &mut tools_progress_cb(&app, id)) {
+                            return fail(format!("докачка ffmpeg: {err}"));
+                        }
+                        if service.is_canceled(id) {
+                            return finish_canceled();
+                        }
+                        match direct::run_direct_job(&app, id, is_audio, &spec, &profile_dir, media) {
+                            Ok(p) => got = Some(Some(p)),
+                            Err(e2) => failure = Some(format!("{e2} (yt-dlp: {e})")),
+                        }
+                    }
+                    None => {
+                        failure = Some(match failure {
+                            Some(direct_err) => format!("{direct_err} (yt-dlp: {e})"),
+                            None => direct::explain_ytdlp_failure(&e),
+                        });
+                    }
+                }
+            }
+        }
     }
     if service.is_canceled(id) {
         return finish_canceled();
     }
-    if tools::ffmpeg_ready(&profile_dir) {
-        spec.ffmpeg_dir = Some(tools::bin_dir(&profile_dir).display().to_string());
-    }
-    // 1.5) .ass в bin-каталог профиля (ASCII-имя: ffmpeg пойдёт с cwd=bin —
-    // значение фильтра ass= без экранирования путей с «D:»/не-ASCII)
-    let mut ass_plan: Option<(std::path::PathBuf, String)> = None;
+    let Some(path) = got else {
+        return fail(failure.unwrap_or_else(|| "загрузка не удалась".into()));
+    };
+    let mode: &'static str = if is_audio { "audio" } else { "video" };
+    // 2) duopulse-289: вшивание — вместо «готово» перекодируем видео с .ass
+    // (каждый кадр, минуты на длинных роликах — прогрев панели); .ass — в
+    // bin-каталог профиля (ASCII-имя: ffmpeg пойдёт с cwd=bin — значение
+    // фильтра ass= без экранирования путей с «D:»/не-ASCII)
     if let Some(content) = ass_content {
+        let Some(input) = path else {
+            return fail("скачанный файл не найден на диске".into());
+        };
         let name = format!("duopulse_hardsub_{id}.ass");
-        let path = tools::bin_dir(&profile_dir).join(&name);
-        if let Err(e) = std::fs::write(&path, content) {
-            return fail(format!("запись {}: {e}", path.display()));
+        let ass_path = tools::bin_dir(&profile_dir).join(&name);
+        if let Err(e) = std::fs::write(&ass_path, content) {
+            return fail(format!("запись {}: {e}", ass_path.display()));
         }
-        ass_plan = Some((path, name));
+        service.update(id, |i| {
+            i.phase = "hardsub".into();
+            i.percent = 0.0;
+            i.speed.clear();
+            i.eta.clear();
+        });
+        let burn = run_burn(&app, id, &tools::bin_dir(&profile_dir), &name, &input, &spec.out_dir);
+        let _ = std::fs::remove_file(&ass_path);
+        match burn {
+            Ok(out) => {
+                service.update(id, |i| {
+                    i.phase = "done".into();
+                    i.percent = 100.0;
+                    i.out_path = Some(out.clone());
+                });
+                emit_finished(
+                    &app,
+                    DownloadFinished {
+                        job_id: id,
+                        mode: mode.into(),
+                        ok: true,
+                        canceled: false,
+                        path: Some(out),
+                        error: None,
+                    },
+                );
+            }
+            Err(error) => {
+                // видео без сабов остаётся у пользователя — честнее,
+                // чем терять скачанное из-за фейла вшивания
+                let canceled = service.is_canceled(id);
+                service.update(id, |i| {
+                    i.phase = if canceled { "canceled".into() } else { "error".into() };
+                    if !canceled {
+                        i.error = Some(error.clone());
+                    }
+                });
+                emit_finished(
+                    &app,
+                    DownloadFinished {
+                        job_id: id,
+                        mode: mode.into(),
+                        ok: false,
+                        canceled,
+                        path: None,
+                        error: if canceled { None } else { Some(error) },
+                    },
+                );
+            }
+        }
+        return;
     }
-    // сессия YouTube из профиля приложения (нет кук — стартуем анонимно)
-    if let Some(cookies) = cookies::export_for_ytdlp(&tools::bin_dir(&profile_dir)) {
+    service.update(id, |i| {
+        i.phase = "done".into();
+        i.percent = 100.0;
+        i.out_path.clone_from(&path);
+    });
+    emit_finished(
+        &app,
+        DownloadFinished {
+            job_id: id,
+            mode: mode.into(),
+            ok: true,
+            canceled: false,
+            path,
+            error: None,
+        },
+    );
+}
+
+/// Путь yt-dlp (карточка duopulse-118): сессия YouTube из профиля приложения
+/// (cookies.txt — нет кук, стартуем анонимно); deno — в PATH наследуемого
+/// окружения (yt-dlp ищет JS-runtime по PATH; явных флагов с путём, содержащим
+/// «D:», избегаем). Ok(путь) — скачано (печать пути не замечена — свежий файл
+/// каталога); Err — неудача либо отмена (текст — хвост диагностики; отмена
+/// различает вызывающий по is_canceled).
+fn run_ytdlp_job(
+    app: &tauri::AppHandle,
+    id: u64,
+    spec: &mut RunSpec,
+    profile_dir: &std::path::Path,
+) -> Result<Option<String>, String> {
+    let service = app.state::<DownloadService>();
+    if let Some(cookies) = cookies::export_for_ytdlp(&tools::bin_dir(profile_dir)) {
         spec.cookies = Some(cookies.display().to_string());
     }
-    // 2) запуск yt-dlp; deno — в PATH наследуемого окружения (yt-dlp ищет
-    // JS-runtime по PATH; явных флагов с путём, содержащим «D:», избегаем)
-    let exe = tools::ytdlp_path(&profile_dir);
+    // запуск yt-dlp
+    let exe = tools::ytdlp_path(profile_dir);
     let mut cmd = std::process::Command::new(&exe);
     let path_env = {
-        let bin = tools::bin_dir(&profile_dir).display().to_string();
+        let bin = tools::bin_dir(profile_dir).display().to_string();
         let base = std::env::var("PATH").unwrap_or_default();
         format!("{bin};{base}")
     };
-    cmd.args(runner::build_args(&spec))
+    cmd.args(runner::build_args(spec))
         .env("PATH", path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -705,7 +868,7 @@ fn run_media_job(
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return fail(format!("запуск yt-dlp: {e}")),
+        Err(e) => return Err(format!("запуск yt-dlp: {e}")),
     };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -789,120 +952,12 @@ fn run_media_job(
         .expect("download: лок не отравлен")
         .as_mut()
         .map(std::process::Child::wait);
-    let mode: &'static str = if is_audio { "audio" } else { "video" };
     match status {
         Some(Ok(st)) if st.success() => {
-            let path = last_path
-                .lock()
-                .expect("download: лок не отравлен")
-                .clone()
-                .or_else(|| newest_file(&spec.out_dir)); // печать не замечена — свежий файл
-            // duopulse-289: вшивание — вместо «готово» перекодируем видео с
-            // .ass (каждый кадр, минуты на длинных роликах — прогрев панели)
-            if let Some((ass_path, ass_name)) = ass_plan {
-                let Some(input) = path else {
-                    let _ = std::fs::remove_file(&ass_path);
-                    return fail("yt-dlp не отдал путь скачанного файла".into());
-                };
-                service.update(id, |i| {
-                    i.phase = "hardsub".into();
-                    i.percent = 0.0;
-                    i.speed.clear();
-                    i.eta.clear();
-                });
-                let burn = run_burn(&app, id, &tools::bin_dir(&profile_dir), &ass_name, &input, &spec.out_dir);
-                let _ = std::fs::remove_file(&ass_path);
-                match burn {
-                    Ok(out) => {
-                        service.update(id, |i| {
-                            i.phase = "done".into();
-                            i.percent = 100.0;
-                            i.out_path = Some(out.clone());
-                        });
-                        emit_finished(
-                            &app,
-                            DownloadFinished {
-                                job_id: id,
-                                mode: mode.into(),
-                                ok: true,
-                                canceled: false,
-                                path: Some(out),
-                                error: None,
-                            },
-                        );
-                    }
-                    Err(error) => {
-                        // видео без сабов остаётся у пользователя — честнее,
-                        // чем терять скачанное из-за фейла вшивания
-                        let canceled = service.is_canceled(id);
-                        service.update(id, |i| {
-                            i.phase = if canceled { "canceled".into() } else { "error".into() };
-                            if !canceled {
-                                i.error = Some(error.clone());
-                            }
-                        });
-                        emit_finished(
-                            &app,
-                            DownloadFinished {
-                                job_id: id,
-                                mode: mode.into(),
-                                ok: false,
-                                canceled,
-                                path: None,
-                                error: if canceled { None } else { Some(error) },
-                            },
-                        );
-                    }
-                }
-                return;
-            }
-            service.update(id, |i| {
-                i.phase = "done".into();
-                i.percent = 100.0;
-                i.out_path.clone_from(&path);
-            });
-            emit_finished(
-                &app,
-                DownloadFinished {
-                    job_id: id,
-                    mode: mode.into(),
-                    ok: true,
-                    canceled: false,
-                    path,
-                    error: None,
-                },
-            );
+            Ok(last_path.lock().expect("download: лок не отравлен").clone().or_else(|| newest_file(&spec.out_dir)))
         }
-        Some(Ok(_)) => {
-            let canceled = service.is_canceled(id);
-            let error = diag_tail(&diag);
-            if let Some((p, _)) = &ass_plan {
-                let _ = std::fs::remove_file(p);
-            }
-            service.update(id, |i| {
-                i.phase = if canceled { "canceled".into() } else { "error".into() };
-                if !canceled {
-                    i.error = Some(error.clone());
-                }
-            });
-            emit_finished(
-                &app,
-                DownloadFinished {
-                    job_id: id,
-                    mode: mode.into(),
-                    ok: false,
-                    canceled,
-                    path: None,
-                    error: if canceled { None } else { Some(error) },
-                },
-            );
-        }
-        _ => {
-            if let Some((p, _)) = &ass_plan {
-                let _ = std::fs::remove_file(p);
-            }
-            fail("процесс yt-dlp завершился аварийно".into())
-        }
+        Some(Ok(_)) => Err(diag_tail(&diag)),
+        _ => Err("процесс yt-dlp завершился аварийно".into()),
     }
 }
 

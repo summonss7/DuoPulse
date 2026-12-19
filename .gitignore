@@ -51,6 +51,8 @@ e2e/adblock/frame-storm-last-run.json
 e2e/downloads/gmail-attach-last-run.json
 # Рантайм-артефакт стенда «опасных» загрузок (e2e/downloads/danger-download-smoke.mjs, duopulse-287)
 e2e/downloads/danger-download-last-run.json
+# Рантайм-артефакт стенда прямого пути загрузок (e2e/downloads/page-media-smoke.mjs, duopulse-297)
+e2e/downloads/page-media-smoke-last-run.json
 
 # Рантайм-артефакт cleartext-стенда релиза (e2e/mobile/http-release-smoke.mjs, duopulse-146)
 e2e/mobile/http-release-smoke-last-run.json

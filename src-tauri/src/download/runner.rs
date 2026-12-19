@@ -40,8 +40,12 @@ pub fn range_arg(start: f64, end: f64) -> String {
     format!("*{start:.3}-{end:.3}")
 }
 
-/// Суффикс имени файла для диапазона: `(2m03s-5m40s)`.
+/// Суффикс имени файла для диапазона: `(2m03s-5m40s)`; конец не задан («до
+/// конца» — range_end_sec = null приходит как f64::MAX) — `(с 2m03s)`.
 pub fn range_suffix(start: f64, end: f64) -> String {
+    if !end.is_finite() || end >= 1.0e9 {
+        return format!("с {}", fmt_range_part(start));
+    }
     fmt_range_part(start) + "-" + &fmt_range_part(end)
 }
 
@@ -458,6 +462,8 @@ mod tests {
         assert!(a.windows(2).any(|w| w[0] == "--proxy" && w[1] == "socks5://127.0.0.1:1080"));
         // часы в суффиксе
         assert_eq!(range_suffix(3725.0, 7325.0), "1h02m05s-2h02m05s");
+        // «до конца» (duopulse-297): без числа-вываха вместо бесконечного конца
+        assert_eq!(range_suffix(122.0, f64::MAX), "с 2m02s");
     }
 
     #[test]

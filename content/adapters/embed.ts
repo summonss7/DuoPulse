@@ -296,7 +296,7 @@ function jsStringAt(src: string, pos: number): string | null {
 /** Позиция ДВОЕТОЧИЯ ключа в JS-объектном литерале: ключ бывает закавычен
  * (JSON-стиль `"url":`) или голым (`url:`); -1 — ключ не найден. Конфиг
  * плеера — невалидный JSON (функции внутри), разбор точечный, по ключу. */
-function keyColonPos(src: string, key: string, from = 0): number {
+export function keyColonPos(src: string, key: string, from = 0): number {
   const quoted = src.indexOf(`"${key}":`, from);
   const bare = src.indexOf(`${key}:`, from);
   if (quoted >= 0 && (bare < 0 || quoted < bare)) return quoted + key.length + 2; // "…":
@@ -305,7 +305,7 @@ function keyColonPos(src: string, key: string, from = 0): number {
 }
 
 /** Значение ключа `key` (строка или число) от позиции from. */
-function jsFieldValue(src: string, key: string, from = 0): string | null {
+export function jsFieldValue(src: string, key: string, from = 0): string | null {
   const colon = keyColonPos(src, key, from);
   if (colon < 0) return null;
   let i = colon + 1;
@@ -552,6 +552,77 @@ export function parsePlayerjsSubtitles(doc: Document): EmbedTrackInfo[] {
       const sub = jsFieldValue(src, "subtitle");
       if (typeof sub === "string") collectLabelledUrls(sub, langs, seen, out);
     }
+  }
+  return out;
+}
+
+/** Ступень качества конфига плеера (PlayerJS `streams`, duopulse-297). */
+export interface PageStreamInfo {
+  /** Метка списка: «360p», «720p», «HD»… */
+  label: string;
+  /** Зеркала одного качества в порядке списка. */
+  urls: string[];
+}
+
+/** Ступени качества видео из инлайн-конфига плееров PlayerJS/CDN-плеера
+ * hdrezka-семейства (duopulse-297, жалоба «скачаю фильм — Unsupported URL»:
+ * yt-dlp сайт не знает, а страница несёт всё сама):
+ *   "streams":"[360p]https://a/…/x.mp4:hls:manifest.m3u8 or https://b/…,[480p]https://…"
+ * (эскейпы \/ и \uXXXX внутри строк — jsFieldValue; подписи URL короткоживущие —
+ * использовать сразу после чтения). Берём первый скрипт со списком «[…]…»:
+ * чужой ключ streams (число/объект) пропускаем, второй скрипт — трейлеры и
+ * пр. — не смешиваем. Разбор страницы — content/page-media.ts. */
+export function parsePlayerjsStreams(doc: Document): PageStreamInfo[] {
+  for (const s of Array.from(doc.querySelectorAll("script"))) {
+    const src = s.textContent ?? "";
+    if (!/streams["']?\s*:/.test(src)) continue;
+    let from = 0;
+    for (;;) {
+      const colon = keyColonPos(src, "streams", from);
+      if (colon < 0) break;
+      const value = jsFieldValue(src, "streams", from);
+      from = colon + 1;
+      if (value === null || !value.startsWith("[")) continue;
+      const out: PageStreamInfo[] = [];
+      const seen = new Set<string>();
+      // [метка]зеркало or зеркало,[метка]…: запятая перед «[» либо « or »
+      // между зеркалами; тело ступени — до следующей метки
+      for (const m of value.matchAll(/\[([^\]\s]*)\]\s*([^\[]*)/g)) {
+        const urls: string[] = [];
+        for (const part of m[2].split(/\s+or\s+|,(?=\s*https?:)/i)) {
+          const url = part.trim().replace(/[\s,]+$/, ""); // хвостовая запятая перед следующей меткой
+          if (/^https?:\/\//i.test(url) && !seen.has(url)) {
+            seen.add(url);
+            urls.push(url);
+          }
+        }
+        if (urls.length) out.push({ label: m[1].trim(), urls });
+      }
+      if (out.length) return out;
+      break;
+    }
+  }
+  return [];
+}
+
+/** Прямые медиа документа (duopulse-297, запасной путь «yt-dlp сайт не взял,
+ *  а <video src> есть»): src видео/аудио и вложенных <source> — только http(s):
+ *  blob: MSE-плееров (hls.js и ко) не скачиваем — за ним нет файла. */
+export function directMediaSources(doc: Document): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined): void => {
+    const url = (raw ?? "").trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) return;
+    seen.add(url);
+    out.push(url);
+  };
+  for (const el of Array.from(doc.querySelectorAll("video, audio"))) {
+    const media = el as HTMLMediaElement;
+    add(media.currentSrc || media.src);
+  }
+  for (const el of Array.from(doc.querySelectorAll("video > source, audio > source"))) {
+    add((el as HTMLSourceElement).src);
   }
   return out;
 }
