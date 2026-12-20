@@ -188,7 +188,7 @@ describe("MobileTabs + зеркало web-вкладок (duopulse-290)", () => 
     expect(snap().switcherOpen).toBe(true);
     tabs.closeSwitcher();
     expect(snap().switcherOpen).toBe(false);
-    expect(document.querySelector(".m-tabs-wrap")!.hidden).toBe(true);
+    expect(document.querySelector<HTMLElement>(".m-tabs-wrap")!.hidden).toBe(true);
   });
 
   it("лист: строки web-вкладок с подписью (заголовок или хост); тап — selectWeb(id), ✕ — closeWeb(id)", () => {

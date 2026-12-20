@@ -429,9 +429,11 @@ try {
     st0?.ok?.loggedIn === false && st0?.ok?.server === `http://10.0.2.2:${AILA_PORT}`,
     JSON.stringify(st0?.ok ?? st0?.err));
 
-  // вход через реальный UI: меню «⋮» → блок аккаунта → «Войти в Aila»
-  // (блок рисуется после aila_status — ждём кнопку)
+  // вход через реальный UI: меню «⋮» → «Настройки» → блок аккаунта →
+  // «Войти в Aila» (duopulse-302: блок аккаунта переехал из списка «⋮»
+  // в лист настроек; блок рисуется после aila_status — ждём кнопку)
   await evalIn(mws, `document.getElementById('mMenu').click()`);
+  await evalIn(mws, `document.getElementById('mSettingsOpen').click()`);
   let btnSeen = false;
   for (let i = 0; i < 40 && !btnSeen; i++) {
     btnSeen = await evalIn(mws, `!!document.querySelector('[data-acc=login]')`);

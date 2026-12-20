@@ -7,6 +7,7 @@ export const dict: Record<string, string> = {
   "История очищена": "História vymazaná",
   "История пуста": "História je prázdna",
   "Настройки — DuoPulse": "Nastavenia — DuoPulse",
+  "Меню": "Ponuka",
   "Настройки": "Nastavenia",
   "Убрать из истории": "Odstrániť z histórie",
   "Язык интерфейса": "Jazyk rozhrania",

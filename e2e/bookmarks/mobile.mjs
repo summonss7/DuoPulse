@@ -625,8 +625,8 @@ const main = async () => {
   // хук «⚙ Настройки DuoPulse» из меню оверлея: лист настроек ветки
   v = await cdp.eval(`(() => {
     window.__duopulseOpenSettings();
-    const opened = !document.querySelector("#mMenuWrap").hidden;
-    document.querySelector("#mMenuClose").click();
+    const opened = !document.querySelector("#mSettingsWrap").hidden;
+    document.querySelector("#mSettingsClose").click();
     return opened;
   })()`);
   check("хук __duopulseOpenSettings (меню оверлея) открывает настройки", v === true, String(v));

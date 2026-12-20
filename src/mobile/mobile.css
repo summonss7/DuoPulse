@@ -735,9 +735,11 @@
   border-color: var(--accent-neon);
 }
 
-/* ── Меню настроек «⋮» (duopulse-102): модальный лист поверх контента,
-   якорится к .m-content (position:relative — см. выше). Внутри — поисковик
-   (переехал со стартового экрана), проверка обновлений, версия. */
+/* ── Список «⋮» + лист настроек (duopulse-102/302): модальные панели поверх
+   контента, якорятся к .m-content (position:relative — см. выше). «⋮» —
+   выплывающий СПИСОК (закладки/история/…/настройки, duopulse-302 — жалоба
+   «сразу в настройках, не вижу верхнего списка»); «Настройки» — пункт,
+   открывающий второй лист (поисковик/аккаунт/обновления). */
 .m-menu-wrap {
   position: absolute;
   inset: 0;
@@ -793,6 +795,24 @@
   color: var(--text-muted);
 }
 .m-menu-close:active {
+  color: var(--accent-neon);
+}
+/* duopulse-302: строки выплывающего списка «⋮» — как пункты нативного меню
+   web-оверлея (duopulse-145): во всю ширину листа, без рамки-кнопки; акцент
+   только на нажатии. */
+.m-menu .m-menu-item {
+  margin-top: 0;
+  align-self: stretch;
+  text-align: start;
+  padding: 11px 10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.m-menu .m-menu-item:active {
+  background: rgba(189, 254, 79, 0.12);
   color: var(--accent-neon);
 }
 .m-menu .m-engine {

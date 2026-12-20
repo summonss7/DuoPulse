@@ -78,7 +78,7 @@ root.innerHTML = `
       <button id="mExpand" class="m-music-btn" hidden title="На весь экран" data-i18n-title="На весь экран" aria-label="На весь экран" data-i18n-aria-label="На весь экран">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3H3v3M10 3h3v3M6 13H3v-3M10 13h3v-3"/></svg>
       </button>
-      <button id="mMenu" class="m-icon" title="Настройки" data-i18n-title="Настройки" aria-label="Настройки" data-i18n-aria-label="Настройки" aria-haspopup="menu" aria-expanded="false">
+      <button id="mMenu" class="m-icon" title="Меню" data-i18n-title="Меню" aria-label="Меню" data-i18n-aria-label="Меню" aria-haspopup="menu" aria-expanded="false">
         <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg>
       </button>
     </div>
@@ -105,12 +105,31 @@ root.innerHTML = `
         YouTube-видео появится кнопка «▶ duo» — открыть видео с субтитрами.</p>
       <button class="m-quick" data-url="https://www.youtube.com/watch?v=iG9CE55wbtY" data-i18n="Открыть пример — TED с субтитрами">Открыть пример — TED с субтитрами</button>
     </section>
+    <!-- duopulse-302: «⋮» показывает СПИСОК (закладки/история/…/настройки),
+         а не лист настроек — «Настройки» стал пунктом списка (семантика Chrome
+         и нативного меню web-оверлея duopulse-145). Жалоба Артёма: «нажимаю
+         на три точки — сразу в настройках… не вижу верхнего списка». -->
     <div id="mMenuWrap" class="m-menu-wrap" hidden>
       <div class="m-menu-backdrop"></div>
-      <div class="m-menu" role="menu" aria-label="Настройки" data-i18n-aria-label="Настройки">
+      <div class="m-menu" role="menu" aria-label="Меню" data-i18n-aria-label="Меню">
+        <button id="mMenuBookmarks" class="m-menu-item" data-i18n="Закладки">Закладки</button>
+        <button id="mHistory" class="m-menu-item" data-i18n="История">История</button>
+        <button id="mReopen" class="m-menu-item" data-i18n="Восстановить вкладку" hidden>Восстановить вкладку</button>
+        <button id="mTranslate" class="m-menu-item" data-i18n="Перевести текст…">Перевести текст…</button>
+        <button id="mVpn" class="m-menu-item" data-i18n="VPN">VPN</button>
+        <button id="mDiag" class="m-menu-item" data-i18n="Диагностика">Диагностика</button>
+        <button id="mSettingsOpen" class="m-menu-item" data-i18n="Настройки">Настройки</button>
+      </div>
+    </div>
+    <!-- Лист настроек (duopulse-302): открывается пунктом «Настройки» списка
+         «⋮» и хуком оверлея __duopulseOpenSettings — поисковик/язык/аккаунт/
+         обновления; до этого был самим «⋮»-листом. -->
+    <div id="mSettingsWrap" class="m-menu-wrap" hidden>
+      <div class="m-menu-backdrop"></div>
+      <div class="m-menu" role="dialog" aria-label="Настройки" data-i18n-aria-label="Настройки">
         <div class="m-menu-head">
           <b data-i18n="Настройки">Настройки</b>
-          <button id="mMenuClose" class="m-menu-close" title="Закрыть" data-i18n-title="Закрыть" aria-label="Закрыть" data-i18n-aria-label="Закрыть">
+          <button id="mSettingsClose" class="m-menu-close" title="Закрыть" data-i18n-title="Закрыть" aria-label="Закрыть" data-i18n-aria-label="Закрыть">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
@@ -121,12 +140,6 @@ root.innerHTML = `
              по умолчанию включена — переключатель здесь -->
         <label class="m-engine"><span data-i18n="Закладки под адресом:">Закладки под адресом:</span> <select id="mBmbar"></select></label>
         <div id="mAila"></div>
-        <button id="mMenuBookmarks" class="m-check-update" data-i18n="Закладки">Закладки</button>
-        <button id="mHistory" class="m-check-update" data-i18n="История">История</button>
-        <button id="mReopen" class="m-check-update" data-i18n="Восстановить вкладку" hidden>Восстановить вкладку</button>
-        <button id="mTranslate" class="m-check-update" data-i18n="Перевести текст…">Перевести текст…</button>
-        <button id="mVpn" class="m-check-update" data-i18n="VPN">VPN</button>
-        <button id="mDiag" class="m-check-update" data-i18n="Диагностика">Диагностика</button>
         <button id="mCheckUpdate" class="m-check-update" data-i18n="Проверить обновления">Проверить обновления</button>
         <p class="m-menu-version" id="mVersionMenu"></p>
       </div>
@@ -142,6 +155,7 @@ const go = root.querySelector<HTMLButtonElement>("#mGo")!;
 const home = root.querySelector<HTMLButtonElement>("#mHome")!;
 const menuBtn = root.querySelector<HTMLButtonElement>("#mMenu")!;
 const menuWrap = root.querySelector<HTMLElement>("#mMenuWrap")!;
+const settingsWrap = root.querySelector<HTMLElement>("#mSettingsWrap")!;
 const historyBtn = root.querySelector<HTMLButtonElement>("#mHistory")!;
 const diagBtn = root.querySelector<HTMLButtonElement>("#mDiag")!;
 const vpnBtn = root.querySelector<HTMLButtonElement>("#mVpn")!;
@@ -167,14 +181,12 @@ function isoLtr(s: string): string {
   return `\u2066${s}\u2069`;
 }
 
-// ── Меню настроек (duopulse-102): «⋮» в шапке открывает лист — поисковик,
-// проверка обновлений, версия. До этого селектор движка и «Проверить
-// обновления» жили только на стартовом экране: при открытом видео настроек
-// не было добраться («нигде нет меню настроек» — жалоба Артёма).
-function setMenu(open: boolean): void {
-  menuWrap.hidden = !open;
-  menuBtn.setAttribute("aria-expanded", String(open));
-  if (!open) return;
+// ── Меню «⋮» (duopulse-102): список — закладки, история, VPN, диагностика,
+// настройки. duopulse-302: прежде «⋮» открывал сам лист настроек (жалоба
+// «нажимаю на три точки — сразу в настройках… не вижу верхнего списка») —
+// теперь список с пунктом «Настройки», как нативное меню web-оверлея
+// (duopulse-145) и «⋮» Chrome; лист настроек открывается пунктом.
+function closeSiblingSheets(): void {
   // duopulse-299: «⋮» обязан показать список НАД всем — родственные листы
   // (тот же z-40, но позже в DOM) рисуются поверх меню, и нажатие «⋮» при
   // открытом листе VPN/истории/диагностики/вкладок выглядит как «списка
@@ -183,20 +195,45 @@ function setMenu(open: boolean): void {
   diagnostics.setSheet(false);
   vpn.setSheet(false);
   tabs.closeSwitcher();
+}
+function setMenu(open: boolean): void {
+  menuWrap.hidden = !open;
+  menuBtn.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  setSettings(false); // «⋮» — всегда список, не настройки (duopulse-302)
+  closeSiblingSheets();
   // «Восстановить вкладку» — только когда стек закрытых не пуст (duopulse-156)
   reopenBtn.hidden = !tabs.canReopen;
+}
+// duopulse-302: лист настроек (поиск/язык/аккаунт/обновления) — пункт
+// «Настройки» списка «⋮» и хук оверлея __duopulseOpenSettings; одно окно
+// на экран (duopulse-299): родственные листы и сам список гасим.
+function setSettings(open: boolean): void {
+  settingsWrap.hidden = !open;
+  if (!open) return;
+  menuWrap.hidden = true;
+  menuBtn.setAttribute("aria-expanded", "false");
+  closeSiblingSheets();
   // статус аккаунта живой: воркер синка меняет его в фоне (duopulse-112)
   void account.refresh();
 }
 // duopulse-299 (жалоба «нажимаю на три точки — настройки сразу выходят из
 // окна, и уже нету того списка»): «⋮» — НЕ тумблер, повторное нажатие при
 // открытом листе молча закрывало настройки, ничего не показывая. Кнопка
-// всегда показывает список; закрывают фон-тап, «✕» и Esc.
+// всегда показывает список; закрывают фон-тап и Esc.
 menuBtn.addEventListener("click", () => setMenu(true));
 menuWrap.querySelector(".m-menu-backdrop")!.addEventListener("click", () => setMenu(false));
-menuWrap.querySelector<HTMLButtonElement>("#mMenuClose")!.addEventListener("click", () => setMenu(false));
+settingsWrap.querySelector(".m-menu-backdrop")!.addEventListener("click", () => setSettings(false));
+settingsWrap.querySelector<HTMLButtonElement>("#mSettingsClose")!.addEventListener("click", () => setSettings(false));
+root.querySelector<HTMLButtonElement>("#mSettingsOpen")!.addEventListener("click", () => {
+  setMenu(false);
+  setSettings(true);
+});
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") setMenu(false);
+  if (e.key === "Escape") {
+    setMenu(false);
+    setSettings(false);
+  }
 });
 
 // ── Инкогнито (карточка duopulse-096): история и вкладки мобильной ветки и
@@ -588,7 +625,10 @@ diagBtn.addEventListener("click", () => {
 const vpn = new MobileVpn({
   content,
   note,
-  closeMenu: () => setMenu(false),
+  closeMenu: () => {
+    setMenu(false);
+    setSettings(false);
+  },
   barTop: root.querySelector<HTMLElement>(".m-bar-top")!,
 });
 vpnBtn.addEventListener("click", () => {
@@ -619,7 +659,10 @@ const headerWatch = watchHeaderState(
 const account = installMobileAccount(
   {
     note,
-    closeMenu: () => setMenu(false),
+    closeMenu: () => {
+    setMenu(false);
+    setSettings(false);
+  },
     onSynced: () => {
       void bookmarks.refreshIfOpen();
     },
@@ -1087,6 +1130,7 @@ function goFromOmnibox(): void {
  *  закрытия в листе вкладок. */
 function goHome(): void {
   setMenu(false);
+  setSettings(false);
   pdfView.close();
   docxView?.close();
   video.close();
@@ -1114,25 +1158,29 @@ home.addEventListener("click", goHome);
 (window as { __duopulsePrivateOn?: () => boolean }).__duopulsePrivateOn = () => incognito;
 // Входы меню «⋮» web-оверлея (duopulse-193 — в оверлее не было ни закладок,
 // ни настроек): «Закладки» — список в основной ветке (оверлей прячется,
-// «назад» вернёт к странице); «Настройки» — лист настроек «⋮» основной
-// ветки (поисковик/язык/аккаунт/VPN/обновления — прежде из оверлея были
-// доступны только тумблеры YouTube и блокировщика).
+// «назад» вернёт к странице); «Настройки» — лист настроек основной ветки
+// (duopulse-302: именно лист настроек, не список «⋮» — пункт оверлея так и
+// называется «Настройки DuoPulse»; поисковик/язык/аккаунт/VPN/обновления —
+// прежде из оверлея были доступны только тумблеры YouTube и блокировщика).
 (window as { __duopulseShowBookmarks?: () => void }).__duopulseShowBookmarks = () => {
   setMenu(false);
+  setSettings(false);
   void bookmarks.openView();
 };
 (window as { __duopulseOpenSettings?: () => void }).__duopulseOpenSettings = () => {
-  setMenu(true);
+  setSettings(true);
 };
 // Входы шапки web-оверлея (duopulse-210 — зеркало старта): кнопка вкладок
 // открывает тот же лист, щит VPN — лист VPN, а хук __duopulseHeaderState
 // отдаёт живой состав шапки старта (вкладки/видео/VPN) — ряд 1 оверлея
 // повторяет старт, а не живёт своей жизнью.
 (window as { __duopulseShowTabs?: () => void }).__duopulseShowTabs = () => {
+  setSettings(false);
   tabs.openSwitcher();
 };
 (window as { __duopulseShowVpn?: () => void }).__duopulseShowVpn = () => {
   setMenu(false);
+  setSettings(false);
   vpn.setSheet(true);
 };
 (window as { __duopulseHeaderState?: () => { tabs: number; video: boolean; vpn: boolean } })
