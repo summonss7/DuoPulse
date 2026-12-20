@@ -938,6 +938,7 @@ mod tests {
                 created_at: 1,
                 parent: None,
                 parent_at: 0,
+                path: None,
             }],
             tombstones: vec![SyncTombstone {
                 kind: "bookmark".into(),

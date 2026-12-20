@@ -271,7 +271,12 @@ async function createSection(): Promise<void> {
   if (gid == null) return;
   try {
     const { groups } = await bridge.history.groupList();
-    const name = uniqueGroupName(t("Новый раздел"), groups.map((g) => g.name));
+    // duopulse-306: уникальность — среди СИБЛИНГОВ (детей этой папки):
+    // одинаковые имена в разных родителях разрешены
+    const name = uniqueGroupName(
+      t("Новый раздел"),
+      groups.filter((g) => g.parentId === gid).map((g) => g.name),
+    );
     const g = await bridge.history.groupAdd({ name, parentId: gid });
     await renderPanel();
     const row = panel().querySelector<HTMLElement>(`.bm-sub[data-sub="${g.id}"]`);

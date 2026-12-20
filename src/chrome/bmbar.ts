@@ -246,7 +246,9 @@ const looksLikeUrl = (s: string): boolean => {
 
 /** Имя новой группы, не конфликтующее с существующими (duopulse-160):
  * group_add отклоняет дубликаты — «Новая группа», «Новая группа (2)», …
- * Регистр не важен — как проверка в Core (WHERE name = ?1). */
+ * Регистр не важен — как проверка в Core. duopulse-306: проверка Core —
+ * среди СИБЛИНГОВ (одинаковые имена в разных родителях разрешены),
+ * потому existing — имена только своей ветки (корень / дети папки). */
 export function uniqueGroupName(base: string, existing: readonly string[]): string {
   const taken = new Set(existing.map((s) => s.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
@@ -1004,7 +1006,12 @@ function createGroupFromBar(): void {
   void (async () => {
     try {
       const { groups } = await bridge.history.groupList();
-      const name = uniqueGroupName(t("Новая группа"), groups.map((g) => g.name));
+      // duopulse-306: уникальность — среди корневых (вложенные с тем же
+      // именем в других папках больше не мешают)
+      const name = uniqueGroupName(
+        t("Новая группа"),
+        groups.filter((g) => g.parentId == null).map((g) => g.name),
+      );
       const g = await bridge.history.groupAdd({ name });
       await refreshBmBar();
       beginFolderRename(g.id);
