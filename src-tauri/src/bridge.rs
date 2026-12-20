@@ -800,6 +800,14 @@ pub struct DocsContextResult {
     pub name: String,
 }
 
+/// Параметры viewsource.get (duopulse-301): метка webview вкладки-просмотрщика
+/// duopulse://viewsource?id=<N> (== id вкладки).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewsourceGetParams {
+    pub label: String,
+}
+
 /// Параметры docs.read_chunk.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1524,6 +1532,11 @@ pub fn contract_json() -> serde_json::Value {
             "translate.page_begin": { "handler": "translate_page_begin",
                                        "params": schema!(TranslatePageBeginParams),
                                        "result": null },
+            "viewsource.begin": { "handler": "viewsource_begin", "params": null,
+                                   "result": null },
+            "viewsource.get": { "handler": "viewsource_get",
+                                 "params": schema!(ViewsourceGetParams),
+                                 "result": schema!(Option<crate::viewsource::ViewsourceResult>) },
             "updater.status": { "handler": "updater_status", "params": null,
                                 "result": schema!(crate::updater::UpdaterStatusResult) },
             "updater.check": { "handler": "updater_check", "params": null,
@@ -3614,6 +3627,47 @@ fn translate_page_begin(
     )
 }
 
+/// viewsource.begin (duopulse-301): «Просмотреть код страницы» — запуск
+/// скрипта сбора исходника (viewsource::COLLECT_JS) в активной вкладке.
+/// Пункт контекстного меню зовёт его прямо в своём webview (translate_menu),
+/// команда — детерминированный вход e2e-стендов (и запасной вход UI).
+/// HTML приедет WebMessage «view-source-payload» (main.rs) — вкладка
+/// duopulse://viewsource?id=<N> откроется там же.
+#[tauri::command]
+fn viewsource_begin(
+    app: AppHandle,
+    manager: tauri::State<'_, crate::tabs::TabManager>,
+) -> Result<(), String> {
+    match manager.active_webview(&app) {
+        // ленивая вкладка ещё не создана — собирать нечего (как translate)
+        None if manager.active_is_lazy() => Ok(()),
+        None => Err("активной вкладки нет".into()),
+        Some(wv) => wv
+            .eval(crate::viewsource::COLLECT_JS)
+            .map_err(|e| format!("eval: {e}")),
+    }
+}
+
+/// viewsource.get: исходник вкладки-просмотрщика duopulse://viewsource?
+/// id=<N> по метке webview — id слота хранится в каноническом URL вкладки,
+/// просмотрщик переживает перезагрузку и рестарт сессии (паттерн docs.
+/// context). None — вкладка без исходника (адрес набран руками, слот выметен).
+#[tauri::command]
+fn viewsource_get(
+    manager: tauri::State<'_, crate::tabs::TabManager>,
+    params: ViewsourceGetParams,
+) -> Result<Option<crate::viewsource::ViewsourceResult>, String> {
+    let Some(url) = manager.tab_url(&params.label) else {
+        return Ok(None);
+    };
+    let parsed =
+        tauri::Url::parse(&url).map_err(|e| format!("адрес вкладки «{url}»: {e}"))?;
+    let Some(id) = crate::viewsource::id_of_viewsource_url(&parsed) else {
+        return Ok(None);
+    };
+    Ok(crate::viewsource::get(id))
+}
+
 // --- установка сайтов как приложения (этап 1 duopulse-243) ------------------
 
 /// Счётчик probe-запросов webapps.meta: reqId связывает документ-событие
@@ -4235,6 +4289,8 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         translate_test,
         translate_clear_cache,
         translate_page_begin,
+        viewsource_begin,
+        viewsource_get,
         webapps_meta,
         webapps_install,
         webapps_list,

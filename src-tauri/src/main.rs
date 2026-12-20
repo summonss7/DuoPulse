@@ -74,6 +74,9 @@ mod yt_fallback;
 mod translate;
 mod translate_menu;
 mod updater;
+// «Просмотреть код страницы» (duopulse-301): хранилище исходников + скрипт
+// сбора в странице; просмотрщик — duopulse://viewsource?id=<N>.
+mod viewsource;
 // Геометрия главного окна (duopulse-271, п.4): размер/позиция/развёрнутость
 // переживают закрытие — profile/window.json, чистые функции + память сессии.
 mod window_state;
@@ -1319,6 +1322,35 @@ unsafe fn install_content_messaging(core: &ICoreWebView2, app: &AppHandle, tab_i
                 // «⋮»-меню (bridge translate.page_begin) ведут на неё.
                 if let Some(target) = parsed["target"].as_str() {
                     translate_menu::note_page_target(target);
+                }
+            } else if parsed["duopulse"] == "view-source-payload" {
+                // «Просмотреть код страницы» (duopulse-301, «как в Chrome»):
+                // скрипт сбора (viewsource::COLLECT_JS — пункт контекстного
+                // меню или bridge viewsource.begin) привёз HTML. Кладём в
+                // хранилище слотов и открываем вкладку-просмотрщик
+                // duopulse://viewsource?id=<N>; инкогнито-источник открывает
+                // приватную вкладку — HTML сессии не покидает режим.
+                if let (Some(html), Some(url)) = (parsed["html"].as_str(), parsed["url"].as_str())
+                {
+                    let title = parsed["title"].as_str().unwrap_or("").to_string();
+                    let mode = parsed["mode"].as_str().unwrap_or("").to_string();
+                    let id = viewsource::store(html, url, &title, &mode);
+                    let incognito = app
+                        .state::<tabs::TabManager>()
+                        .snapshot()
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == tab_id && t.incognito);
+                    let address = viewsource::viewsource_url(id);
+                    let app = app.clone();
+                    // открытие вкладки — блокирующий round-trip на главный
+                    // поток (spawn_tab), из COM-колбэка — через async-пул
+                    tauri::async_runtime::spawn(async move {
+                        let manager = app.state::<tabs::TabManager>();
+                        if let Err(e) = manager.open(&app, Some(address), None, incognito) {
+                            eprintln!("[viewsource] вкладка-просмотрщик не открылась: {e}");
+                        }
+                    });
                 }
             } else if parsed["duopulse"] == "webapp-meta" {
                 // Мета «установить сайт как приложение» (этап 1 duopulse-243):

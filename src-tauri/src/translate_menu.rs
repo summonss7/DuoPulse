@@ -37,6 +37,14 @@
 //! память last_page_target (WebMessage «translate-page-set-target» из бара
 //! контента; дефолт ru). Второй вход — «⋮»-меню (bridge translate.page_begin,
 //! document-событие duopulse-translate-page в активную вкладку).
+//!
+//! «Просмотреть код страницы» (карточка duopulse-301, «как в Chrome»): пункт
+//! добавляется всегда — сразу под «Перевести страницу» (один блок DuoPulse
+//! сверху меню). Клик запускает в этом же webview скрипт сбора исходника
+//! (viewsource::COLLECT_JS, ExecuteScript): страница сама шлёт HTML
+//! WebMessage «view-source-payload» (main.rs кладёт в хранилище и открывает
+//! вкладку-просмотрщик duopulse://viewsource?id=<N>); скрипт fetch'ит
+//! исходный ответ сервера, при сбое — снимок DOM.
 
 #![cfg(windows)]
 
@@ -256,6 +264,32 @@ unsafe fn add_menu_item(
         return;
     }
     let _ = insert_top(&env9, &args, &empty_icon, &page);
+    // «Просмотреть код страницы» (duopulse-301, «как в Chrome») — всегда,
+    // сразу под «Перевести страницу» без своего разделителя (один блок
+    // DuoPulse): [новое окно, страница, код, сеп, выделение, сеп, штатные…].
+    let Ok(viewsrc) = env9.CreateContextMenuItem(
+        &HSTRING::from("Просмотреть код страницы"),
+        &empty_icon,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    ) else {
+        eprintln!("[viewsource] пункт меню не создан");
+        return;
+    };
+    let core_viewsrc = core.clone();
+    let res = viewsrc.add_CustomItemSelected(
+        &CustomItemSelectedEventHandler::create(Box::new(move |_item, _args| {
+            collect_view_source(&core_viewsrc);
+            Ok(())
+        })),
+        std::ptr::null_mut(),
+    );
+    if res.is_err() {
+        eprintln!("[viewsource] подписка на клик пункта не встала");
+        return;
+    }
+    if let Ok(items) = args.MenuItems() {
+        let _ = items.InsertValueAtIndex(1, &viewsrc);
+    }
     // duopulse-251: «Открыть ссылку в новом окне» — первой строкой меню,
     // «Перевести страницу» — под ним; клик не по ссылке (пункта нет) —
     // порядок не меняется.
@@ -338,6 +372,22 @@ fn start_page_translate(core: &ICoreWebView2) {
         "target": last_page_target(),
     });
     crate::post_to_page(Some(core), &begin);
+}
+
+/// Клик «Просмотреть код страницы» (duopulse-301): скрипт сбора исходника
+/// (viewsource::COLLECT_JS) в страницу этого webview — HTML приедет
+/// WebMessage «view-source-payload», main.rs откроет вкладку-просмотрщик.
+/// Результат ExecuteScript не ждём: fetch исходного ответа может занять
+/// секунды, скрипт постит WebMessage сам. Мы уже на главном потоке
+/// (COM-обработчик клика).
+fn collect_view_source(core: &ICoreWebView2) {
+    use webview2_com::ExecuteScriptCompletedHandler;
+    unsafe {
+        let _ = core.ExecuteScript(
+            &windows_core::HSTRING::from(crate::viewsource::COLLECT_JS),
+            &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        );
+    }
 }
 
 /// Клик по пункту меню: begin-сообщение баблу (UI-поток) + фоновый перевод

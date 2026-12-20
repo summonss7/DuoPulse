@@ -1026,4 +1026,15 @@ export const dict: Record<string, string> = {
   "Не удалось сохранить: {error}": "Nepodarilo sa uložiť: {error}",
   "Редактор не открылся: {error}": "Editor sa neotvoril: {error}",
   "Прямая запись запрещена — сохраните копию: «Сохранить как…»": "Priamy zápis nie je povolený — uložte kópiu: „Uložiť ako…“",
+  "Код страницы — DuoPulse": "Kód stránky — DuoPulse",
+  "Код страницы": "Kód stránky",
+  "Исходник не найден: откройте страницу и кликните правой кнопкой → «Просмотреть код страницы».":
+    "Zdroj sa nenašiel: otvorte stránku a kliknite pravým tlačidlom → «Zobraziť kód stránky».",
+  "Код страницы не получен: {error}": "Kód stránky sa nepodarilo získať: {error}",
+  "Копировать всё": "Kopírovať všetko",
+  "Скопировано": "Skopírované",
+  "Не удалось скопировать": "Kopírovanie sa nepodarilo",
+  "Переносить строки": "Zalamovať riadky",
+  "исходный ответ сервера": "pôvodná odpoveď servera",
+  "снимок DOM страницы": "snímka DOM stránky",
 };

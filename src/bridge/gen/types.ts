@@ -46,6 +46,7 @@ export type DeeplPlan = "free" | "pro";
  * Провайдер машинного перевода (docs/03 §7, приоритет 2–3: облачный API по ключу пользователя или self-hosted LibreTranslate). Перевод самой платформы (YouTube tlang, приоритет 1) сюда не входит.
  */
 export type ProviderId = "deepl" | "google" | "libretranslate";
+export type Nullable_ViewsourceResult = ViewsourceResult | null;
 export type ProxyState = "off" | "on" | "error";
 export type Int64 = number;
 
@@ -215,6 +216,9 @@ export interface DuoPulseBridgeContract {
   UpdaterCheckResult: UpdaterCheckResult;
   UpdaterStatusResult: UpdaterStatusResult;
   UpdateInfo: UpdateInfo;
+  ViewsourceGetParams: ViewsourceGetParams;
+  Nullable_ViewsourceResult: Nullable_ViewsourceResult;
+  ViewsourceResult: ViewsourceResult;
   VpnAddRuleParams: VpnAddRuleParams;
   VpnRulesResult: VpnRulesResult;
   VpnRuleInfo: VpnRuleInfo;
@@ -2011,6 +2015,33 @@ export interface UpdateInfo {
    * Версия пакета на фиде (semver, новее текущей).
    */
   version: string;
+}
+/**
+ * Параметры viewsource.get (duopulse-301): метка webview вкладки-просмотрщика duopulse://viewsource?id=<N> (== id вкладки).
+ */
+export interface ViewsourceGetParams {
+  label: string;
+}
+/**
+ * Ответ viewsource.get: исходник и метаданные сбора.
+ */
+export interface ViewsourceResult {
+  /**
+   * HTML исходника.
+   */
+  html: string;
+  /**
+   * Механика сбора: «response» — исходный ответ сервера (fetch, как view-source Chrome), «dom» — снимок DOM (фолбэк сбоя fetch).
+   */
+  mode: string;
+  /**
+   * Заголовок страницы-источника (подпись вкладки-просмотрщика).
+   */
+  title: string;
+  /**
+   * Адрес страницы-источника (location.href в момент сбора).
+   */
+  url: string;
 }
 /**
  * vpn.add_rule: добавить/обновить правило (upsert по домену — повторно добавленный сайт меняет маршрут, а не плодит строки). В split-режиме действует на новые соединения сразу (общий стор с роутером).

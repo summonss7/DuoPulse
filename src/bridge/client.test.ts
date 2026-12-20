@@ -272,6 +272,8 @@ const cases: Record<string, { path: string[]; params?: unknown }> = {
   "docs.context": { path: ["docs", "context"], params: { label: "page-docs-1" } },
   "docs.read_chunk": { path: ["docs", "readChunk"], params: { path: "C:\\doc.docx", offset: 0 } },
   "docs.write_file": { path: ["docs", "writeFile"], params: { path: "C:\\doc.docx", data: "UEs=" } },
+  "viewsource.begin": { path: ["viewsource", "begin"] },
+  "viewsource.get": { path: ["viewsource", "get"], params: { label: "page-viewsource-1" } },
 };
 
 describe("bridge-клиент соответствует contract.json", () => {

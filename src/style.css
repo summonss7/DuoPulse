@@ -2592,6 +2592,43 @@ body.internal-page {
   font-size: 34px;
   margin-bottom: 10px;
 }
+/* --- Внутренняя страница «Код страницы» (duopulse://viewsource,
+   duopulse-301) ------------------------------------------------------------
+   Просмотрщик HTML из пункта «Просмотреть код страницы» контекстного меню
+   (как view-source Chrome): шапка — переиспользует .docs-head/.docs-name/
+   .docs-note (адрес-источник + размер и механика сбора), тело —
+   моноширинный <pre> без переносов (горизонтальная прокрутка, как в Chrome),
+   класс .wrap — тумблер «Переносить строки». */
+.viewsource-pre {
+  margin: 0;
+  padding: 12px 18px 48px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre;
+  tab-size: 4;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.viewsource-pre.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.viewsource-copy,
+.viewsource-wrap {
+  font-size: var(--text-sm);
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft, transparent);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.viewsource-wrap[aria-pressed="true"] {
+  color: var(--accent-neon);
+  border-color: var(--accent-neon);
+}
 /* --- Внутренняя страница «Диагностика» (задача 2.5, duopulse://diagnostics) ---
    Живой срез сеанса (perf.snapshot) и история прогонов P-01..P-08: карточки
    на --bg-surface, спарклайны — неон-линия, выход за бюджет — сигнальный

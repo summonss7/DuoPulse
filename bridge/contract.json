@@ -6012,6 +6012,70 @@
         "type": "object"
       }
     },
+    "viewsource.begin": {
+      "handler": "viewsource_begin",
+      "params": null,
+      "result": null
+    },
+    "viewsource.get": {
+      "handler": "viewsource_get",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Параметры viewsource.get (duopulse-301): метка webview вкладки-просмотрщика duopulse://viewsource?id=<N> (== id вкладки).",
+        "properties": {
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "ViewsourceGetParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ViewsourceResult"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "ViewsourceResult": {
+            "description": "Ответ viewsource.get: исходник и метаданные сбора.",
+            "properties": {
+              "html": {
+                "description": "HTML исходника.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "Механика сбора: «response» — исходный ответ сервера (fetch, как view-source Chrome), «dom» — снимок DOM (фолбэк сбоя fetch).",
+                "type": "string"
+              },
+              "title": {
+                "description": "Заголовок страницы-источника (подпись вкладки-просмотрщика).",
+                "type": "string"
+              },
+              "url": {
+                "description": "Адрес страницы-источника (location.href в момент сбора).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "html",
+              "mode",
+              "title",
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "title": "Nullable_ViewsourceResult"
+      }
+    },
     "vpn.add_rule": {
       "handler": "vpn_add_rule",
       "params": {

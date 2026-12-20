@@ -1040,4 +1040,15 @@ export const dict: Record<string, string> = {
   "Не удалось сохранить: {error}": "Could not save: {error}",
   "Редактор не открылся: {error}": "The editor failed to open: {error}",
   "Прямая запись запрещена — сохраните копию: «Сохранить как…»": "Direct writing is not permitted — save a copy: “Save as…”",
+  "Код страницы — DuoPulse": "Page source — DuoPulse",
+  "Код страницы": "Page source",
+  "Исходник не найден: откройте страницу и кликните правой кнопкой → «Просмотреть код страницы».":
+    "No source found: open a page and right-click → “View page source”.",
+  "Код страницы не получен: {error}": "Page source could not be loaded: {error}",
+  "Копировать всё": "Copy all",
+  "Скопировано": "Copied",
+  "Не удалось скопировать": "Copy failed",
+  "Переносить строки": "Wrap lines",
+  "исходный ответ сервера": "server response source",
+  "снимок DOM страницы": "DOM snapshot of the page",
 };

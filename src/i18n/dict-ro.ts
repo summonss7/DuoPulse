@@ -1026,4 +1026,15 @@ export const dict: Record<string, string> = {
   "Не удалось сохранить: {error}": "Nu s-a putut salva: {error}",
   "Редактор не открылся: {error}": "Editorul nu s-a deschis: {error}",
   "Прямая запись запрещена — сохраните копию: «Сохранить как…»": "Scrierea directă nu este permisă — salvați o copie: „Salvează ca…”",
+  "Код страницы — DuoPulse": "Codul paginii — DuoPulse",
+  "Код страницы": "Codul paginii",
+  "Исходник не найден: откройте страницу и кликните правой кнопкой → «Просмотреть код страницы».":
+    "Sursa nu a fost găsită: deschide pagina și dă click dreapta → „Vezi codul paginii”.",
+  "Код страницы не получен: {error}": "Codul paginii nu a putut fi obținut: {error}",
+  "Копировать всё": "Copiază tot",
+  "Скопировано": "Copiat",
+  "Не удалось скопировать": "Copierea a eșuat",
+  "Переносить строки": "Rupere rânduri",
+  "исходный ответ сервера": "răspunsul original al serverului",
+  "снимок DOM страницы": "instantaneu DOM al paginii",
 };

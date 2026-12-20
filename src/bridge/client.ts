@@ -132,6 +132,8 @@ import type {
   VpnSetModeParams,
   VpnStatusResult,
   VpnUseProfileParams,
+  ViewsourceGetParams,
+  ViewsourceResult,
 } from "./gen/types";
 
 export const bridge = {
@@ -461,6 +463,20 @@ export const bridge = {
      *  отредактированный .docx в исходный файл (байты одним base64). */
     writeFile: (params: DocsWriteFileParams) =>
       invoke<void>("docs_write_file", { params }),
+  },
+  viewsource: {
+    /** viewsource.begin (duopulse-301): «Просмотреть код страницы» —
+     *  собрать исходник активной вкладки (скрипт Core в странице:
+     *  исходный ответ сервера, при сбое — снимок DOM) и открыть вкладку
+     *  duopulse://viewsource. Основной вход — пункт контекстного меню
+     *  страницы (правый клик, как в Chrome); команда — запасной вход
+     *  и путь e2e-стендов. */
+    begin: () => invoke<void>("viewsource_begin"),
+    /** viewsource.get: исходник вкладки-просмотрщика duopulse://viewsource?
+     *  id=<N> по метке webview — id слота в каноническом URL вкладки,
+     *  просмотрщик переживает перезагрузку. None — вкладка без исходника. */
+    get: (params: ViewsourceGetParams) =>
+      invoke<ViewsourceResult | null>("viewsource_get", { params }),
   },
   updater: {
     /** updater.status (задача 5.2): текущая версия, канал/автопроверка,

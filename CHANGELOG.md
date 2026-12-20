@@ -10662,3 +10662,48 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
   - Стенды под новую структуру: e2e/mobile/settings-menu-smoke.mjs переработан (27 проверок: список без селектов, переход «Настройки»→лист, регресс жалобы A5 «⋮» при открытом листе настроек, «⋮» над стопкой листов A14, скролл листа настроек фазы B/C); e2e/account/mobile.mjs (вход Aila: «⋮» → «Настройки»), e2e/bookmarks/mobile.mjs (__duopulseOpenSettings → #mSettingsWrap), e2e/mobile/webapps-install-smoke.mjs (маркер старта — text «Меню»), src/mobile/tabs-web.test.ts (типизация HTMLElement). Версия 1.1.42 → 1.1.43.
 - Как проверено: npm run typecheck — чисто; npm run test — vitest 1099/1099; смоук e2e/mobile/settings-menu-smoke.mjs на эмуляторе (API 36, debug-APK 1.1.42+фикс) — 26/27 PASS + 1 SKIP: C2 «контент выше листа» при font_scale 2.0 — лист настроек после реструктуры КОРОЧЕ и помещается целиком (746px ≤ 746px), переполнения нет (проверка сделана условной), механика скролла доказана фазой B (DOM-эмуляция: scrollHeight 427 > clientHeight 242, overflow-y auto, «Проверить обновления» достижима скроллом); logcat без крахов. Релизы обеих платформ в том же сеансе: npm run release (1.1.43 stable+canary, фид GitHub Pages, хаб «Скачать» Aila), scripts/android-build.sh release (APK 38.6 МБ, канал Aila — объединённая публикация 5 ассетов), node scripts/release.mjs --publish-only (страховочная перепубликация). Локальная копия C:\DuoPulse не обновилась (EBUSY — запущенный DuoPulse держит exe; закрытому приложению обновление дойдёт через апдейтер/хаб).
 - Коммит: e61596d fix(mobile): duopulse-302 — «⋮» открывает выплывающий список с пунктом «Настройки» (лист настроек — по пункту), стенды под новую структуру; 1.1.43
+
+## 2026-12-20 18:15 — duopulse-301: «Просмотреть код страницы» правой кнопкой — как в Chrome
+- Начало работы: 20.12.2026 16:54
+- Окончание работы: 20.12.2026 18:15
+- Что сделано (пожелание Артёма: «по правой кнопочке мышки — просмотреть код страницы, как в Chrome»):
+  - Пункт «Просмотреть код страницы» в нативном контекстном меню страницы (translate_menu.rs,
+    ContextMenuRequested): добавляется всегда, второй строкой блока DuoPulse — под «Перевести
+    страницу (на ru)», перед разделителем ([новое окно, страница, код, сеп, выделение…]).
+  - Сбор исходника — скрипт Core в самой странице (новый src-tauri/src/viewsource.rs, COLLECT_JS,
+    ExecuteScript): сначала fetch(location.href) с куками — исходный ответ сервера, как view-source
+    Chrome; любой сбой (CSP connect-src, POST-навигация, не-HTML ответ, не-http(s) адрес) — честный
+    фолбэк снимком DOM («<!DOCTYPE html>» + outerHTML, сериализатор Chromium). WebView2 не умеет
+    view-source: — потому просмотрщик собственный.
+  - Доставка: страница шлёт HTML WebMessage «view-source-payload» (main.rs) → слот-хранилище
+    (последние 8 исходников) → вкладка-просмотрщик duopulse://viewsource?id=<N> (инкогнито-источник
+    открывает приватную вкладку — HTML сессии не покидает режим).
+  - Просмотрщик src/pages/viewsource.ts (роутер Core «viewsource» + src/main.ts): моноширинный
+    <pre> без переносов с горизонтальной прокруткой (как в Chrome), тумблер «Переносить строки»,
+    «Копировать всё» (clipboard + тост), шапка с адресом-источником, размером и подписью механики
+    («исходный ответ сервера» / «снимок DOM страницы»); id слота в каноническом URL — вкладка
+    переживает перезагрузку (паттерн duopulse://docs); адрес без id — внятная подсказка.
+  - Мост: viewsource.begin (запуск сбора в активной вкладке — детерминированный вход e2e и запасной
+    вход UI) и viewsource.get (слот по метке webview из канонического URL вкладки); контракт v15 —
+    добавление совместимое, без бампа. Стили (viewsource-pre/copy/wrap), i18n en/uk/ar/ro/sk,
+    README — строка «Просмотр кода страницы». Версия 1.1.43 → 1.1.44.
+  - Стенд e2e/page/view-source-smoke.mjs (CDP 9248 + локальный HTTP 8946; нативное COM-меню CDP
+    не жмёт — грабля duopulse-context-menu-e2e-probe, вход стенда — viewsource.begin, тот же скрипт
+    сбора, что у пункта меню). Грабли стенда: гонка vite↔exe (UI-main застревает на странице ошибки
+    до поднятия 5173 — ждём сервер до старта exe; рабочая main-цель отличается по live-хрому
+    #mainBtn), спящие вкладки (eval молча не отвечает — таймауты на каждый CDP-вызов + мемо
+    мёртвых целей), скриншот просмотрщика — пока вкладка активна.
+- Как проверено: npm run typecheck — чисто; npm run test — vitest 89 файлов, 1100/1100 (новые:
+  src/pages/viewsource.test.ts — formatBytes; viewsource.begin/get в client.test.ts; ключи
+  i18n-словарей); cargo test — 571 passed +1 ignored (новые: viewsource_url_roundtrip,
+  store_get_and_eviction, viewsource в internal_pages_registry); cargo build — без warnings
+  (duopulse-231). Стенд e2e/page/view-source-smoke.mjs — 11/11 PASS: сбор mode=response;
+  viewsource.get по метке webview; исходник — ТЕКСТ (скрипт-ловушка __vsExecuted не сработала,
+  разметка не парсится); CSP connect-src 'none' → mode=dom; ~2 МБ целиком (хвост в pre);
+  перезагрузка просмотрщика — тот же слот; duopulse://viewsource без id — подсказка. РУЧНАЯ
+  проверка живой мышью (PowerShell SendInput по свободной от чужих окон точке контента):
+  правый клик → нативное меню с пунктом → клик → вкладка-просмотрщик с HTML открытой страницы
+  (снапшот shown/mode=response, скриншоты %TEMP%/duopulse-301-*.png). Релизы обеих платформ —
+  в этом же сеансе (duopulse-120): npm run release (1.1.44), scripts/android-build.sh release,
+  node scripts/release.mjs --publish-only (страховочная перепубликация).
+- Коммит: см. ниже (docs-коммитом дописан хеш).

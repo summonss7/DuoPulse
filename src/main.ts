@@ -54,6 +54,8 @@ if (panelKind()) {
     void import("./pages/apps"); // «Приложения» (установленные сайты), 243
   } else if (page === "docs") {
     void import("./pages/docs"); // «Документ» (.docx из системы), этап 1 duopulse-264
+  } else if (page === "viewsource") {
+    void import("./pages/viewsource"); // «Код страницы» (правый клик), duopulse-301
   } else if (page === "error") {
     void import("./pages/error"); // страница ошибки загрузки, карточка 048
   } else if (page === "incognito") {

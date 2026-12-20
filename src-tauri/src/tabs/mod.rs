@@ -1582,6 +1582,7 @@ fn internal_page_name(url: &Url) -> Option<&'static str> {
         "passwords" => Some("passwords"), // «Пароли», этап 1 duopulse-106
         "apps" => Some("apps"), // «Приложения» (установленные сайты), 243
         "docs" => Some("docs"), // просмотрщик документов Word (.docx), 264
+        "viewsource" => Some("viewsource"), // «Код страницы» (правый клик), 301
         "error" => Some("error"),   // страница ошибки загрузки, карточка 048
         "incognito" => Some("incognito"), // стартовая страница инкогнито, 096
         _ => None,
@@ -1787,6 +1788,11 @@ mod tests {
             internal_page_name(&Url::parse("duopulse://docs?src=C%3A%5Cdoc.docx").unwrap()),
             Some("docs"),
             "просмотрщик документов Word с путём в src (duopulse-264) — внутренняя"
+        );
+        assert_eq!(
+            internal_page_name(&Url::parse("duopulse://viewsource?id=42").unwrap()),
+            Some("viewsource"),
+            "просмотрщик кода страницы со слотом в id (duopulse-301) — внутренняя"
         );
         assert_eq!(
             internal_page_name(&Url::parse("duopulse://incognito").unwrap()),
