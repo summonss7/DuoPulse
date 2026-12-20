@@ -285,6 +285,136 @@ describe("SubtitlesEngine — липкие фразы и парная синхр
     video.fire("timeupdate");
     expect(texts()).toBe("E2+R2");
   });
+  it("duopulse-305: рассинхрон границ 1–1,5 с — по-прежнему одна смена в центре", () => {
+    // hdrezka, «He blew on it.» ↔ «Он дунул на нее.»: границы в 1150 мс —
+    // при окне 1000 мс строки менялись поодиночке (английская в 13490,
+    // русская в 14640); теперь смена одна, в центре (14065).
+    const { video, texts } = duo(
+      [
+        [1000, 12880, "E1"],
+        [13490, 15000, "E2"],
+      ],
+      [
+        [1000, 13510, "R1"],
+        [14640, 16000, "R2"],
+      ],
+    );
+
+    video.currentTime = 13.6;
+    video.fire("timeupdate"); // граница EN прошла, RU нет — центр держит старую пару
+    expect(texts()).toBe("E1+R1");
+
+    video.currentTime = 13.9;
+    video.fire("timeupdate");
+    expect(texts()).toBe("E1+R1");
+
+    video.currentTime = 14.2;
+    video.fire("timeupdate"); // центр 14065 пройден — обе строки сменились разом
+    expect(texts()).toBe("E2+R2");
+  });
+
+  it("duopulse-305: дальше окна (1,8 с) строки переключаются каждая своим временем", () => {
+    // Рассинхрон больше окна — границы не склеиваем (по .vtt дальше 1,8 с —
+    // чужие фразы): EN уходит на новую фразу своим временем, RU держит свою.
+    const { video, texts } = duo(
+      [
+        [1000, 12800, "E1"],
+        [13000, 14000, "E2"],
+      ],
+      [
+        [1000, 12800, "R1"],
+        [14800, 16000, "R2"],
+      ],
+    );
+
+    video.currentTime = 12.6;
+    video.fire("timeupdate"); // до обеих границ
+    expect(texts()).toBe("E1+R1");
+
+    video.currentTime = 13.2;
+    video.fire("timeupdate"); // EN один на новой фразе (13000)
+    expect(texts()).toBe("E2");
+
+    video.currentTime = 14.9;
+    video.fire("timeupdate"); // RU один на своей (14800): просроченный EN не висит рядом
+    expect(texts()).toBe("R2");
+  });
+
+  it("duopulse-305: просроченная строка не висит рядом с чужой новой фразой другой дорожки", () => {
+    // hdrezka: «Stand back here, please» рядом с залипшим «Разыскивается Мерси
+    // Толливер» — RU-cue давно закончился, EN ушёл на неперекрывающуюся фразу:
+    // пара рассыпается, показывается живая строка. Просроченные строки ОДНОЙ
+    // пары (пауза между репликами) держатся вместе, как прежде (281).
+    const { video, texts } = duo(
+      [
+        [1000, 3000, "E1"],
+        [4500, 6500, "E2"],
+      ],
+      [
+        [1000, 2400, "R1"],
+        [9000, 11000, "R2"],
+      ],
+    );
+
+    video.currentTime = 4.2;
+    video.fire("timeupdate"); // обе просрочены, но перекрываются — пара держится
+    expect(texts()).toBe("E1+R1");
+
+    video.currentTime = 4.6;
+    video.fire("timeupdate"); // EN на новой фразе, старая RU ей чужая
+    expect(texts()).toBe("E2");
+  });
+
+  it("duopulse-305: граница склеивается с БЛИЖАЙШЕЙ границей другой дорожки, а не с соседней", () => {
+    // EN 10000 / 10600, RU 10500: русской границе ближе ВТОРАЯ английская
+    // (100 мс), чем первая (500 мс). Цепочка кластеров склеивала её с первой:
+    // «R2» вставала рядом с «E2» на 300 мс. Теперь смена пары одна, в центре
+    // 10550, реплика E2 показывается своим полным окном.
+    const { video, texts } = duo(
+      [
+        [8000, 10000, "E1"],
+        [10000, 10600, "E2"],
+        [10600, 12000, "E3"],
+      ],
+      [
+        [8000, 10400, "R1"],
+        [10500, 12000, "R2"],
+      ],
+    );
+
+    video.currentTime = 10.3;
+    video.fire("timeupdate"); // EN один на E2, RU ещё на R1 (E2 и R1 перекрываются)
+    expect(texts()).toBe("E2+R1");
+
+    video.currentTime = 10.5;
+    video.fire("timeupdate"); // до центра 10550 — RU не убежала
+    expect(texts()).toBe("E2+R1");
+
+    video.currentTime = 10.7;
+    video.fire("timeupdate");
+    expect(texts()).toBe("E3+R2");
+  });
+
+  it("duopulse-305: три дорожки — границы переключаются одной группой с ближайшими", () => {
+    // EN 10500, DE 10500, RU 11700: все три — одна смена в центре группы (10900).
+    const engine = new SubtitlesEngine({ onRowsChange: () => {} });
+    engine.setTracks([
+      mkTrack("e", "en", "original", [[1000, 10000, "E1"], [10500, 13000, "E2"]]),
+      mkTrack("r", "ru", "translation", [[1000, 11000, "R1"], [11700, 14000, "R2"]]),
+      mkTrack("d", "de", "translation", [[1000, 10000, "D1"], [10500, 13000, "D2"]]),
+    ]);
+    const video = fakeVideo();
+    engine.attach(video);
+    const texts = () => engine.state().activeRows.map((r) => r.text).join("+");
+
+    video.currentTime = 10.6;
+    video.fire("timeupdate");
+    expect(texts()).toBe("E1+R1+D1");
+
+    video.currentTime = 11.0;
+    video.fire("timeupdate");
+    expect(texts()).toBe("E2+R2+D2");
+  });
 });
 
 describe("SubtitlesEngine — seek (docs/03 §4: правило 150 мс)", () => {

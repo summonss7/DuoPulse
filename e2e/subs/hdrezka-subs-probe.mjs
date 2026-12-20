@@ -32,6 +32,11 @@
 //  5e. duopulse-281: смена пары ОДНА и «в центре окна рассинхрона»:
 //      границы EN/RU рядом (300–900 мс), но не равны — seek-пробами вокруг
 //      кластера: до центра пара старая, после — новая, смешанной нет;
+//  5f. duopulse-305: чужих пар нет — в плотной выборке ни одна показанная
+//      пара не «просроченная строка + неперекрывающаяся чужая фраза» (по
+//      таймингам самих .vtt; жалоба «всё равно немножко не совпадают»);
+//  5g. duopulse-305: рассинхрон границ 1–1,5 с — одна смена в центре
+//      (окно сопоставления 1000 → 1500 мс; тот же seek-пробор, что 5e).
 //  6. [soft] нативные сабы плеера не рисуются при нашем показе
 //     (textTracks <video> пусты/hidden — рендерит наша плашка);
 //  6b. duopulse-281: гашение textTracks ПРОДОЛЖАЕТСЯ после старта нашего
@@ -42,6 +47,12 @@
 // Запуск:  node e2e/subs/hdrezka-subs-probe.mjs [url]
 //   URL по умолчанию — озвучка «Оригинал (+субтитры)», 1 сезон 1 серия;
 //   DUOPULSE_E2E_SECS — окно наблюдения реплик (по умолчанию 120 с).
+// duopulse-305 (жалоба «субтитры всё равно немножко не совпадают русские с
+// английскими»): дорожки сайта делают независимо (EN — SDH-рип, RU —
+// фан-перевод): границы одних фраз расходятся на медиану 170–440 мс с
+// хвостом до 1,5 с. Движок (content/engine): окно 1000 → 1500 мс, партнёр
+// границы — ближайшая граница другой дорожки (монотонное сопоставление),
+// просроченная строка не висит рядом с чужой фразой.
 // Результат — e2e/subs/hdrezka-subs-last-run.json (gitignore, рантайм);
 // скриншоты — %TEMP%/duopulse-276-*.png.
 import { execFile, spawn } from "node:child_process";
@@ -387,7 +398,18 @@ async function probeRun() {
                   }
                 }
               }
-              samples.push({ t, rows, nativeHit });
+              // duopulse-305: чужая пара — строка своего cue уже лишилась (запас
+              // липкости), а соседняя реплика с ней не перекрывается и границами
+              // не сопоставлена (дальше 1500 мс)
+              const cueOf = (lang, text) => (vtts[lang] || []).find((c) => norm(c.text) === text) || null;
+              const a = cueOf("en", (rows.find((r) => r.lang === "en") || {}).text);
+              const b = cueOf("ru", (rows.find((r) => r.lang === "ru") || {}).text);
+              let alien = false;
+              if (a && b) {
+                const stale = (x, y) => t * 1000 >= x.end + 150 && !(x.start < y.end && y.start < x.end) && Math.abs(x.start - y.start) > 1500;
+                alien = stale(a, b) || stale(b, a);
+              }
+              samples.push({ t, rows, nativeHit, alien });
             }
             await sleep(200);
           }
@@ -399,14 +421,16 @@ async function probeRun() {
       let shown = 0;
       let single = 0;
       let nativeHits = 0;
+      let alienHits = 0;
       for (const s of parsed.samples) {
         if (s.nativeHit) nativeHits++;
+        if (s.alien) alienHits++;
         if (s.rows.length > 0) {
           shown++;
           if (s.rows.length === 1) single++;
         }
       }
-      dense = { samples: parsed.samples.length, shown, single, nativeHits };
+      dense = { samples: parsed.samples.length, shown, single, nativeHits, alienHits };
     }
     // (5b) duopulse-281: липкость — детерминированные seek-пробы по .vtt:
     // пауза 300–2000 мс — плашка ДЕРЖИТ прежние строки обеих дорожек;
@@ -423,16 +447,26 @@ async function probeRun() {
       for (let i = 0; i + 1 < all.length && (holdWindows.length < 4 || silenceWindows.length < 1); i++) {
         const gap = all[i + 1].start - all[i].end;
         if (all[i + 1].start < vNowMs + 5000) continue;
-        if (gap >= 300 && gap <= 2000 && holdWindows.length < 4) holdWindows.push(all[i]);
+        // duopulse-305: пара в паузе держится, когда реплики дорожек перекрываются;
+        // пауза ≥ 1,5 с — до центра следующей группы границ остаётся запас
+        const pe = lastCueBefore(vttByLang.en, all[i].end);
+        const pr = lastCueBefore(vttByLang.ru, all[i].end);
+        const pairOverlaps = !!pe && !!pr && pe.start < pr.end && pr.start < pe.end;
+        if (gap >= 1500 && gap < 3500 && holdWindows.length < 6 && pairOverlaps) holdWindows.push(all[i]);
         if (gap >= 3500 && silenceWindows.length < 1) silenceWindows.push(all[i]);
       }
       for (const w of holdWindows) {
         const next = all.find((c) => c.start > w.end);
-        const t = w.end + Math.min(1200, next.start - w.end - 300);
-        const st = await seekTo(t);
-        const rows = Object.fromEntries((st?.engine?.activeRows ?? []).map((r) => [r.lang || "?", norm(r.text || "")]));
         const wantEn = lastCueBefore(vttByLang.en, w.end);
         const wantRu = lastCueBefore(vttByLang.ru, w.end);
+        // duopulse-305: момент пробы — обе реплики закончились, липкий запас ещё
+        // в силе (≥ 250 мс до его конца) и до центра следующей группы ≥ 900 мс
+        const lo = Math.max(wantEn.end, wantRu.end) + 150;
+        const hi = Math.min(Math.min(wantEn.end, wantRu.end) + 2250, next.start - 900);
+        if (!wantEn || !wantRu || hi - lo < 150) continue;
+        const t = Math.min(hi, lo + 600);
+        const st = await seekTo(t);
+        const rows = Object.fromEntries((st?.engine?.activeRows ?? []).map((r) => [r.lang || "?", norm(r.text || "")]));
         stickyProbe.holds++;
         if (wantEn && wantRu && rows.en === norm(wantEn.text) && rows.ru === norm(wantRu.text)) {
           stickyProbe.holdsOk++;
@@ -458,6 +492,15 @@ async function probeRun() {
       dense ? `одиночных ${dense.single} из ${dense.shown} показанных выборок` : "нет данных",
     );
     check(
+      "duopulse-305: чужих пар нет — просроченная строка не висит рядом с чужой фразой",
+      !!dense && dense.alienHits === 0,
+      dense
+        ? dense.alienHits
+          ? `${dense.alienHits} из ${dense.samples} выборок — старая строка рядом с неперекрывающейся чужой`
+          : `пар в выборке ${dense.shown}, чужих 0`
+        : "нет данных",
+    );
+    check(
       "нативный слой субтитров плеера не рисуется при нашем показе",
       !!dense && dense.nativeHits === 0,
       dense ? (dense.nativeHits ? `${dense.nativeHits} совпадений с репликами .vtt вне плашки` : "лист-тексты плеера чисты") : "нет данных",
@@ -466,14 +509,21 @@ async function probeRun() {
     // (5e) смена пары «в центре»: ищем окно рассинхрона границ EN/RU
     // 300–900 мс без чужих границ рядом — seek-пробами сверяем пары строк.
     let pairProbe = null;
+    const centerProbes = [
+      [300, 900, "duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)"],
+      [1000, 1500, "duopulse-305: рассинхрон границ 1–1,5 с — одна смена в центре (окно 1000 → 1500 мс)"],
+    ];
     if (vttByLang) {
-      const findJitterPair = () => {
+      // (5e)/(5g) окно рассинхрона границ EN/RU заданного диапазона без чужих
+      // границ рядом (пара изолирована — границы взаимно ближайшие); старая пара —
+      // перекрывающиеся реплики, чьего запаса держания хватает до центра.
+      const findJitterPair = (minJitter, maxJitter) => {
         for (let i = 1; i < vttByLang.en.length; i++) {
           const b1 = vttByLang.en[i].start;
           if (!vttByLang.en[i].text) continue;
           for (const rc of vttByLang.ru) {
             const jitter = Math.abs(b1 - rc.start);
-            if (jitter < 300 || jitter > 900 || !rc.text) continue;
+            if (jitter < minJitter || jitter > maxJitter || !rc.text) continue;
             const bMin = Math.min(b1, rc.start);
             const bMax = Math.max(b1, rc.start);
             const center = (b1 + rc.start) / 2;
@@ -482,38 +532,40 @@ async function probeRun() {
             const prevEn = [...vttByLang.en].reverse().find((c) => c.start < bMin - 400);
             const prevRu = [...vttByLang.ru].reverse().find((c) => c.start < bMin - 400);
             if (!prevEn || !prevRu) continue;
+            if (!(prevEn.start < prevRu.end && prevRu.start < prevEn.end)) continue;
             if (prevEn.end + 2500 < center + 200 || prevRu.end + 2500 < center + 200) continue;
             return { b1, b2: rc.start, center, bMin, bMax, jitter };
           }
         }
         return null;
       };
-      const jp = findJitterPair();
-      if (jp) {
-        const readRowsAt = seekTo;
-        const rowsByLang = (st) =>
-          Object.fromEntries(
-            (st?.engine?.activeRows ?? []).map((r) => [r.lang || "?", (r.text || "").replace(/\s+/g, " ").trim().slice(0, 60)]),
-          );
-        const before = rowsByLang(await readRowsAt(jp.bMin - 300));
-        const holdOld = rowsByLang(await readRowsAt(jp.center - 200));
-        const after = rowsByLang(await readRowsAt(jp.center + 200));
-        const holdNew = rowsByLang(await readRowsAt(jp.bMax + 300));
+      const rowsByLang = (st) =>
+        Object.fromEntries(
+          (st?.engine?.activeRows ?? []).map((r) => [r.lang || "?", (r.text || "").replace(/\s+/g, " ").trim().slice(0, 60)]),
+        );
+      for (const [minJ, maxJ, title] of centerProbes) {
+        const jp = findJitterPair(minJ, maxJ);
+        if (!jp) {
+          check(title, false, `окно рассинхрона ${minJ}–${maxJ} мс в .vtt не найдено`);
+          continue;
+        }
+        const before = rowsByLang(await seekTo(jp.bMin - 300));
+        const holdOld = rowsByLang(await seekTo(jp.center - 200));
+        const after = rowsByLang(await seekTo(jp.center + 200));
+        const holdNew = rowsByLang(await seekTo(jp.bMax + 300));
         pairProbe = { jitterMs: Math.round(jp.jitter), before, holdOld, after, holdNew };
         check(
-          "duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)",
+          title,
           Object.keys(before).length === 2 &&
             JSON.stringify(before) === JSON.stringify(holdOld) &&
             JSON.stringify(after) === JSON.stringify(holdNew) &&
             JSON.stringify(before) !== JSON.stringify(after),
           `окно ${Math.round(jp.jitter)} мс: до центра «${before.en || "?"} / ${before.ru || "?"}» → после «${after.en || "?"} / ${after.ru || "?"}»`,
         );
-        await shot("pair-center");
-      } else {
-        check("duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)", false, "окно рассинхрона 300–900 мс в .vtt не найдено");
+        await shot(minJ >= 1000 ? "pair-center-305" : "pair-center");
       }
     } else {
-      check("duopulse-281: смена пары ОДНА, в центре окна рассинхрона (смешанной пары нет)", false, "нет .vtt дорожек для пробы");
+      for (const [, , title] of centerProbes) check(title, false, "нет .vtt дорожек для пробы");
     }
 
     // (6) [soft] нативные сабы плеера не дублируют наши: PlayerJS держит

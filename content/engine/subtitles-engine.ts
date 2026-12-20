@@ -24,6 +24,23 @@
 //    появляется без перекоса). Границы одной дорожки в кластер не сливаются —
 //    быстрые реплики не проглатываются.
 //
+// duopulse-305 — «субтитры всё равно немножко не совпадают русские с
+// английскими» (hdrezka, после 281). Замер по настоящим .vtt сайта: EN
+// (SDH-рип) и RU (фан-перевод) делали независимо — границы одних и тех же
+// фраз расходятся на медиану 170–440 мс с хвостом до 1,5 с («He blew on
+// it.» ↔ «Он дунул на нее.» — 1150 мс), дальше 1,8 с идут уже чужие фразы.
+//  - окно PHRASE_ALIGN_MS 1000 → 1500: рассинхрон 1–1,5 с переключал строки
+//    ПООДИНОЧКЕ, каждая по своему времени, — теперь одна смена в центре;
+//  - партнёр границы — БЛИЖАЙШАЯ граница другой дорожки (монотонное
+//    попарное сопоставление, matchBoundaries), а не сосед по общему списку
+//    границ: цепочка кластеров склеивала границу с предыдущей репликой
+//    другой дорожки, хотя ближе была следующая;
+//  - просроченная строка (cue закончился, держится запасом липкости) не
+//    висит рядом с ЧУЖОЙ новой фразой другой дорожки: пока показанные строки
+//    перекрываются по таймингам дорожек — пара держится (281), сосед ушёл на
+//    неперекрывающуюся фразу — старая строка уходит (40–48 с чужих пар за
+//    серию: «Stand back here, please» + «Разыскивается Мерси Толливер»).
+//
 // offsetMs — сдвиг пользователя: положительный = субтитры позже, применяется
 // одинаково ко всем дорожкам набора (±10 с, docs/03 §4; слайдер/клавиши — 3.5).
 
@@ -41,8 +58,10 @@ export const OFFSET_LIMIT_MS = 10_000;
  * началась (длинная тишина — плашка уходит, «висеть вечно» не должна). */
 export const STICKY_HOLD_MS = 2500;
 /** duopulse-281: границы фраз двух дорожек ближе этого — одна смена фразы,
- * строки пары переключаются в центре окна рассинхрона. */
-export const PHRASE_ALIGN_MS = 1000;
+ * строки пары переключаются в центре окна рассинхрона. duopulse-305: 1000 →
+ * 1500 — по .vtt hdrezka рассинхрон 1–1,5 с у одних и тех же фраз част
+ * (хвост распределения), дальше 1,8 с начинаются чужие фразы. */
+export const PHRASE_ALIGN_MS = 1500;
 
 /** Строка плашки = активный cue дорожки; порядок = порядок дорожек набора.
  * top — реплика верхнего расположения (.ass \an7/8/9, duopulse-178): оверлей
@@ -68,8 +87,10 @@ interface BoundTrack {
   track: Track;
   timeline: CueTimeline;
   /** Раскладка липких фраз (duopulse-281): границы cue дорожки, слитые в
-   * кластеры с границами остальных дорожек; момент at — центр кластера. */
-  schedule: { at: number; cueIdx: number }[];
+   * группы с границами остальных дорожек (duopulse-305: попарно с ближайшими,
+   * в пределах PHRASE_ALIGN_MS); момент at — центр группы, group — номер
+   * группы (строки, включённые одной группой, — одна фраза). */
+  schedule: { at: number; cueIdx: number; group: number }[];
   /** Cue, скрытый правилом 150 мс при последнем скачке: непрерывный показ не
    * «вспыхивает» его обратно на оставшиеся миллисекунды (docs/03 §4). */
   suppressed: Cue | null;
@@ -87,6 +108,19 @@ export interface VideoLike {
   cancelVideoFrameCallback?(handle: number): void;
 }
 
+/** Липкая фраза дорожки: показанный cue, конец его держания и группа границ,
+ * которой он включён (duopulse-305: одна группа — одна фраза). */
+interface Sticky {
+  cue: Cue;
+  until: number;
+  group: number;
+}
+
+/** Перекрытие cue по таймингам дорожек (полуинтервалы). */
+function cuesOverlap(a: Cue, b: Cue): boolean {
+  return a.startMs < b.endMs && b.startMs < a.endMs;
+}
+
 /** Липкая фраза дорожки в момент t (duopulse-281): последняя граница
  * раскладки ≤ t; cue держится до следующей границы (межрепличные паузы плашка
  * не проваливает) или до конца cue + STICKY_HOLD_MS (длинная тишина — плашка
@@ -94,7 +128,7 @@ export interface VideoLike {
 function stickyPhraseAt(
   bound: BoundTrack,
   t: number,
-): { cue: Cue; until: number } | null {
+): Sticky | null {
   const sched = bound.schedule;
   let lo = 0;
   let hi = sched.length - 1;
@@ -115,39 +149,123 @@ function stickyPhraseAt(
     idx + 1 < sched.length ? sched[idx + 1].at : Number.POSITIVE_INFINITY,
     cue.endMs + STICKY_HOLD_MS,
   );
-  return t < until ? { cue, until } : null;
+  return t < until ? { cue, until, group: sched[idx].group } : null;
 }
 
-/** Раскладка липких фраз (duopulse-281): границы cue всех дорожек сливаются
- * в кластеры — времена в пределах PHRASE_ALIGN_MS друг от друга (и без двух
- * границ одной дорожки подряд) считаются ОДНОЙ сменой фразы, момент смены —
- * центр кластера («по центру времени»: обе строки пары переключаются
- * одновременно, старую пару успевают дочитать). Одна дорожка в кластере —
- * максимум одна граница, быстрые реплики одной дорожки не проглатываются.
- * Раскладка каждой дорожки — её границы, переписанные на моменты кластеров. */
+/** Граница фразы набора: начало cue (track, cue) в общем списке границ. */
+interface Boundary {
+  t: number;
+  track: number;
+  cue: number;
+}
+
+/** Попарное сопоставление границ двух дорожек (duopulse-305) — монотонное
+ * (порядок границ каждой дорожки сохраняется), взаимно однозначное, пара
+ * только в пределах PHRASE_ALIGN_MS. Динамическое программирование ищет
+ * набор пар с минимальной суммой cost = |Δ| − PHRASE_ALIGN_MS (< 0 у всякой
+ * пары в окне): чем ближе границы, тем выгоднее пара — граница получает
+ * БЛИЖАЙШУЮ границу другой дорожки. a/b — времена границ, ответ — индексы
+ * пар [i, j]. */
+function matchBoundaries(a: number[], b: number[]): Array<[number, number]> {
+  const m = a.length;
+  const n = b.length;
+  const W = PHRASE_ALIGN_MS;
+  const stride = n + 1;
+  // f[i][j] — минимум cost по первым i границам a и первым j границам b;
+  // непарная граница ничего не стоит → нулевые строка/столбец.
+  const f = new Float64Array((m + 1) * stride);
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const d = Math.abs(a[i - 1] - b[j - 1]);
+      f[i * stride + j] = Math.min(
+        f[(i - 1) * stride + j],
+        f[i * stride + j - 1],
+        d < W ? f[(i - 1) * stride + j - 1] + d - W : Infinity,
+      );
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  let i = m;
+  let j = n;
+  while (i > 0 && j > 0) {
+    const cur = f[i * stride + j];
+    const d = Math.abs(a[i - 1] - b[j - 1]);
+    if (d < W && f[(i - 1) * stride + j - 1] + d - W === cur) {
+      pairs.push([i - 1, j - 1]);
+      i--;
+      j--;
+    } else if (f[(i - 1) * stride + j] === cur) i--;
+    else j--;
+  }
+  return pairs.reverse();
+}
+
+/** Раскладка липких фраз (duopulse-281): границы cue дорожек сливаются в
+ * группы — одна смена фразы, момент смены — центр группы («по центру
+ * времени»: обе строки пары переключаются одновременно, старую пару успевают
+ * дочитать). В группе — не более одной границы каждой дорожки: быстрые
+ * реплики одной дорожки не сливаются (каждая показывается своим окном).
+ * duopulse-305: состав групп — попарное сопоставление ближайших границ
+ * (matchBoundaries) вместо цепочки соседей по общему списку. Раскладка
+ * каждой дорожки — её границы, переписанные на моменты групп. */
 function alignSchedules(tracks: BoundTrack[]): void {
-  const points: { t: number; track: number; cue: number }[] = [];
+  const points: Boundary[] = [];
   tracks.forEach((bound, ti) =>
     bound.timeline.starts().forEach((t, ci) => points.push({ t, track: ti, cue: ci })),
   );
-  points.sort((a, b) => a.t - b.t);
-  const clusters: { t: number; track: number; cue: number }[][] = [];
-  let cur: typeof points = [];
-  let curTracks = new Set<number>();
-  for (const p of points) {
-    const last = cur[cur.length - 1];
-    if (last && (p.t - last.t > PHRASE_ALIGN_MS || curTracks.has(p.track))) {
-      clusters.push(cur);
-      cur = [];
-      curTracks = new Set();
+  points.sort((x, y) => x.t - y.t);
+  // Группы границ — union-find; members — границы группы по корню.
+  const parent = points.map((_, i) => i);
+  const members: number[][] = points.map((_, i) => [i]);
+  const root = (i: number): number => {
+    while (parent[i] !== i) i = parent[i];
+    return i;
+  };
+  const join = (p: number, q: number): void => {
+    const rp = root(p);
+    const rq = root(q);
+    if (rp === rq) return;
+    const [from, to] = members[rp].length <= members[rq].length ? [rp, rq] : [rq, rp];
+    const taken = new Set(members[to].map((i) => points[i].track));
+    if (members[from].some((i) => taken.has(points[i].track))) return; // две границы одной дорожки
+    parent[from] = to;
+    members[to].push(...members[from]);
+  };
+  // Цепочки границ с промежутком ≤ окна: пара возможна только внутри цепочки
+  for (let lo = 0; lo < points.length; ) {
+    let hi = lo + 1;
+    while (hi < points.length && points[hi].t - points[hi - 1].t <= PHRASE_ALIGN_MS) hi++;
+    for (let ta = 0; ta < tracks.length; ta++) {
+      for (let tb = ta + 1; tb < tracks.length; tb++) {
+        const ia: number[] = [];
+        const ib: number[] = [];
+        for (let k = lo; k < hi; k++) {
+          if (points[k].track === ta) ia.push(k);
+          else if (points[k].track === tb) ib.push(k);
+        }
+        const pairs = matchBoundaries(ia.map((k) => points[k].t), ib.map((k) => points[k].t));
+        for (const [i, j] of pairs) join(ia[i], ib[j]);
+      }
     }
-    cur.push(p);
-    curTracks.add(p.track);
+    lo = hi;
   }
-  if (cur.length > 0) clusters.push(cur);
-  for (const members of clusters) {
-    const at = Math.round(members.reduce((s, m) => s + m.t, 0) / members.length);
-    for (const m of members) tracks[m.track].schedule.push({ at, cueIdx: m.cue });
+  const at = new Map<number, number>();
+  for (let i = 0; i < points.length; i++) {
+    const r = root(i);
+    if (!at.has(r)) {
+      at.set(r, Math.round(members[r].reduce((sum, k) => sum + points[k].t, 0) / members[r].length));
+    }
+  }
+  for (let i = 0; i < points.length; i++) {
+    tracks[points[i].track].schedule.push({ at: at.get(root(i)) ?? points[i].t, cueIdx: points[i].cue, group: root(i) });
+  }
+  // Страховка порядка (бинарный поиск раскладки): моменты смены дорожки
+  // растут вместе с её репликами.
+  for (const bound of tracks) {
+    bound.schedule.sort((x, y) => x.cueIdx - y.cueIdx);
+    for (let k = 1; k < bound.schedule.length; k++) {
+      if (bound.schedule[k].at <= bound.schedule[k - 1].at) bound.schedule[k].at = bound.schedule[k - 1].at + 1;
+    }
   }
 }
 
@@ -261,7 +379,9 @@ export class SubtitlesEngine {
     }
     this.lastTimeMs = t;
     const shifted = t - this.offsetMs;
-    const rows: ActiveRow[] = [];
+    // Показанные строки: липкий cue дорожки минус подавленный скачком
+    // (docs/03 §4) и пустой.
+    const shown: Array<{ bound: BoundTrack; sticky: Sticky }> = [];
     for (const bound of this.tracks) {
       const sticky = stickyPhraseAt(bound, shifted);
       if (!sticky) continue;
@@ -270,7 +390,20 @@ export class SubtitlesEngine {
         // чтобы непрерывный показ не вспыхнул его на остаток (docs/03 §4).
         bound.suppressed = sticky.until - shifted < MIN_REMAINING_AFTER_SEEK_MS ? sticky.cue : null;
       }
-      if (sticky.cue === bound.suppressed || !sticky.cue.text) continue;
+      if (sticky.cue !== bound.suppressed && sticky.cue.text) shown.push({ bound, sticky });
+    }
+    const rows: ActiveRow[] = [];
+    shown.forEach(({ bound, sticky }, i) => {
+      // duopulse-305: строка своего cue уже лишилась (держится запасом
+      // липкости) — рядом с ЧУЖОЙ фразой она не висит. Своя фраза другой
+      // строки — перекрытие по таймингам дорожек или общая группа границ
+      // (пара в центре окна: короткий cue мог закончиться до начала партнёра).
+      if (
+        shifted >= sticky.cue.endMs &&
+        shown.some((o, j) => j !== i && !cuesOverlap(sticky.cue, o.sticky.cue) && sticky.group !== o.sticky.group)
+      ) {
+        return;
+      }
       rows.push({
         trackId: bound.track.id,
         text: sticky.cue.text,
@@ -278,7 +411,7 @@ export class SubtitlesEngine {
         role: bound.track.role,
         top: bound.topStarts.has(sticky.cue.startMs) || undefined,
       });
-    }
+    });
     this.setRows(rows);
   }
 
