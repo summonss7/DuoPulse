@@ -174,12 +174,25 @@ function isoLtr(s: string): string {
 function setMenu(open: boolean): void {
   menuWrap.hidden = !open;
   menuBtn.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  // duopulse-299: «⋮» обязан показать список НАД всем — родственные листы
+  // (тот же z-40, но позже в DOM) рисуются поверх меню, и нажатие «⋮» при
+  // открытом листе VPN/истории/диагностики/вкладок выглядит как «списка
+  // нет»; гасим их сами — одно окно на экран, как у панелей десктопа.
+  history.setSheet(false);
+  diagnostics.setSheet(false);
+  vpn.setSheet(false);
+  tabs.closeSwitcher();
   // «Восстановить вкладку» — только когда стек закрытых не пуст (duopulse-156)
-  if (open) reopenBtn.hidden = !tabs.canReopen;
+  reopenBtn.hidden = !tabs.canReopen;
   // статус аккаунта живой: воркер синка меняет его в фоне (duopulse-112)
-  if (open) void account.refresh();
+  void account.refresh();
 }
-menuBtn.addEventListener("click", () => setMenu(menuWrap.hidden));
+// duopulse-299 (жалоба «нажимаю на три точки — настройки сразу выходят из
+// окна, и уже нету того списка»): «⋮» — НЕ тумблер, повторное нажатие при
+// открытом листе молча закрывало настройки, ничего не показывая. Кнопка
+// всегда показывает список; закрывают фон-тап, «✕» и Esc.
+menuBtn.addEventListener("click", () => setMenu(true));
 menuWrap.querySelector(".m-menu-backdrop")!.addEventListener("click", () => setMenu(false));
 menuWrap.querySelector<HTMLButtonElement>("#mMenuClose")!.addEventListener("click", () => setMenu(false));
 document.addEventListener("keydown", (e) => {

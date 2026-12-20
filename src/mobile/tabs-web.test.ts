@@ -180,6 +180,17 @@ describe("MobileTabs + зеркало web-вкладок (duopulse-290)", () => 
     expect(rows[0]).not.toBe(row); // состав изменился — лист перерисован
   });
 
+  it("closeSwitcher (duopulse-299): закрывает открытый лист извне, без листа — тихо", () => {
+    const tabs = make();
+    tabs.closeSwitcher(); // лист не открыт — не падает
+    expect(snap().switcherOpen).toBe(false);
+    tabs.openSwitcher();
+    expect(snap().switcherOpen).toBe(true);
+    tabs.closeSwitcher();
+    expect(snap().switcherOpen).toBe(false);
+    expect(document.querySelector(".m-tabs-wrap")!.hidden).toBe(true);
+  });
+
   it("лист: строки web-вкладок с подписью (заголовок или хост); тап — selectWeb(id), ✕ — closeWeb(id)", () => {
     const selectWeb = vi.fn();
     const closeWeb = vi.fn();

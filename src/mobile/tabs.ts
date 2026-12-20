@@ -556,6 +556,12 @@ export class MobileTabs {
     this.setSwitcher(true);
   }
 
+  /** Закрыть лист вкладок извне (duopulse-299: открытие меню «⋮» гасит
+   *  родственные листы — поздний в DOM z-40 лист кроет меню сверху). */
+  closeSwitcher(): void {
+    this.setSwitcher(false);
+  }
+
   private setSwitcher(open: boolean): void {
     this.wrap.hidden = !open;
     if (open) this.renderSwitcher();

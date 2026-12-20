@@ -757,6 +757,13 @@
   inset-inline-end: 10px;
   min-width: 230px;
   max-width: calc(100% - 20px);
+  /* duopulse-299 (жалоба «на большом размере шрифта скроллинг не появляется —
+     кнопка "Проверить обновление" не видна»): крупный системный шрифт
+     (textZoom WebView) раздувает лист за экран — раньше низ был недостижим,
+     скролла не появлялось; теперь лист не выше окна (top 8 + отступ снизу)
+     и скроллится внутри, как нижние листы (.m-tabs-sheet) */
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
