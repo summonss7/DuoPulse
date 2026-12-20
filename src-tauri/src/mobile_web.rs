@@ -82,6 +82,17 @@ pub fn mobile_web_close_tab(id: String) -> Result<String, String> {
     jni_impl::call("closeTabById", &id, "")
 }
 
+/// mobile.web_session_clear: стереть сессию web-вкладок (duopulse-292) —
+/// «Закрыть все» листа старта: страницы закрыты пользователем, после
+/// перезапуска приложения они не восстанавливаются. Вход/выход инкогнито
+/// команду не зовёт (setIncognito шлёт только mobile_web_close) — сессия
+/// обычного режима переживает приватный заход.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn mobile_web_session_clear() -> Result<String, String> {
+    jni_impl::call("clearSession", "", "")
+}
+
 #[cfg(target_os = "android")]
 mod jni_impl {
     use crate::mobile_jni::{app_class, jstr, with_jni};

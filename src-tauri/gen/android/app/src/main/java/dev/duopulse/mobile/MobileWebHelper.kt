@@ -185,6 +185,11 @@ object MobileWebHelper {
    *  живут рядом с их UI, без JNI-моста в settings.json Core. */
   private const val PREFS = "duopulse_web"
 
+  /** Сессия web-вкладок (duopulse-292): {url,title} каждой открытой страницы
+   *  и активная — файл в filesDir профиля; переживает перезапуск приложения
+   *  (force-stop/обновление), инкогнито её не пишет. */
+  private const val SESSION_FILE = "webtabs-session.json"
+
   /** «Десктопный YouTube» (duopulse-192; duopulse-210 — дефолт ВКЛ по
    *  жалобе «мобильная версия вообще не нравится»): «клин 192», из-за
    *  которого дефолт держали выключенным, коренился в отмене навигации
@@ -1033,50 +1038,55 @@ object MobileWebHelper {
 
   @JvmStatic fun open(context: Context, url: String, mode: String): String {
     val act = MainActivity.current ?: return "error: активность не готова"
-    act.runOnUiThread {
-      val root = act.findViewById<FrameLayout>(android.R.id.content) ?: return@runOnUiThread
-      // duopulse-211: режим задаётся при создании (профиль WebView) — живой
-      // оверлей другого режима пересобираем; на практике вход/выход из
-      // инкогнито закрывает оверлей раньше (setIncognito → mobile_web_close)
-      val wantPrivate = mode == "1"
-      // duopulse-250: standalone-режим ярлыка «сайт как приложение» — шапка
-      // гасится, контент на весь экран; сбрасывается на hide/teardown
-      // (не протекает в обычные сессии)
-      appMode = mode == MobileWebappsHelper.MODE_APP
-      // duopulse-290: вкладка «извне» — картинка из системы (duopulse-286)
-      // или приложение-ярлык; её закрытие не выталкивает соседнюю страницу
-      val external = appMode || isExternalUrl(url)
-      if (overlay != null && privateMode != wantPrivate) close()
-      hidden = false
-      var ov = overlay
-      if (ov == null) {
-        ov = build(act, root, wantPrivate)
-      } else {
-        // duopulse-290: адрес — НОВАЯ вкладка (прежде заменял страницу
-        // единственного WebView: несколько страниц не жили одновременно);
-        // пустая активная («Новая вкладка» из меню) принимает адрес в себя
-        val cur = activeTab()
-        if (cur == null || !isBlankTab(cur)) addWebTab(createWebTab(act, external))
-      }
-      headerBox?.visibility = if (appMode) View.GONE else View.VISIBLE
-      // оверлей мог быть спрятан («домой», лист вкладок): активная вкладка
-      // оживает, фоновые остаются на паузе
-      webView?.onResume()
-      for (t in webTabs) if (t.web !== webView) t.web.onPause()
-      syncChrome(url)
-      queryPrivateState()
-      refreshBookmarkBar()
-      // duopulse-191/192: адрес под режимом YouTube — мобильный срезает
-      // app=desktop, «расширенный» держит десктоп (с десктоп-UA до запроса;
-      // duopulse-210 — перезапуск/смена UA одной функцией)
-      val target = youTubeModeUrl(url) ?: url
-      loadWithUa(target)
-      ov.visibility = View.VISIBLE
-      backCallback.isEnabled = true
-      // duopulse-217: оверлей открыт поверх UI — полный экран поворота снять
-      MobileFullscreen.syncRotation()
-    }
+    act.runOnUiThread { openUi(act, url, mode) }
     return "opened"
+  }
+
+  /** Тело open() (duopulse-292 — вынесено для selectTab: первый выбор
+   *  восстановленной вкладки материализует её тем же путём, что обычное
+   *  открытие адреса). Только UI-нить. */
+  private fun openUi(act: MainActivity, url: String, mode: String) {
+    val root = act.findViewById<FrameLayout>(android.R.id.content) ?: return
+    // duopulse-211: режим задаётся при создании (профиль WebView) — живой
+    // оверлей другого режима пересобираем; на практике вход/выход из
+    // инкогнито закрывает оверлей раньше (setIncognito → mobile_web_close)
+    val wantPrivate = mode == "1"
+    // duopulse-250: standalone-режим ярлыка «сайт как приложение» — шапка
+    // гасится, контент на весь экран; сбрасывается на hide/teardown
+    // (не протекает в обычные сессии)
+    appMode = mode == MobileWebappsHelper.MODE_APP
+    // duopulse-290: вкладка «извне» — картинка из системы (duopulse-286)
+    // или приложение-ярлык; её закрытие не выталкивает соседнюю страницу
+    val external = appMode || isExternalUrl(url)
+    if (overlay != null && privateMode != wantPrivate) close()
+    hidden = false
+    var ov = overlay
+    if (ov == null) {
+      ov = build(act, root, wantPrivate)
+    } else {
+      // duopulse-290: адрес — НОВАЯ вкладка (прежде заменял страницу
+      // единственного WebView: несколько страниц не жили одновременно);
+      // пустая активная («Новая вкладка» из меню) принимает адрес в себя
+      val cur = activeTab()
+      if (cur == null || !isBlankTab(cur)) addWebTab(createWebTab(act, external))
+    }
+    headerBox?.visibility = if (appMode) View.GONE else View.VISIBLE
+    // оверлей мог быть спрятан («домой», лист вкладок): активная вкладка
+    // оживает, фоновые остаются на паузе
+    webView?.onResume()
+    for (t in webTabs) if (t.web !== webView) t.web.onPause()
+    syncChrome(url)
+    queryPrivateState()
+    refreshBookmarkBar()
+    // duopulse-191/192: адрес под режимом YouTube — мобильный срезает
+    // app=desktop, «расширенный» держит десктоп (с десктоп-UA до запроса;
+    // duopulse-210 — перезапуск/смена UA одной функцией)
+    val target = youTubeModeUrl(url) ?: url
+    loadWithUa(target)
+    ov.visibility = View.VISIBLE
+    backCallback.isEnabled = true
+    // duopulse-217: оверлей открыт поверх UI — полный экран поворота снять
+    MobileFullscreen.syncRotation()
   }
 
   /** Виден ли web-оверлей пользователю (duopulse-217): спрятанный за
@@ -2569,6 +2579,22 @@ object MobileWebHelper {
   /** Кэш списка вкладок JSON-ом (mobile_web_tabs читает его не с UI-нити). */
   @Volatile private var tabsJson = "[]"
 
+  /** Восстановленная вкладка (duopulse-292): страница прошлого запуска —
+   *  {url,title} без WebView; лист вкладок показывает её строкой, WebView
+   *  создаётся и грузится при ПЕРВОМ выборе строки (selectTab → openUi) —
+   *  как ленивые фоновые видео-вкладки: фоновые не грузятся, автозвука нет. */
+  private data class PendingTab(val id: Int, val url: String, val title: String)
+
+  /** Восстановленные сессией вкладки (duopulse-292), переживают смену
+   *  инкогнито (снимает их только «Закрыть все» — clearSession). Доступ с
+   *  двух нитей: UI-нить (pushWebTabs/select/close) и пул Tauri (listTabs
+   *  читает состав для ответа) — потому CopyOnWriteArrayList. */
+  private val pendingTabs =
+    java.util.concurrent.CopyOnWriteArrayList<PendingTab>()
+
+  /** Сессия прочитана (одно чтение файла за процесс, duopulse-292). */
+  @Volatile private var sessionLoaded = false
+
   /** Строка закладок шапки (duopulse-290): прокрутка, ряд чипов и последний
    *  JSON от UI-webview (перерисовка только по изменению — скролл строки
    *  не сбрасывается на каждой загрузке). */
@@ -2679,15 +2705,95 @@ object MobileWebHelper {
 
   /** Лист вкладок стартового экрана узнаёт состав web-вкладок: хук
    *  __duopulseWebTabs в UI-webview (mobile.ts → MobileTabs.setWebTabs).
-   *  Только UI-нить: читает title WebView. */
+   *  Только UI-нить: читает title WebView. duopulse-292: сюда же —
+   *  восстановленные сессией вкладки (строки листа без WebView), а состав
+   *  уходит в файл сессии — пережить перезапуск приложения. */
   private fun pushWebTabs() {
     val ja = org.json.JSONArray()
     for (t in webTabs) {
       ja.put(org.json.JSONObject().put("id", t.id).put("title", t.title).put("url", t.url))
     }
+    // duopulse-292: восстановленные — в листе и наравне с живыми; в инкогнито
+    // (приватный оверлей) они не показываются — сессия обычного режима
+    // не должна быть видна приватному, как и не пишется (persistSession)
+    if (!privateMode) {
+      for (p in pendingTabs) {
+        ja.put(org.json.JSONObject().put("id", p.id).put("title", p.title).put("url", p.url))
+      }
+    }
     tabsJson = ja.toString()
     MainActivity.tauriWebView?.evaluateJavascript(
       "window.__duopulseWebTabs && window.__duopulseWebTabs($tabsJson)", null)
+    persistSession()
+  }
+
+  /** Подлежит ли вкладка сессии (duopulse-292): внешние (картинка из системы,
+   *  ярлык-приложение) и пустые («Новая вкладка» about:blank) адресов для
+   *  восстановления не имеют. */
+  private fun persistableTab(t: WebTab): Boolean = !t.external && t.url.startsWith("http")
+
+  /** Запись сессии web-вкладок (duopulse-292): живые + ещё не открытые
+   *  восстановленные — файл в filesDir переживает перезапуск приложения
+   *  (force-stop, обновление). Инкогнито НЕ пишет: приватная сессия следов
+   *  не оставляет, файл продолжает держать обычную. teardown зовёт pushWebTabs
+   *  уже без живых вкладок — файл честно сужается до восстановленных.
+   *  Только UI-нить (persistableTab читает WebView). */
+  private fun persistSession() {
+    if (privateMode) return
+    restoreSessionOnce() // не открытое за сессию не теряем: merge с pending
+    val act = MainActivity.current ?: return
+    try {
+      val ja = org.json.JSONArray()
+      var active = -1
+      var idx = 0
+      val cur = activeTab()
+      for (t in webTabs) {
+        if (!persistableTab(t)) continue
+        ja.put(org.json.JSONObject().put("url", t.url).put("title", t.title))
+        if (t === cur) active = idx
+        idx++
+      }
+      for (p in pendingTabs) {
+        ja.put(org.json.JSONObject().put("url", p.url).put("title", p.title))
+        idx++
+      }
+      java.io.File(act.filesDir, SESSION_FILE)
+        .writeText(org.json.JSONObject().put("tabs", ja).put("active", active).toString())
+    } catch (e: Exception) {
+      Log.d(TAG, "webtabs-session: не записана (${e.message})")
+    }
+  }
+
+  /** Однократное чтение сессии за процесс (duopulse-292): вкладки прошлого
+   *  запуска — в pendingTabs, WebView не создаются. Инкогнито-страниц там
+   *  не бывает — приватная сессия файл не пишет. Нить — любая (файл+JSON,
+   *  копия при чтении не обязана быть UI-нитью). */
+  private fun restoreSessionOnce() {
+    if (sessionLoaded) return
+    synchronized(pendingTabs) {
+      if (sessionLoaded) return // параллельный вызов с другой нити подождал
+      sessionLoaded = true
+      val act = MainActivity.current ?: return
+      try {
+        val f = java.io.File(act.filesDir, SESSION_FILE)
+        if (!f.exists()) return
+        val ja = org.json.JSONObject(f.readText()).optJSONArray("tabs") ?: return
+        for (i in 0 until ja.length()) {
+          if (pendingTabs.size >= MAX_WEB_TABS) break
+          val t = ja.optJSONObject(i) ?: continue
+          if (t.isNull("url")) continue
+          val url = t.optString("url") // org.json: optString на null → «null» — гейт isNull выше
+          if (!url.startsWith("http")) continue
+          val title = if (t.isNull("title")) "" else t.optString("title")
+          pendingTabs.add(PendingTab(++tabSeq, url, title))
+        }
+        if (pendingTabs.isNotEmpty()) {
+          Log.d(TAG, "webtabs-session: восстановлено вкладок — ${pendingTabs.size}")
+        }
+      } catch (e: Exception) {
+        Log.d(TAG, "webtabs-session: не прочитана (${e.message})")
+      }
+    }
   }
 
   /** Адрес «извне»: просмотрщик картинок (duopulse-286, псевдохост). */
@@ -2749,17 +2855,44 @@ object MobileWebHelper {
   }
 
   /** Список web-вкладок (mobile_web_tabs, duopulse-290): JSON-массив
-   *  [{"id","title","url"}] из кэша pushWebTabs — геттеры WebView только с
-   *  UI-нити, команда читает готовую строку. Стартовый экран зовёт при
-   *  загрузке UI-webview: вкладки переживают его перезагрузку (смена языка). */
-  @JvmStatic fun listTabs(context: Context, unused: String, unused2: String): String = tabsJson
+   *  [{"id","title","url"}]. duopulse-292: сессия читается СИНХРОННО на
+   *  вызывающей нити (Tauri-пул), а ответ несёт состав СРАЗУ — в том числе
+   *  восстановленные за старт вкладки. Гонка «хук от pushWebTabs пришёл
+   *  раньше IPC-ответа, пустой ответ затирал зеркало» поймана пробником:
+   *  лист после рестарта оставался пустым при живом хуке — теперь ответ и
+   *  хук несут один и тот же состав, порядок не важен. Кэш обновляется на
+   *  UI-нити при каждом изменении (pushWebTabs); без оверлея состав —
+   *  только pending (live-геттеры WebView с пула недоступны, а их и нет). */
+  @JvmStatic fun listTabs(context: Context, unused: String, unused2: String): String {
+    restoreSessionOnce()
+    val act = MainActivity.current
+    if (act != null) act.runOnUiThread {
+      pushWebTabs() // хук + запись сессии — только UI-нить (геттеры WebView)
+    }
+    if (overlay != null) return tabsJson // живой оверлей — кэш свеж (каждый push)
+    // оверлея нет: страницы — восстановленные сессией (инкогнито-лист — пуст)
+    if (privateMode) return "[]"
+    val ja = org.json.JSONArray()
+    for (p in pendingTabs) ja.put(org.json.JSONObject().put("id", p.id).put("title", p.title).put("url", p.url))
+    return ja.toString()
+  }
 
   /** Выбрать вкладку (строка листа старта, mobile_web_select): сделать
-   *  активной и показать оверлей. Дескриптор — как у open/close. */
+   *  активной и показать оверлей. Дескриптор — как у open/close.
+   *  duopulse-292: восстановленная вкладка (WebView ещё нет) материализуется
+   *  первым выбором — оверлей поднимается тем же путём, что обычное открытие
+   *  адреса, страница грузится СЕЙЧАС; фоновые восстановленные остаются
+   *  ленивыми (без загрузки в фоне, без автозвука). */
   @JvmStatic fun selectTab(context: Context, id: String, unused2: String): String {
     val act = MainActivity.current ?: return "error: активность не готова"
     val want = id.trim()
     act.runOnUiThread {
+      val pi = pendingTabs.indexOfFirst { it.id.toString() == want }
+      if (pi >= 0) {
+        val p = pendingTabs.removeAt(pi)
+        openUi(act, p.url, "0")
+        return@runOnUiThread
+      }
       val tab = webTabs.firstOrNull { it.id.toString() == want } ?: return@runOnUiThread
       if (tab.web === webView && !hidden) return@runOnUiThread
       activate(tab)
@@ -2768,13 +2901,35 @@ object MobileWebHelper {
     return "ok"
   }
 
-  /** Закрыть вкладку по id (крестик листа старта, mobile_web_close_tab). */
+  /** Закрыть вкладку по id (крестик листа старта, mobile_web_close_tab).
+   *  duopulse-292: восстановленная (ещё не открытая) уходит без WebView —
+   *  просто из списка и сессии (persistSession в pushWebTabs). */
   @JvmStatic fun closeTabById(context: Context, id: String, unused2: String): String {
     val act = MainActivity.current ?: return "error: активность не готова"
     val want = id.trim()
     act.runOnUiThread {
+      val pi = pendingTabs.indexOfFirst { it.id.toString() == want }
+      if (pi >= 0) {
+        pendingTabs.removeAt(pi)
+        pushWebTabs()
+        return@runOnUiThread
+      }
       val tab = webTabs.firstOrNull { it.id.toString() == want } ?: return@runOnUiThread
       closeTab(tab)
+    }
+    return "ok"
+  }
+
+  /** Стереть сессию web-вкладок (mobile_web_session_clear, duopulse-292):
+   *  «Закрыть все» листа старта — пользователь закрыл страницы, после
+   *  перезапуска они не восстанавливаются. Вход/выход инкогнито команду НЕ
+   *  зовёт: их сессия переживает приватный заход (setIncognito шлёт только
+   *  mobile_web_close). */
+  @JvmStatic fun clearSession(context: Context, unused: String, unused2: String): String {
+    val act = MainActivity.current ?: return "error: активность не готова"
+    act.runOnUiThread {
+      pendingTabs.clear()
+      pushWebTabs() // persistSession запишет пустой состав — файла сессии нет
     }
     return "ok"
   }

@@ -290,6 +290,7 @@ fn mobile_run() {
             mobile_web::mobile_web_tabs,
             mobile_web::mobile_web_select,
             mobile_web::mobile_web_close_tab,
+            mobile_web::mobile_web_session_clear,
             mobile_adblock::mobile_adblock_status,
             mobile_adblock::mobile_adblock_set_enabled,
             mobile_private::mobile_private_cleanup,

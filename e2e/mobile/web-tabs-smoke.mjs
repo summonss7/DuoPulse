@@ -256,7 +256,7 @@ async function until(fn, ms = 8000) {
 }
 
 // ── сценарий ────────────────────────────────────────────────────────────────
-const ui = await uiPage();
+let ui = await uiPage();
 console.log("UI-webview найден");
 const snap = async () => JSON.parse(await ui.evalJs("JSON.stringify(window.__duopulseMobileTabs())"));
 const webList = async () => JSON.parse(await ui.invoke("mobile_web_tabs", undefined));
@@ -451,11 +451,138 @@ await sleep(1500);
 await ui.evalJs("window.__duopulseTogglePrivate && window.__duopulseTogglePrivate()");
 await sleep(2500);
 
-// 16) logcat
+// 15b) logcat фаз 1–15 (до рестартов: ниже logcat -c в restart())
+const fatal15 = adb("logcat", "-d", "-s", "AndroidRuntime:E").split("\n").filter((l) => l.includes(PKG));
+const loaded15 = adb("logcat", "-d", "-s", "DuoPulseWeb").split("\n").filter((l) => l.includes("overlay-loaded:"));
+check("logcat: без крахов приложения; страницы оверлея грузились",
+  fatal15.length === 0 && loaded15.length >= 4, `fatal=${fatal15.length} loaded=${loaded15.length}`);
+
+// ── duopulse-292: восстановление web-вкладок после перезапуска ───────────────
+// рестарт: force-stop → чистый logcat → старт; ui — НОВАЯ CDP-цель старого
+// UI-webview (процесс умер), forward перевешивается на новый pid
+async function restart() {
+  adb("shell", "am", "force-stop", PKG);
+  adb("logcat", "-c");
+  adb("shell", "am", "start", "-n", `${PKG}/.MainActivity`);
+  pid = "";
+  for (let i = 0; i < 40 && !pid; i++) {
+    try { pid = adb("shell", "pidof", PKG).trim(); } catch { /* pidof без процесса — код 1 */ }
+    if (!pid) await sleep(500);
+  }
+  if (!pid) throw new Error("процесс приложения не поднялся после рестарта");
+  adb("forward", `tcp:${CDP_PORT}`, `localabstract:webview_devtools_remote_${pid}`);
+  ui = await uiPage();
+  return ui;
+}
+/** Файл сессии web-вкладок в профиле (debug-APK: run-as; CRLF adb вырезаем). */
+const sessionFile = () => {
+  try { return adb("shell", "run-as", PKG, "cat", "files/webtabs-session.json").replace(/\r/g, "").trim(); }
+  catch { return ""; } // файла нет — persistSession ещё не звали
+};
+const sessionTabs = () => {
+  try { return JSON.parse(sessionFile() || "null")?.tabs ?? null; } catch { return null; }
+};
+/** Сколько страниц оверлея реально грузилось с момента последнего logcat -c. */
+const loadedCount = () =>
+  adb("logcat", "-d", "-s", "DuoPulseWeb").split("\n").filter((l) => l.includes("overlay-loaded:")).length;
+
+// 16) сессия web-вкладок пишется в профиль
+await ui.invoke("mobile_web_open", { url: `${BASE}/a.html?r=${R}&k=4`, incognito: false });
+await pageTarget((i) => i.t === "DP290-A" && i.u.includes("k=4"));
+await ui.invoke("mobile_web_open", { url: `${BASE}/b.html?r=${R}&k=4`, incognito: false });
+await pageTarget((i) => i.t === "DP290-B" && i.u.includes("k=4"));
+const sesTabs = await until(() => {
+  const t = sessionTabs();
+  return Array.isArray(t) && t.length === 2 ? t : null;
+}, 10000);
+check("сессия web-вкладок пишется в профиль: обе страницы с адресами и заголовками",
+  !!sesTabs && sesTabs.some((t) => (t.url || "").includes("a.html") && (t.url || "").includes("k=4") && t.title === "DP290-A") &&
+  sesTabs.some((t) => (t.url || "").includes("b.html") && (t.url || "").includes("k=4") && t.title === "DP290-B"),
+  `file=${sessionFile() ? "есть" : "нет"} tabs=${sesTabs ? sesTabs.length : "?"}`);
+
+// 17) сессия переживает перезапуск: лист показывает прежние страницы
+await restart();
+const restored = await until(async () => {
+  const l = JSON.parse(await ui.evalJs("JSON.stringify(window.__duopulseMobileTabs().webTabs)"));
+  return l.length === 2 ? l : null;
+}, 15000);
+nodes = dump();
+check("после force-stop и старта лист вкладок показывает прежние страницы (зеркало 2)",
+  !!restored && restored.some((w) => w.url.includes("a.html") && w.url.includes("k=4")) &&
+  restored.some((w) => w.url.includes("b.html") && w.url.includes("k=4")),
+  JSON.stringify(restored ? restored.map((w) => `${w.title}:${w.url.split("?")[0]}`) : "нет"));
+check("старт после рестарта: бейдж «2», оверлей НЕ поднимался (страницы — только строки листа)",
+  // бейдж стартового экрана — DOM UI-webview (.m-tabs-badge): uiautomator его
+  // классом TextView не отдаёт (нативные TextView — у шапки оверлея, не поднят)
+  (await ui.evalJs(
+    "(function(){var b=document.querySelector('.m-tabs-badge');return b&&!b.hidden?b.textContent:null})()")) === "2" &&
+  !overlayUp(nodes), `badge=${badgeOf(nodes)}`);
+
+// 18) восстановленные вкладки ленивы: не грузятся сами (logcat/цели пусты)
+check("восстановленные НЕ грузятся при старте: overlay-loaded нет, CDP-целей страниц нет",
+  loadedCount() === 0 && !(await targets()).some((t) => (t.url || "").includes("k=4")),
+  `loaded=${loadedCount()} targets=${(await targets()).length}`);
+
+// 19) первый выбор строки — материализует вкладку; вторая остаётся ленивой
+await ui.evalJs("window.__duopulseShowTabs && window.__duopulseShowTabs()");
+await sleep(400);
+const rowsRestored = JSON.parse(await ui.evalJs(
+  "JSON.stringify([...document.querySelectorAll('.m-tabs-web .m-tabs-main')].map((e) => e.textContent))"));
+check("лист после рестарта: две 🌐-строки с прежними заголовками",
+  rowsRestored.length === 2 && rowsRestored[0] === "🌐 DP290-A" && rowsRestored[1] === "🌐 DP290-B",
+  JSON.stringify(rowsRestored));
+const firstId = restored.find((w) => w.url.includes("a.html")).id;
+await ui.evalJs(
+  `(function(){var r=document.querySelector('.m-tabs-web[data-web-id="${firstId}"] .m-tabs-main');` +
+  "if(!r)return false;r.click();return true})()");
+const ra = await pageTarget((i) => i.t === "DP290-A" && i.u.includes("k=4"), 15000);
+await ra.evalJs("window.__mark = 777; 'ok'");
+const t0r = await ra.evalJs("performance.timeOrigin");
+await until(() => (loadedCount() === 1 ? true : null), 8000);
+check("первое переключение материализует вкладку (адрес a.html), вторая осталась ленивой (loaded=1)",
+  addrText(dump()).includes("a.html") && loadedCount() === 1 &&
+  !(await targets()).some((t) => (t.url || "").includes("b.html") && (t.url || "").includes("k=4")),
+  `loaded=${loadedCount()}`);
+
+// 20) второе переключение — вторая материализуется, первая не перезагружена
+await ui.evalJs("window.__duopulseShowTabs && window.__duopulseShowTabs()");
+await sleep(400);
+const secondId = restored.find((w) => w.url.includes("b.html")).id;
+await ui.evalJs(
+  `(function(){var r=document.querySelector('.m-tabs-web[data-web-id="${secondId}"] .m-tabs-main');` +
+  "if(!r)return false;r.click();return true})()");
+const rb = await pageTarget((i) => i.t === "DP290-B" && i.u.includes("k=4"), 15000);
+check("второе переключение: обе страницы открыты (loaded=2), первая НЕ перезагружена (документ тот же)",
+  loadedCount() === 2 && (await ra.evalJs("window.__mark")) === 777 &&
+  (await ra.evalJs("performance.timeOrigin")) === t0r, `loaded=${loadedCount()}`);
+
+// 21) инкогнито: сессию не пишет и не восстанавливает
+await ui.evalJs("window.__duopulseTogglePrivate && window.__duopulseTogglePrivate()");
+const privMirror = await until(async () =>
+  ((await JSON.parse(await ui.evalJs("JSON.stringify(window.__duopulseMobileTabs().webTabs)")).length === 0)
+    ? true : null), 8000);
+await ui.invoke("mobile_web_open", { url: `${BASE}/c.html?r=${R}&k=5`, incognito: true });
+const rc = await pageTarget((i) => i.t === "DP290-C" && i.u.includes("k=5"));
+check("инкогнито: приватный лист без страниц (зеркало гасится), приватная страница открылась",
+  !!privMirror && !!rc);
+await sleep(800); // pushWebTabs приватного оверлея не должен тронуть файл сессии
+const sesPrivate = sessionTabs();
+check("инкогнито сессию НЕ пишет: в файле нет приватной страницы",
+  Array.isArray(sesPrivate) && !sesPrivate.some((t) => (t.url || "").includes("k=5")) &&
+  !sesPrivate.some((t) => (t.url || "").includes("a.html")), // живые погибли teardown'ом входа
+  `file=${sessionFile() ? sessionFile().slice(0, 80) : "пусто"}`);
+await restart();
+const afterInc = await until(async () => {
+  const l = JSON.parse(await ui.evalJs("JSON.stringify(window.__duopulseMobileTabs().webTabs)"));
+  return l;
+}, 8000);
+check("после убийства в инкогнито приватная страница НЕ восстановлена (список без неё)",
+  !afterInc.some((w) => w.url.includes("k=5")) && !sessionFile().includes("k=5"),
+  `list=${JSON.stringify(afterInc.map((w) => w.url.split("?")[0]))}`);
+
+// 22) logcat после рестартов (loaded-проверка была выше — logcat -c в restart())
 const fatal = adb("logcat", "-d", "-s", "AndroidRuntime:E").split("\n").filter((l) => l.includes(PKG));
-const loaded = adb("logcat", "-d", "-s", "DuoPulseWeb").split("\n").filter((l) => l.includes("overlay-loaded:"));
-check("logcat: без крахов приложения; страницы оверлея грузились", fatal.length === 0 && loaded.length >= 4,
-  `fatal=${fatal.length} loaded=${loaded.length}`);
+check("logcat после рестартов: без крахов приложения", fatal.length === 0, `fatal=${fatal.length}`);
 
 // ── итог ----------------------------------------------------------------------
 const report = { card: "duopulse-290", when: new Date().toISOString(), apk: APK.split("\\").pop(), checks };
@@ -468,6 +595,7 @@ try {
 }
 a.close();
 b.close();
+for (const c of [ra, rb, rc]) { try { c.close(); } catch { /* цель умерла с рестартом */ } }
 ui.close();
 server.close();
 cleanup();

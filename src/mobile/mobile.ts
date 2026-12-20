@@ -237,10 +237,17 @@ function setIncognito(on: boolean): void {
   }
   if (on) {
     tabs.clearPersisted(); // сессию вкладок не оставляем (096: без следов)
+    tabs.setWebTabs([]); // duopulse-292: приватный лист — без страниц обычного режима
   } else {
     // выход из инкогнито: вкладки закрываем (onTabActive(null) вернёт старт),
     // хранилища сайтов чистятся ниже
     tabs.closeAll();
+    // duopulse-292: зеркало web-вкладок заново — pushes гасились весь приватный
+    // заход, а восстановленные сессией вкладки живут в Kotlin (сессия пережила
+    // инкогнито: приватный оверлей её не пишет и не чистит)
+    void invoke<string>("mobile_web_tabs")
+      .then((raw) => tabs.setWebTabs(parseWebTabs(raw)))
+      .catch(() => {});
     duo.close();
     duoPanel?.remove();
     duoPanel = null;
@@ -471,10 +478,16 @@ const tabs = new MobileTabs({
   isPrivate: () => incognito,
   onActive: (t) => onTabActive(t),
   // duopulse-290: страницы web-оверлея — вкладки того же листа (WebView
-  // держит Kotlin): показать/закрыть по id, «Закрыть все» — весь оверлей
+  // держит Kotlin): показать/закрыть по id, «Закрыть все» — весь оверлей;
+  // duopulse-292: «Закрыть все» вдогонку стирает сессию web-вкладок —
+  // закрытое рукой не восстанавливается после перезапуска (выход из
+  // инкогнито зовёт closeAll() без стирания)
   selectWeb: (id) => void invoke<string>("mobile_web_select", { id: String(id) }).catch(() => {}),
   closeWeb: (id) => void invoke<string>("mobile_web_close_tab", { id: String(id) }).catch(() => {}),
-  closeWebAll: () => void invoke<string>("mobile_web_close").catch(() => {}),
+  closeWebAll: (clearSession?: boolean) => {
+    void invoke<string>("mobile_web_close").catch(() => {});
+    if (clearSession) void invoke<string>("mobile_web_session_clear").catch(() => {});
+  },
 });
 
 /** Активная вкладка сменилась (открытие/переключение/восстановление): единая
@@ -1120,10 +1133,13 @@ home.addEventListener("click", goHome);
 // страницы); на старте UI-webview список переспрашиваем — вкладки переживают
 // его перезагрузку (смена языка). Тап по строке — показать вкладку, ✕ —
 // закрыть (mobile_web_select / mobile_web_close_tab в MobileTabs).
+// duopulse-292: восстановленные сессией вкладки приходят тем же каналом; в
+// инкогнито зеркало web-вкладок пусто (setWebTabs([])) — сессия обычного
+// режима приватному листу не показывается, как и не пишется в файл
 (window as { __duopulseWebTabs?: (list: unknown) => void }).__duopulseWebTabs = (list) =>
-  tabs.setWebTabs(parseWebTabs(list));
+  tabs.setWebTabs(incognito ? [] : parseWebTabs(list));
 void invoke<string>("mobile_web_tabs")
-  .then((raw) => tabs.setWebTabs(parseWebTabs(raw)))
+  .then((raw) => tabs.setWebTabs(incognito ? [] : parseWebTabs(raw)))
   .catch(() => {});
 // строка закладок шапки web-оверлея (duopulse-290: «зашёл на страницу —
 // закладок сверху нет, только при старте»): та же модель, что под адресом

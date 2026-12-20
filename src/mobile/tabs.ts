@@ -210,10 +210,13 @@ export interface TabsHost {
   /** Web-вкладки оверлея (duopulse-290): показать вкладку / закрыть по id /
    *  закрыть все — команды Kotlin (mobile_web_select, mobile_web_close_tab,
    *  mobile_web_close); необязательные — тестам и десктопной сборке хватает
-   *  видео-вкладок. */
+   *  видео-вкладок. duopulse-292: closeAll(true) («Закрыть все» листа) вдого-
+   *  нку стирает сессию web-вкладок (mobile_web_session_clear) — пользователь
+   *  закрыл страницы, после перезапуска они не восстанавливаются; выход из
+   *  инкогнито зовёт closeAll() без стирания — сессия приватный заход живёт. */
   selectWeb?: (id: number) => void;
   closeWeb?: (id: number) => void;
-  closeWebAll?: () => void;
+  closeWebAll?: (clearSession?: boolean) => void;
 }
 
 /** Снимок для e2e-стендов (window.__duopulseMobileTabs). */
@@ -278,7 +281,7 @@ export class MobileTabs {
     });
     this.wrap.querySelector<HTMLButtonElement>(".m-tabs-close-all")!.addEventListener("click", () => {
       this.setSwitcher(false);
-      this.closeAll();
+      this.closeAll(true); // duopulse-292: «Закрыть все» — и сессию web-вкладок
     });
 
     // Тест-хук e2e-стендов (как __bmDebug/__duoDebug).
@@ -411,8 +414,10 @@ export class MobileTabs {
     }
   }
 
-  /** Закрыть всё (выход из инкогнито): на стартовый экран. */
-  closeAll(): void {
+  /** Закрыть всё: выход из инкогнито — на стартовый экран (сессия web-вкладок
+   *  НЕ стирается — duopulse-292); clearWebSession=true («Закрыть все» листа) —
+   *  страницы закрыты пользователем, сессия тоже уходит. */
+  closeAll(clearWebSession = false): void {
     for (const id of this.order) {
       const frame = this.frames.get(id);
       if (frame) {
@@ -428,7 +433,7 @@ export class MobileTabs {
     this.persist();
     this.renderBadge();
     this.host.onActive(null);
-    this.host.closeWebAll?.(); // страницы оверлея — тоже (duopulse-290)
+    this.host.closeWebAll?.(clearWebSession); // страницы оверлея — тоже (duopulse-290)
   }
 
   /** Есть ли закрытая вкладка для восстановления (меню «⋮», duopulse-156). */

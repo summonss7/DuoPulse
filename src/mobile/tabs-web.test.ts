@@ -212,6 +212,11 @@ describe("MobileTabs + зеркало web-вкладок (duopulse-290)", () => 
     tabs.openSwitcher();
     document.querySelector<HTMLButtonElement>(".m-tabs-close-all")!.click();
     expect(closeWebAll).toHaveBeenCalledTimes(1);
+    // duopulse-292: кнопка листа стирает сессию web-вкладок (true);
+    // выход из инкогнито — closeAll() без параметра — сессию сохраняет
+    expect(closeWebAll).toHaveBeenCalledWith(true);
+    tabs.closeAll();
+    expect(closeWebAll).toHaveBeenLastCalledWith(false);
     // Kotlin ответил пустым зеркалом — лист не остаётся с «Вкладок нет»
     tabs.openSwitcher();
     tabs.setWebTabs([]);
