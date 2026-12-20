@@ -701,6 +701,7 @@ export const dict: Record<string, string> = {
   "PDF не открыт: нет доступа к файлу. Откройте файл ещё раз из проводника.": "PDF sa neotvoril: k súboru nie je prístup. Otvorte súbor ešte raz zo správcu súborov.",
   "PDF не открылся: {error}": "PDF sa neotvorilo: {error}",
   "Видео «{name}» открыто.": "Video „{name}“ bolo otvorené.",
+  "Звука нет: дорожка не поддержана плеером (AC-3/DTS?) или её нет в файле.": "Bez zvuku: zvukovú stopu prehrávač nepodporuje (AC-3/DTS?) alebo v súbore chýba.",
   "Видео не открылось: {error}": "Video sa nepodarilo otvoriť: {error}",
   "Видео не открыто: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Video sa neotvorilo: k súboru nie je prístup. Otvorte súbor ešte raz zo správcu súborov.",
   "Изображение «{name}» открыто.": "Obrázok „{name}“ sa otvoril.",

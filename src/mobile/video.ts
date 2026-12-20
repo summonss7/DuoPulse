@@ -24,6 +24,19 @@ export function mobileVideoUrl(path: string): string {
   return `http://mobilevideo.localhost/v/${encodeURIComponent(path)}`;
 }
 
+/** Признак «картинка без звука» по счётчикам движка (duopulse-304): кадры
+ *  декодируются, аудио — ни байта и дорожек нет. Так ведёт себя дорожка,
+ *  которую WebView не декодирует (типично AC-3/DTS у «киношных» файлов) —
+ *  честная подсказка вместо молчаливой тишины. Видео без дорожки вовсе
+ *  подпадает под тот же признак: подсказка говорит «или дорожки нет». */
+export function videoSoundProblem(sample: {
+  frames: number;
+  audioDecoded: number;
+  audioTracks: number;
+}): boolean {
+  return sample.frames >= 15 && sample.audioDecoded === 0 && sample.audioTracks === 0;
+}
+
 /** Параметры контроллера от мобильного UI (mobile.ts). */
 export interface MobileVideoDeps {
   /** строка статуса внизу экрана (note в mobile.ts) */
@@ -156,6 +169,36 @@ export function createMobileVideo(deps: MobileVideoDeps) {
       deps.note(error);
     });
     video!.src = mobileVideoUrl(file.path);
+    // Звук дорожки, которую WebView не декодирует (типичные «киношные»
+    // AC-3/DTS — duopulse-304): картинка играет, тишина. На мобильной ветке
+    // нет ffmpeg для конвертации (десктоп чинит сам) — честная подсказка
+    // вместо молчаливой тишины. Один замер через 2,5 с после старта:
+    // кадры идут (движок декодирует видео), аудио — ни байта, дорожек нет.
+    const counters = video as unknown as {
+      webkitDecodedFrameCount?: number;
+      webkitAudioDecodedByteCount?: number;
+      audioTracks?: { length: number };
+    };
+    video!.addEventListener(
+      "playing",
+      () => {
+        window.setTimeout(() => {
+          if (!video) return;
+          if (
+            videoSoundProblem({
+              frames: counters.webkitDecodedFrameCount ?? 1,
+              audioDecoded: counters.webkitAudioDecodedByteCount ?? 1,
+              audioTracks: counters.audioTracks?.length ?? 1,
+            })
+          ) {
+            deps.note(
+              t("Звука нет: дорожка не поддержана плеером (AC-3/DTS?) или её нет в файле."),
+            );
+          }
+        }, 2500);
+      },
+      { once: true },
+    );
     deps.note(t("Видео «{name}» открыто.", { name }));
   }
 

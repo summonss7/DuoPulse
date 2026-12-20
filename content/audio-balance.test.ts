@@ -119,4 +119,12 @@ describe("safeSrcForHook", () => {
   it("явный crossOrigin — страница обещала CORS, кросс-домен разрешён", () => {
     expect(safeSrcForHook({ currentSrc: "https://cdn.other.com/f.mp4", crossOrigin: "anonymous" }, origin)).toBe(true);
   });
+  it("file://-документ: WebAudio считает file-медиу cross-origin (taint — duopulse-304), хук занулял бы звук — не цепляем", () => {
+    expect(safeSrcForHook({ currentSrc: "file:///D:/фильм.mkv" }, "file://")).toBe(false);
+    expect(
+      safeSrcForHook({ currentSrc: "file:///D:/фильм.mkv", crossOrigin: "anonymous" }, "file://"),
+    ).toBe(false);
+    // http-видео из file-страницы тем более не same-origin
+    expect(safeSrcForHook({ currentSrc: "https://cdn.site/f.mp4" }, "file://")).toBe(false);
+  });
 });

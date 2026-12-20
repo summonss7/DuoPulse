@@ -468,6 +468,10 @@ impl TabManager {
         // материализуются только ленивые вкладки восстановленной сессии —
         // инкогнито туда не попадает (не сохраняется, карточка 096)
         self.spawn_webview(app, id, &parsed, internal, false)?;
+        // Звук локального видео (duopulse-304): стартовый файл из argv —
+        // тоже file://-видео (ленивая первая вкладка жива этим путём,
+        // spawn_tab её не видит); AC-3/DTS чиним конвертацией дорожки.
+        crate::video_sound::note_opened(app, id, &parsed, false);
         {
             let mut st = self.state.lock().expect("tabs: лок не отравлен");
             // lazy уже снят заявкой; webview создан — фиксируем окончательно
@@ -1080,6 +1084,11 @@ impl TabManager {
 
         self.spawn_webview(app, &id, &parsed, internal.is_some(), incognito)?;
         self.apply_visibility(app);
+        // Звук локального видео (duopulse-304): AC-3/DTS движок не декодирует,
+        // файл играет немой картинкой — фоново чиним дорожку (ffmpeg) и
+        // перезагружаем вкладку на починенную копию; статус — плашка
+        // duopulse-audio-fix. Не-видео и попапы уходят сразу.
+        crate::video_sound::note_opened(app, &id, &parsed, popup);
         if !activate {
             // Создание webview может перехватить фокус — возвращаем его
             // активной (прежней) вкладке: пользователь продолжает её читать.

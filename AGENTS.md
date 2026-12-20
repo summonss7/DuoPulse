@@ -997,6 +997,31 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   PID. Результат — e2e/page/image-open-last-run.json (gitignore,
   рантайм-артефакт). Чистка — деревом: taskkill /T (грабли 239).
 
+- `e2e/page/local-video-sound-smoke.mjs` — стенд ЗВУКА ЛОКАЛЬНОГО ВИДЕО
+  (карточка duopulse-304, жалоба «браузер открывает видео, а звука нет»):
+  движок не декодирует AC-3/E-AC-3/DTS/TrueHD — «киношный» файл играл
+  молчаливой картинкой; Core (video_sound.rs) пробит ffprobe, конвертирует
+  звук в AAC ffmpeg'ом (видео копией) и перезагружает вкладку на починенную
+  копию profile/video-audiofix (кэш ≤4, повторное открытие — из кэша без
+  конвертации), статус — плашка duopulse-audio-fix (content/video-sound.ts);
+  второй баг карточки — хук аудио-баланса «Применять к видео» (duopulse-270)
+  цеплял file://-видео, а WebAudio считает file-медиу cross-origin
+  (createMediaElementSource молчал,SecurityError на captureStream) — хук
+  занулял звук ВСЕГО локального видео при включённой настройке; теперь
+  safeSrcForHook file:// не пропускает (тесты + проверка B3 стенда). debug-exe
+  + CDP (порт 9248, env DUOPULSE_CDP_PORT) + argv-ассоциация (стартовый файл —
+  ЛЕНИВАЯ первая вкладка: spawn_tab хук НЕ видит её, второй вход — materialize;
+  ловушка второго запуска: если «converting» не поднимается — хук не в том
+  месте). Инструменты ffmpeg/ffprobe стенд КОПИРУЕТ в песочницу профиля из
+  живого (env DP304_TOOLS; иначе приложение докачает 95 МБ). Звук
+  доказывается ffprobe копии (audio=aac, video=h264; слышимость AAC в
+  WebView2 доказана пробником карточки: captureStream RMS). 12 проверок:
+  вкладка file://, модуль бандла жив, фаза converting, перезагрузка на копию,
+  плашка снята, кэш+AAC+видео-копия, AAC-файл не трогается, taint-регресс
+  (hooked=0), кэш-повтор без конвертации, приложение живо. Результат —
+  e2e/page/local-video-sound-last-run.json (gitignore, рантайм-артефакт).
+  Чистка — деревом: taskkill /T (грабли 239).
+
 - `e2e/downloads/page-media-smoke.mjs` — стенд ПРЯМОГО ПУТИ ЗАГРУЗОК: медиа
   самой страницы минуя yt-dlp (карточка 297, жалоба «попытался скачать фильм —
   ошибка» на mentalist-hdrezka.net: yt-dlp сайт не знает, а плеер

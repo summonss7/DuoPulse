@@ -106,6 +106,7 @@ import { installPageTranslate } from "./page-translate";
 import { installWebappMeta } from "./webapp";
 import { installAppMenu } from "./appmenu";
 import { installAudioBalance } from "./audio-balance";
+import { installVideoSoundFix } from "./video-sound";
 import { installPopupShim } from "./popup-shim";
 import { installSandboxDownloads } from "./sandbox-downloads";
 import { instagramHost, redirectInstagram } from "./instagram-embed";
@@ -152,6 +153,10 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
   // до включения пассивен (звук страниц не трогаем). Ставится и в топ, и во
   // фреймы плееров (embed-агент ниже — только пересылка субтитров).
   installAudioBalance(document, window);
+  // Плашка «чиню звук» локального видео (duopulse-304): file://-медиа-
+  // документ, событие duopulse-audio-fix шлёт Core (video_sound.rs). На
+  // обычных страницах модуль ставит один no-op-слушатель и молчит.
+  installVideoSoundFix(document, window);
   // Компенсация window.open-попапов (duopulse-227): WebView2 гасит не-http
   // попапы, window.open даёт null — кликундеры кино-сайтов падают на
   // document.write и съедают клики пользователей целиком. Ставится и в топ,

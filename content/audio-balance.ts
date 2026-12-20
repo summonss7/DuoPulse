@@ -155,11 +155,16 @@ export function edgeNeedsLowpass(srcCh: number, edge: MatrixEdge): boolean {
 
 /** Безопасен ли элемент для WebAudio-хука: cross-origin медиа без CORS после
  * createMediaElementSource замолкает навсегда — берём только blob:/data:
- * (MSE YouTube), same-origin или явный crossOrigin. */
+ * (MSE YouTube), same-origin или явный crossOrigin. file://-медиа — тоже
+ * cross-origin для WebAudio ДАЖЕ в file://-документе (запрещённый
+ * captureStream, граф от createMediaElementSource молчит — duopulse-304):
+ * хук занулял звук локальных видео при включённой настройке «Применять
+ * к видео». Не цепляем — звук остаётся бит-точным путём элемента. */
 export function safeSrcForHook(
   el: { currentSrc?: string; src?: string; crossOrigin?: string | null },
   origin: string,
 ): boolean {
+  if (origin.startsWith("file:")) return false;
   if (el.crossOrigin) return true;
   const url = el.currentSrc || el.src || "";
   if (!url) return false; // без src не цепляем: источник появится позже —

@@ -77,6 +77,7 @@ mod updater;
 // «Просмотреть код страницы» (duopulse-301): хранилище исходников + скрипт
 // сбора в странице; просмотрщик — duopulse://viewsource?id=<N>.
 mod viewsource;
+mod video_sound;
 // Геометрия главного окна (duopulse-271, п.4): размер/позиция/развёрнутость
 // переживают закрытие — profile/window.json, чистые функции + память сессии.
 mod window_state;

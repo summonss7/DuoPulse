@@ -701,6 +701,7 @@ export const dict: Record<string, string> = {
   "PDF не открыт: нет доступа к файлу. Откройте файл ещё раз из проводника.": "PDF nu s-a deschis: nu există acces la fișier. Deschideți fișierul încă o dată din managerul de fișiere.",
   "PDF не открылся: {error}": "PDF nu s-a deschis: {error}",
   "Видео «{name}» открыто.": "Videoclipul „{name}” a fost deschis.",
+  "Звука нет: дорожка не поддержана плеером (AC-3/DTS?) или её нет в файле.": "Fără sunet: pista audio nu este suportată de player (AC-3/DTS?) sau lipsește din fișier.",
   "Видео не открылось: {error}": "Videoclipul nu s-a deschis: {error}",
   "Видео не открыто: нет доступа к файлу. Откройте файл ещё раз из проводника.": "Videoclipul nu s-a deschis: nu există acces la fișier. Deschideți fișierul încă o dată din managerul de fișiere.",
   "Изображение «{name}» открыто.": "Imaginea „{name}” a fost deschisă.",

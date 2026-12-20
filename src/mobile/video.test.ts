@@ -3,7 +3,7 @@
 // кодируются), маркеры busy/noperm — общие с PDF (pdf.ts, их тесты там).
 import { describe, expect, it } from "vitest";
 import { isBusyError, isNoPermError } from "./pdf";
-import { mobileVideoUrl } from "./video";
+import { mobileVideoUrl, videoSoundProblem } from "./video";
 
 describe("mobileVideoUrl", () => {
   it("кодирует путь целиком в один сегмент", () => {
@@ -34,5 +34,18 @@ describe("маркеры мобильного take (общие с PDF)", () => {
   it("noperm распознаётся", () => {
     expect(isNoPermError("noperm: нет доступа к файлу")).toBe(true);
     expect(isNoPermError("busy: …")).toBe(false);
+  });
+});
+
+describe("videoSoundProblem (duopulse-304: дорожка не декодируется)", () => {
+  it("кадры идут, аудио ни байта, дорожек нет — подсказка", () => {
+    expect(videoSoundProblem({ frames: 60, audioDecoded: 0, audioTracks: 0 })).toBe(true);
+  });
+  it("живой звук и ранний замер — без подсказки (нет ложных плашек)", () => {
+    expect(videoSoundProblem({ frames: 60, audioDecoded: 32000, audioTracks: 1 })).toBe(false);
+    expect(videoSoundProblem({ frames: 5, audioDecoded: 0, audioTracks: 0 })).toBe(false);
+  });
+  it("счётчики API недоступны (undefined) — молчим, а не пугаем", () => {
+    expect(videoSoundProblem({ frames: NaN, audioDecoded: NaN, audioTracks: NaN })).toBe(false);
   });
 });
