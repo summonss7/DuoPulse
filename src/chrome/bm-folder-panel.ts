@@ -58,7 +58,7 @@ import {
   folderPlacement,
 } from "./bmbar";
 import { canGroupMoveTo } from "./groups-tree";
-import { beginInlineRename } from "./bm-rename";
+import { beginInlineRename, bmSaveError } from "./bm-rename";
 import { closePanel } from "./panel-window";
 import { onOverlayMenuAction, openOverlayMenu } from "./overlay-menu";
 import { t } from "../i18n";
@@ -287,12 +287,14 @@ async function createSection(): Promise<void> {
             .then(renderPanel)
             .catch((e2) => {
               err(e2);
+              bmSaveError(e2); // duopulse-303: тихий откат правки — видимо
               void renderPanel();
             });
         },
       });
   } catch (e) {
     err(e);
+    bmSaveError(e); // duopulse-303: тихий провал — видимо
     await renderPanel();
   }
 }
@@ -340,6 +342,7 @@ export function initBmFolderPanel(): void {
               .then(renderPanel)
               .catch((e2) => {
                 err(e2);
+                bmSaveError(e2); // duopulse-303: тихий откат правки — видимо
                 void renderPanel();
               });
           },
@@ -388,6 +391,7 @@ export function initBmFolderPanel(): void {
             .then(renderPanel)
             .catch((e2) => {
               err(e2);
+              bmSaveError(e2); // duopulse-303: тихий откат правки — видимо
               void renderPanel();
             });
         },

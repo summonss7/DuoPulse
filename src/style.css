@@ -813,6 +813,28 @@ body {
   width: auto;
 }
 
+/* duopulse-303: транзиентная плашка ошибки сохранения имени (дубль и т.п.
+   прежде падал только в консоль — правка молча отменялась); тон .mgr-error */
+.bm-save-error {
+  position: fixed;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  max-width: min(92vw, 560px);
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--err) 14%, var(--bg-elevated));
+  border: 1px solid var(--err);
+  color: var(--err);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  z-index: 60;
+}
+.bm-save-error[hidden] {
+  display: none; /* ловушка панелей: display перебивает hidden */
+}
+
 /* --- Меню папки закладок (панель-webview bmfolder, duopulse-147):
        строки-закладки с бейджами-доменами, подгруппы, хлебная крошка;
        drag&drop внутри папки — маркеры как на строке. Класс .bm-menu, НЕ

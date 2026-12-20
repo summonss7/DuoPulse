@@ -779,6 +779,7 @@ export const dict: Record<string, string> = {
   "Новая группа…": "Nová skupina…",
   "Создать раздел…": "Nová sekcia…",
   "Новый раздел": "Nová sekcia",
+  "Не сохранено: {error}": "Neuložené: {error}",
   "Создать раздел": "Vytvoriť sekciu",
   "Новое имя группы": "Nový názov skupiny",
   "Новое название": "Nový názov",

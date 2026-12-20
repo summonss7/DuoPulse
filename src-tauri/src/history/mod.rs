@@ -3809,6 +3809,24 @@ mod tests {
         assert_eq!(marks[0].groups[0].name, "Избранное");
     }
 
+    /// duopulse-303 (пожелание Артёма: «в названии раздела два символа не
+    /// пропускает, минимум три хочет — мне надо иногда даже один»): валидация
+    /// имени группы НЕ ограничивает длину снизу — 1–2 символа допустимы,
+    /// режутся только пустота и дубль. Регрессионная фиксация способности.
+    #[test]
+    fn group_short_names_allowed() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        let ya = store.group_add("Я", None).unwrap();
+        let ab = store.group_add("ab", None).unwrap();
+        assert_eq!(ya.name, "Я");
+        store.group_rename(ab.id, "1").unwrap();
+        let names: Vec<String> = store.group_list().unwrap().into_iter().map(|g| g.name).collect();
+        assert!(names.contains(&"Я".to_string()) && names.contains(&"1".to_string()));
+        // короткие имена равноправны в проверке дублей: «Я» уже есть
+        let dup = store.group_add("Я", None).unwrap_err();
+        assert!(dup.contains("уже есть"), "{dup}");
+    }
+
     /// CRUD групп + членства: создание/переименование/удаление, дубликаты
     /// имён, защита группы по умолчанию, множественные членства, «без группы».
     #[test]

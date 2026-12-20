@@ -650,6 +650,25 @@ describe("MobileBookmarks: лист-ввод вместо инлайн (duopulse
     inst.closeView();
   });
 
+  it("имя группы из 1–2 символов сохраняется (duopulse-303: «мне надо иногда даже один»)", async () => {
+    const { inst, api } = make();
+    await inst.openView();
+    const plus = [...document.querySelectorAll<HTMLElement>(".m-bm-chip")].find(
+      (c) => c.textContent === "+",
+    )!;
+    plus.dispatchEvent(new Event("click", { bubbles: true }));
+    const input = document.querySelector<HTMLInputElement>(".m-sheet-input")!;
+    input.value = "1"; // короткое имя — равноправно, минимумов длины нет
+    const create = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find(
+      (b) => b.textContent === "Создать группу",
+    )!;
+    create.dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    expect(api.history.groupAdd).toHaveBeenCalledWith({ name: "1", parentId: null });
+    expect(document.querySelector(".m-sheet-input")).toBeNull();
+    inst.closeView();
+  });
+
   it("пустое имя закладки сохраняется — иконка без имени, как на Windows (duopulse-271)", async () => {
     const { inst, api } = make();
     await inst.openView();

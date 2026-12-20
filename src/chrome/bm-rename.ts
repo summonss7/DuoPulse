@@ -6,6 +6,30 @@
 // Chrome (больше закладок влезает в строку); папка без имени не ищется.
 // Модуль чистый от транспорта — используется строкой (bmbar.ts) и панелью
 // папки (bm-folder-panel.ts).
+import { t } from "../i18n";
+
+/** Транзиентная плашка ошибки сохранения имени (duopulse-303): правки имени
+ *  на строке и в панели папок падали ТИХО (только console) — пользователь
+ *  видел лишь «имя вернулось прежним» без причины (типичный случай — дубль
+ *  короткого имени раздела: «группа «Ю» уже есть»). Показывает текст ошибки
+ *  Core плашкой внизу хрома, гаснет сама через 6 с; повтор — обновляет её. */
+let bmSaveErrorTimer = 0;
+export function bmSaveError(e: unknown): void {
+  let el = document.querySelector<HTMLElement>(".bm-save-error");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "bm-save-error";
+    el.setAttribute("role", "alert");
+    document.body.append(el);
+  }
+  el.textContent = t("Не сохранено: {error}", { error: String(e) });
+  el.hidden = false;
+  clearTimeout(bmSaveErrorTimer);
+  bmSaveErrorTimer = window.setTimeout(() => {
+    el.hidden = true;
+  }, 6000);
+}
+
 export interface InlineRenameOpts {
   /** Контейнер: кнопка-чип/папка на строке или строка панели папки. */
   host: HTMLElement;

@@ -48,7 +48,7 @@ import type { BookmarkGroupInfo, HistoryBookmark } from "../bridge";
 import { groupTreeOrder, canGroupMoveTo } from "./groups-tree";
 import { openPanel, closePanel } from "./panel-window";
 import { openOverlayMenu, onOverlayMenuAction } from "./overlay-menu";
-import { beginInlineRename } from "./bm-rename";
+import { beginInlineRename, bmSaveError } from "./bm-rename";
 import { t } from "../i18n";
 
 const err = (e: unknown): void => console.error("bmbar:", e);
@@ -1010,6 +1010,7 @@ function createGroupFromBar(): void {
       beginFolderRename(g.id);
     } catch (e) {
       err(e);
+      bmSaveError(e); // duopulse-303: тихий откат правки — видимо
       void refreshBmBar();
     }
   })();
@@ -1047,6 +1048,7 @@ function beginChipRename(url: string): void {
         .then(refreshBmBar)
         .catch((e) => {
           err(e);
+          bmSaveError(e); // duopulse-303: тихий откат правки — видимо
           void refreshBmBar();
         });
     },
@@ -1070,6 +1072,7 @@ function beginFolderRename(id: number): void {
         .then(refreshBmBar)
         .catch((e) => {
           err(e);
+          bmSaveError(e); // duopulse-303: тихий откат правки — видимо
           void refreshBmBar();
         });
     },
