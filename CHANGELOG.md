@@ -10706,4 +10706,4 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
   (снапшот shown/mode=response, скриншоты %TEMP%/duopulse-301-*.png). Релизы обеих платформ —
   в этом же сеансе (duopulse-120): npm run release (1.1.44), scripts/android-build.sh release,
   node scripts/release.mjs --publish-only (страховочная перепубликация).
-- Коммит: см. ниже (docs-коммитом дописан хеш).
+- Коммит: fd5bf22 feat(desktop): duopulse-301 — «Просмотреть код страницы» правой кнопкой: пункт контекстного меню + вкладка-просмотрщик duopulse://viewsource (сбор исходника ответом сервера/снимком DOM, слоты по id); стенд e2e 11 проверок; 1.1.44
