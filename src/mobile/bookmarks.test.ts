@@ -7,6 +7,8 @@
 // @vitest-environment happy-dom
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(true),
@@ -779,5 +781,144 @@ describe("MobileBookmarks: long-press закладки в виде папки (d
     expect(opened).toEqual(["https://tide.example/"]);
     expect(document.querySelector(".m-sheet-item")).toBeNull(); // лист закрыт
     inst.closeView();
+  });
+});
+
+// ── duopulse-309: шит выбора раздела — дерево и прокрутка (жалоба «в окне
+// выбора папки для закладок нет скроллинга — вниз не пройти и в нужный раздел
+// не добавить; вложенность папок есть, но не видно, что к чему относится»).
+// Прежде группы лежали прямо в листе без потолка высоты (длинное дерево
+// уходило за верх экрана), вложенность — текстовым префиксом «· ». Геометрию
+// и прокрутку CSS happy-dom не считает — сверяем структуру дерева, разметку
+// направляющих и сами правила mobile.css (та же геометрия, что у нативного
+// шита оверлея — PickGuides в MobileWebHelper).
+describe("MobileBookmarks: шит выбора раздела — дерево и прокрутка (duopulse-309)", () => {
+  const g309 = (id: number, name: string, parentId: number | null, position: number, depth: number) => ({
+    id,
+    name,
+    parentId,
+    position,
+    depth,
+    count: 0,
+    sortBy: "manual",
+    isDefault: false,
+  });
+  // Избранное → Языки → Английский → Сериалы; Немецкий — брат Английского; Музыка
+  const groups309 = [
+    { id: 1, name: "Избранное", position: 0, sortBy: "manual", isDefault: true, count: 0, parentId: null, depth: 1 },
+    g309(2, "Языки", null, 1, 1),
+    g309(3, "Английский", 2, 0, 2),
+    g309(4, "Сериалы", 3, 0, 3),
+    g309(5, "Немецкий", 2, 1, 2),
+    g309(6, "Музыка", null, 2, 1),
+  ];
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    localStorage.clear();
+    document.body.innerHTML = `
+      <div id="mobile">
+        <div id="mUrlrow"><input id="mOmnibox"><button id="mGo"></button></div>
+        <main class="m-content">
+          <section id="mStart"><p class="m-hint"></p></section>
+        </main>
+      </div>`;
+  });
+
+  const openPicker = async () => {
+    const api = {
+      history: {
+        groupList: vi.fn().mockResolvedValue({ groups: groups309 }),
+        bookmarkList: vi.fn().mockResolvedValue({ bookmarks: [], total: 0 }),
+        bookmarkAdd: vi.fn().mockResolvedValue(undefined),
+      },
+    };
+    const inst = new MobileBookmarks(
+      { currentVideo: () => ({ url: "https://dp309.example/", title: "DP309" }), open: () => {}, note: () => {} },
+      api as unknown as ConstructorParameters<typeof MobileBookmarks>[1],
+    );
+    await (inst as unknown as { onStar: () => Promise<void> }).onStar();
+    await settle();
+    return { inst, api };
+  };
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-group")];
+  /** Направляющие строки: класс (v — вертикаль под предком, t — «├», e — «└») @ left. */
+  const marks = (b: Element) =>
+    [...b.querySelectorAll<HTMLElement>(".m-tree > i")].map((i) => `${i.className || "v"}@${i.style.left}`);
+
+  it("группы — в прокручиваемом .m-sheet-scroll, «Новая группа…» вне прокрутки", async () => {
+    const { inst } = await openPicker();
+    const scroll = document.querySelector(".m-sheet-scroll");
+    expect(scroll).not.toBeNull();
+    expect(scroll!.querySelectorAll(".m-sheet-group")).toHaveLength(6);
+    const newG = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet-item")].find(
+      (b) => b.textContent === "Новая группа…",
+    )!;
+    expect(newG.parentElement).toBe(document.querySelector(".m-sheet")); // закреплена вне списка
+    inst.closeView();
+  });
+
+  it("вложенность — не текстом: имена без «· », отступ по data-depth, путь в aria-label", async () => {
+    const { inst } = await openPicker();
+    expect(rows().map((b) => b.textContent)).toEqual([
+      "Избранное (по умолчанию)",
+      "Языки",
+      "Английский",
+      "Сериалы",
+      "Немецкий",
+      "Музыка",
+    ]);
+    expect(rows().map((b) => b.dataset.depth)).toEqual(["1", "1", "2", "3", "2", "1"]);
+    expect(rows()[3].style.getPropertyValue("--d")).toBe("3");
+    expect(rows()[3].getAttribute("aria-label")).toBe("Языки › Английский › Сериалы");
+    expect(rows()[0].getAttribute("aria-label")).toContain("(по умолчанию)"); // пометка — акцентом (.m-sheet-badge)
+    expect(rows()[0].querySelector(".m-sheet-badge")?.textContent).toBe(" (по умолчанию)");
+    expect(rows()[0].dataset.default).toBe("");
+    inst.closeView();
+  });
+
+  it("направляющие: «├» — колонка детей тянется дальше, «└» — последний; вертикаль под предком с детьми ниже", async () => {
+    const { inst } = await openPicker();
+    const m = rows().map(marks);
+    expect(m[0]).toEqual([]); // Избранное — корень
+    expect(m[1]).toEqual([]); // Языки — корень
+    expect(m[2]).toEqual(["t@7px"]); // Английский: ниже брат Немецкий
+    expect(m[3]).toEqual(["v@7px", "e@25px"]); // Сериалы: под Языками ещё Немецкий; у Английского детей больше нет
+    expect(m[4]).toEqual(["e@7px"]); // Немецкий: последний у Языки (Музыка — дядя, не брат)
+    expect(m[5]).toEqual([]); // Музыка — корень
+    inst.closeView();
+  });
+
+  it("выбор вложенной строки — закладка в ЕЁ группе, лист закрыт", async () => {
+    const { inst, api } = await openPicker();
+    rows()[3].dispatchEvent(new Event("click", { bubbles: true }));
+    await settle();
+    expect(api.history.bookmarkAdd).toHaveBeenCalledWith({
+      url: "https://dp309.example/",
+      title: "DP309",
+      groupId: 4,
+    });
+    expect(document.querySelector(".m-sheet-scroll")).toBeNull();
+    inst.closeView();
+  });
+
+  it("CSS: список прокручивается внутри листа с потолком высоты; отступ и направляющие — по --d", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/mobile/mobile.css"), "utf8").replace(/\r/g, "");
+    expect(css).toMatch(/\n\.m-sheet \{[^}]*max-height:\s*calc\(100%[^}]*\}/); // потолок листа
+    expect(css).toMatch(/\n\.m-sheet-scroll \{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/);
+    // строки — несжимаемые: иначе flex плющит их в высоту листа вместо прокрутки
+    expect(css).toMatch(/\n\.m-sheet-scroll > \* \{[^}]*flex-shrink:\s*0/);
+    expect(css).toMatch(/\n\.m-sheet-scroll \{[^}]*max-height:\s*50vh/); // потолок листа — как у нативного шита
+    expect(css).not.toMatch(/\n\.m-sheet-group \{[^}]*overflow:\s*hidden/); // обрезка — только у .m-sheet-name
+    expect(css).toMatch(/\n\.m-sheet-name \{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis/);
+    expect(css).toMatch(
+      /\n\.m-sheet-group \{[^}]*padding-left:\s*calc\(14px \+ 30px \+ \(var\(--d\) - 1\) \* var\(--tree-step\)\)/,
+    );
+    expect(css).toMatch(/\n\.m-tree \{[^}]*width:\s*calc\(\(var\(--d\) - 1\) \* var\(--tree-step\)\)/);
+    expect(css).toMatch(/\n\.m-tree > i\.e \{[^}]*bottom:\s*50%/); // «└» — до середины строки
+    expect(css).toMatch(/\n\.m-tree \{[^}]*top:\s*-2px/); // заход в gap строк — вертикали не рвутся
+    expect(css).toMatch(/\n\.m-tree > i\.t::after \{[^}]*top:\s*calc\(50% \+ 0\.25px\)/);
+    expect(css).toMatch(/\n\.m-tree > i\.e::after \{[^}]*top:\s*calc\(100% - 0\.75px\)/);
+    expect(css).toMatch(/\.m-sheet-group\[data-default\]::before \{\s*background-image:/); // звезда у дефолта
   });
 });

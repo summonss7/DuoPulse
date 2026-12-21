@@ -1180,6 +1180,118 @@ body.m-bm-dragging {
   background: var(--hover-neutral);
 }
 
+/* duopulse-309: шит выбора раздела — дерево настоящим деревом (прежде
+   вложенность — текстовый префикс «· »): отступ по глубине (--d), направляющие
+   под родителями (.m-tree — геометрия как у нативного шита оверлея), иконка
+   папки / звезды дефолтного раздела. Длинное дерево прокручивается внутри
+   листа (.m-sheet-scroll), «Новая группа…» остаётся вне прокрутки; потолок
+   высоты листа — прежде список уходил за верх экрана без прокрутки. */
+.m-sheet {
+  max-height: calc(100% - 8px - env(safe-area-inset-bottom));
+}
+
+.m-sheet-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  max-height: 50vh; /* потолок как у нативного шита оверлея — лист не съедает экран */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* строки — несжимаемые: длинное дерево прокручивается, а не плющится
+   (flex-shrink сжимал их в высоту листа — поймано живым пробником) */
+.m-sheet-scroll > * {
+  flex-shrink: 0;
+}
+
+.m-sheet-group {
+  --tree-step: 18px;
+  --tree-line: rgba(157, 177, 208, 0.5);
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-left: calc(14px + 30px + (var(--d) - 1) * var(--tree-step));
+}
+
+/* имя — во внутреннем span: обрезка строки с overflow:hidden делала её
+   сжимаемой как flex-элемент (поймано живым пробником) */
+.m-sheet-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-sheet-group::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(14px + (var(--d) - 1) * var(--tree-step));
+  width: 20px;
+  height: 20px;
+  margin-top: -10px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%239db1d0' d='M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+.m-sheet-group[data-default]::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BDFE4F' d='M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z'/%3E%3C/svg%3E");
+}
+
+.m-sheet-group:not([data-depth="1"]) {
+  color: color-mix(in srgb, var(--text-primary) 84%, var(--bg-elevated));
+  font-size: 15px;
+}
+
+.m-sheet-group .m-sheet-badge {
+  color: var(--accent-neon);
+  font-size: 13px;
+}
+
+.m-tree {
+  position: absolute;
+  /* заходит в промежуток между строками (gap) — вертикали не рвутся */
+  top: -2px;
+  bottom: 0;
+  left: 14px;
+  width: calc((var(--d) - 1) * var(--tree-step));
+  pointer-events: none;
+}
+
+.m-tree > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--tree-line);
+}
+
+/* «└» — последний у родителя: вертикаль до середины строки; «├» — вниз до
+   следующего брата (средняя точка сдвинута на 2px захода вверх) */
+.m-tree > i.e {
+  bottom: 50%;
+}
+
+.m-tree > i::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: var(--tree-line);
+}
+
+.m-tree > i.t::after {
+  top: calc(50% + 0.25px);
+}
+
+.m-tree > i.e::after {
+  top: calc(100% - 0.75px);
+}
+
 .m-sheet-new {
   color: var(--accent-neon);
 }

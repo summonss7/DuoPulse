@@ -9,6 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -19,7 +23,10 @@ import android.content.pm.PackageManager
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.SpannableString
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.Log
 import android.util.TypedValue
@@ -40,6 +47,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.net.URLEncoder
@@ -1033,11 +1041,116 @@ object MobileWebHelper {
     ).show()
   }
 
+  /** Строка дерева шита: группа + глубина (1 — корень). */
+  private class PickRow(val id: Long, val name: String, val depth: Int, val isDefault: Boolean)
+
+  /** Колонка детей уровня l (1 — корень; l = depth − 1 строки — её собственный
+   *  уголок) тянется и через строку i (duopulse-309): после строки у предка
+   *  этого уровня есть ещё ребёнок. Первый более поздний пункт с глубиной
+   *  ≤ l + 1 — его и смотрим: равен l + 1 — ветка продолжается («├»),
+   *  мельче — закрылась («└»). */
+  private fun pickGuideContinues(rows: List<PickRow>, i: Int, l: Int): Boolean {
+    for (j in i + 1 until rows.size) {
+      val d = rows[j].depth
+      if (d <= l + 1) return d == l + 1
+    }
+    return false
+  }
+
+  /** Пометка дефолтного раздела: текст тот же, что у DOM-шита ветки и прежде
+   *  ({name} (по умолчанию) — по нему шит находят стенды 290/294/307), но
+   *  акцентом и мельче имени (duopulse-309). */
+  private fun pickDefaultLabel(name: String): CharSequence {
+    val s = SpannableString("$name (по умолчанию)")
+    val a = name.length
+    s.setSpan(ForegroundColorSpan(Color.argb(200, 189, 254, 79)), a, s.length,
+      Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    s.setSpan(RelativeSizeSpan(0.78f), a, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    return s
+  }
+
+  /** Иконка строки дерева (duopulse-309): залитая звезда у дефолтного
+   *  раздела (ею и закладаем — ☆ шапки), папка — у остальных. Canvas без
+   *  ресурсов: папка — скруглённые корпус и язычок. */
+  private class PickIcon(context: Context, private val star: Boolean) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onDraw(c: Canvas) {
+      val w = width.toFloat()
+      val h = height.toFloat()
+      if (w <= 0f || h <= 0f) return
+      if (star) {
+        paint.color = Color.parseColor("#BDFE4F") // --accent-neon
+        val cx = w / 2f
+        val cy = h / 2f
+        val ro = minOf(w, h) / 2f
+        path.reset()
+        for (k in 0 until 10) {
+          val ang = Math.toRadians(-90.0 + 36.0 * k) // первый луч — вверх
+          val r = if (k % 2 == 0) ro else ro * 0.46f
+          val x = cx + r * Math.cos(ang).toFloat()
+          val y = cy + r * Math.sin(ang).toFloat()
+          if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        c.drawPath(path, paint)
+        return
+      }
+      val r = minOf(w, h) * 0.2f
+      paint.color = Color.parseColor("#c6d2e6") // язычок — светлее корпуса
+      path.reset()
+      path.addRoundRect(RectF(0f, 0f, w * 0.52f, h * 0.64f), r * 0.7f, r * 0.7f, Path.Direction.CW)
+      c.drawPath(path, paint)
+      paint.color = Color.parseColor("#9db1d0")
+      path.reset()
+      path.addRoundRect(RectF(0f, h * 0.22f, w, h), r, r, Path.Direction.CW)
+      c.drawPath(path, paint)
+    }
+  }
+
+  /** Левая колонка строки дерева (duopulse-309): направляющие вложенности —
+   *  вертикали под предками, у которых есть ещё дети ниже (cont), и уголок
+   *  своей строки («├» с братом ниже, «└» — последний). Отступ — настоящая
+   *  ширина колонки (step на уровень), линии — оттенок иконки папки. */
+  private class PickGuides(context: Context, private val step: Int, off: Int,
+    private val cont: BooleanArray, private val last: Boolean) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.argb(125, 157, 177, 208)
+      strokeWidth = context.resources.displayMetrics.density * 1.5f
+    }
+    private val x0 = off + paint.strokeWidth / 2f
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onDraw(c: Canvas) {
+      val h = height.toFloat()
+      val cy = h / 2f
+      for (k in cont.indices) {
+        if (cont[k]) c.drawLine(x0 + k * step, 0f, x0 + k * step, h, paint)
+      }
+      val x = x0 + cont.size * step
+      c.drawLine(x, 0f, x, if (last) cy else h, paint)
+      c.drawLine(x, cy, width.toFloat(), cy, paint)
+    }
+  }
+
   /** Нативный нижний лист выбора РАЗДЕЛА новой закладки (duopulse-307):
-   *  список групп в порядке дерева (подгруппы — с отступом, по умолчанию —
-   *  с пометкой) и «Новая группа…» с диалогом ввода; что закладаем —
-   *  заголовок страницы и адрес (duopulse-187, как мини-меню десктопа).
-   *  Стиль — m-sheet мобильной ветки (лист аккаунтов duopulse-166). */
+   *  что закладаем — заголовок страницы и адрес (duopulse-187, как мини-меню
+   *  десктопа), дерево групп, «Новая группа…» с диалогом ввода; пометка
+   *  дефолта — как DOM-шит ветки ({name} (по умолчанию)). Стиль — m-sheet
+   *  мобильной ветки (лист аккаунтов duopulse-166).
+   *
+   *  duopulse-309 (жалоба «нет скроллинга — вниз не пройти и в нужный раздел
+   *  не добавить; вложенность не видно, что к чему относится»): список был
+   *  плоским LinearLayout — длинное дерево обрезалось кромкой экрана, нижние
+   *  группы и «Новая группа…» были недостижимы; вложенность — текстовым
+   *  префиксом «· ». Теперь строки дерева — в ScrollView с потолком высоты
+   *  (шапка и «Новая группа…» закреплены, до низа дерева — прокруткой, лист
+   *  поднят над системной панелью), дерево — направляющими под родителями
+   *  (│ ├ └), иконкой папки/звезды и отступом по глубине. */
   private fun showBookmarkPicker(act: MainActivity, url: String, title: String) {
     bmPickSheet?.dismiss()
     val wv = webView ?: return
@@ -1046,13 +1159,19 @@ object MobileWebHelper {
       Toast.makeText(act, "Закладки недоступны", Toast.LENGTH_SHORT).show()
       return
     }
-    val groups = try {
-      org.json.JSONArray(raw)
+    val rows = try {
+      val arr = org.json.JSONArray(raw)
+      (0 until arr.length()).map { i ->
+        val g = arr.getJSONObject(i)
+        PickRow(g.getLong("id"), g.getString("name"),
+          g.optInt("depth", 1).coerceIn(1, 9), g.optBoolean("isDefault", false))
+      }
     } catch (e: Exception) {
       Log.w("DuoPulseWeb", "bookmarks-picker: битый JSON групп ($e)")
       return
     }
-    val dp = { v: Int -> (v * act.resources.displayMetrics.density).toInt() }
+    val dm = act.resources.displayMetrics
+    val dp = { v: Int -> (v * dm.density).toInt() }
     val ripple = TypedValue().let {
       act.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
       it.resourceId
@@ -1060,7 +1179,12 @@ object MobileWebHelper {
 
     val list = LinearLayout(act)
     list.orientation = LinearLayout.VERTICAL
-    list.setPadding(dp(8), dp(10), dp(8), dp(12))
+    // duopulse-309: окно шита лежит до физической кромки экрана (оверлей
+    // edge-to-edge) — нижняя строка обязана быть над системной панелью
+    val navBottom = ViewCompat.getRootWindowInsets(wv)
+      ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      ?.bottom ?: 0
+    list.setPadding(dp(8), dp(10), dp(8), dp(12) + navBottom)
     list.background = GradientDrawable().apply {
       cornerRadii = floatArrayOf(
         dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(),
@@ -1070,42 +1194,98 @@ object MobileWebHelper {
     }
     val row = LinearLayout.LayoutParams(
       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    fun divider() {
+      val line = View(act)
+      line.setBackgroundColor(Color.argb(36, 242, 247, 238))
+      list.addView(line, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+        marginStart = dp(12)
+        marginEnd = dp(12)
+      })
+    }
 
-    // что закладаем (duopulse-187: строка-заголовок с именем и адресом)
+    // что закладаем (duopulse-187: строка-заголовок с именем и адресом);
+    // duopulse-309: длинные имя/адрес режутся — шапка не вытесняет список
     val head = TextView(act)
     head.text = title.ifEmpty { url }
     head.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
     head.textSize = 14f
+    head.maxLines = 2
+    head.ellipsize = TextUtils.TruncateAt.END
     head.setPadding(dp(12), dp(4), dp(12), dp(2))
     list.addView(head, row)
     val addr = TextView(act)
     addr.text = url
     addr.setTextColor(Color.parseColor("#8a94a6")) // --text-secondary
     addr.textSize = 12f
-    addr.setPadding(dp(12), 0, dp(12), dp(6))
+    addr.maxLines = 1
+    addr.ellipsize = TextUtils.TruncateAt.MIDDLE
+    addr.setPadding(dp(12), 0, dp(12), dp(8))
     list.addView(addr, row)
+    divider()
 
-    for (i in 0 until groups.length()) {
-      val g = groups.getJSONObject(i)
-      val name = g.getString("name")
-      val gid = g.getLong("id")
-      val item = TextView(act)
-      // отступ подгрупп (duopulse-151: глубина дерева), пометка дефолта —
-      // как DOM-шит ветки ({name} (по умолчанию))
-      item.text = (if (g.optInt("depth", 1) > 1) "· ".repeat(g.optInt("depth", 1) - 1) else "") +
-        name + (if (g.optBoolean("isDefault", false)) " (по умолчанию)" else "")
-      item.setTextColor(Color.parseColor("#F2F7EE"))
-      item.textSize = 16f
+    // дерево групп: отступ и направляющие — геометрией строки (duopulse-309;
+    // duopulse-151: глубина дерева), а не текстом; content-desc — путь к
+    // разделу (TalkBack и стенды читают вложенность, а не отступ на глаз)
+    val column = LinearLayout(act)
+    column.orientation = LinearLayout.VERTICAL
+    val step = dp(22)
+    val path = ArrayList<String>(9)
+    for ((i, r) in rows.withIndex()) {
+      while (path.size >= r.depth) path.removeAt(path.size - 1)
+      path.add(r.name)
+      val item = LinearLayout(act)
+      item.orientation = LinearLayout.HORIZONTAL
       item.gravity = Gravity.CENTER_VERTICAL
-      item.setPadding(dp(12), dp(13), dp(12), dp(13))
+      item.minimumHeight = dp(48)
+      item.setPadding(dp(12), dp(9), dp(12), dp(9))
       item.setBackgroundResource(ripple)
       item.isClickable = true
+      item.contentDescription = path.joinToString(" › ") + (if (r.isDefault) " (по умолчанию)" else "")
+      if (r.depth > 1) {
+        val cont = BooleanArray(r.depth - 2) { k -> pickGuideContinues(rows, i, k + 1) }
+        item.addView(PickGuides(act, step, dp(7), cont, !pickGuideContinues(rows, i, r.depth - 1)),
+          LinearLayout.LayoutParams(step * (r.depth - 1), LinearLayout.LayoutParams.MATCH_PARENT))
+      }
+      item.addView(PickIcon(act, r.isDefault),
+        LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
+      val label = TextView(act)
+      label.text = if (r.isDefault) pickDefaultLabel(r.name) else r.name
+      label.setTextColor(Color.parseColor(if (r.depth > 1) "#cfd9e4" else "#F2F7EE"))
+      label.textSize = if (r.depth > 1) 15f else 16f
+      label.maxLines = 1
+      label.ellipsize = TextUtils.TruncateAt.END
+      item.addView(label, LinearLayout.LayoutParams(
+        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
       item.setOnClickListener {
         bmPickSheet?.dismiss()
-        bookmarkAdded(act, url, title, name, gid)
+        bookmarkAdded(act, url, title, r.name, r.id)
       }
-      list.addView(item, row)
+      column.addView(item, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
+
+    // duopulse-309: список прокручивается, шапка и «Новая группа…» — вне
+    // прокрутки и всегда на экране (прежде плоский список обрезался кромкой
+    // экрана). Потолок — половина экрана (и не больше «экран − 260 dp»);
+    // короткое дерево лист не растягивает
+    column.measure(
+      View.MeasureSpec.makeMeasureSpec(dm.widthPixels - dp(16), View.MeasureSpec.EXACTLY),
+      View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+    val cap = maxOf(dp(96), minOf(dm.heightPixels / 2, dm.heightPixels - dp(260)))
+    val scroll = ScrollView(act)
+    scroll.isVerticalScrollBarEnabled = true
+    scroll.isScrollbarFadingEnabled = false // ползунок виден всегда
+    scroll.isVerticalFadingEdgeEnabled = true
+    scroll.setFadingEdgeLength(dp(28))
+    scroll.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+    scroll.clipToPadding = false
+    scroll.setPadding(0, dp(4), 0, dp(4))
+    scroll.addView(column, FrameLayout.LayoutParams(
+      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    list.addView(scroll, LinearLayout.LayoutParams(
+      LinearLayout.LayoutParams.MATCH_PARENT, minOf(column.measuredHeight + dp(8), cap)))
+    divider()
 
     val newG = TextView(act)
     newG.text = "Новая группа…"

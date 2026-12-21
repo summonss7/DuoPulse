@@ -6,15 +6,24 @@
 // писали закладку сразу в дефолтную группу (toggle JNI); теперь незакладанная
 // страница открывает нижний лист с деревом групп + «Новая группа…» (паритет
 // мини-меню звёздочки десктопа), закладанная — снимается напрямую.
+// duopulse-309 (жалоба «в окне выбора папки нету скроллинга — не могу вниз
+// пройти и добавить в нужный раздел; вложенность есть, но не видно, что к
+// чему относится»): список был плоским — длинное дерево обрезалось кромкой
+// экрана. Фаза I: 20 групп (14 корней + дерево глубины 4), список —
+// прокручиваемый ScrollView (uiautomator scrollable), живой свайп до низа,
+// шапка и «Новая группа…» НА МЕСТЕ, закладка в раздел глубины 4, отступ
+// строк — геометрией (22 dp за уровень), путь раздела — в content-desc.
 // debug-APK + CDP 9223 (конвенция смоуков 144/165/211/212/290) + локальный
 // сервер (10.0.2.2, порт из запретного диапазона не брать — грабля 8899).
 // Нативные шапка/шит/диалог — uiautomator-дамп (шит — PopupWindow с
 // TextView-строками; тост на API 36 uiautomator не видит — состояние звёзды
 // и стора сильнее). Состав и членство закладок проверяются через invoke
 // history_bookmark_list UI-webview — JNI пишет в тот же HistoryStore.
+// Скриншоты шита — %TEMP%/duopulse-309-sheet-*.png (артефакт для глаз).
 // Результат — e2e/mobile/star-picker-smoke-last-run.json (gitignore).
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -141,6 +150,7 @@ const cleanup = () => {
 process.on("exit", cleanup);
 
 // --- uiautomator: нативная шапка/шит/диалог (из CDP недостижимы) --------------
+let lastXml = ""; // сырой дамп последнего nodes() — диагностика упавшей проверки
 function nodes() {
   const dumpPath = `/sdcard/window_dump_${process.pid}.xml`;
   let xml = "";
@@ -148,6 +158,7 @@ function nodes() {
     try {
       adb("shell", "uiautomator", "dump", dumpPath);
       xml = adb("exec-out", "cat", dumpPath);
+      lastXml = xml;
     } catch { /* ретрай: dump падает «could not get idle state» на анимациях */ }
   }
   if (!xml.includes("<node")) throw new Error("uiautomator dump не удался");
@@ -157,6 +168,8 @@ function nodes() {
     for (const x of m[0].matchAll(/([\w-]+)="([^"]*)"/g)) a[x[1]] = x[2];
     const b = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/.exec(a.bounds || "");
     if (b) out.push({ text: a.text || "", desc: a["content-desc"] || "", cls: a.class || "",
+      scrollable: a.scrollable === "true", // ScrollView с содержимым сверх высоты (duopulse-309)
+      l: +b[1], t: +b[2], r: +b[3], b: +b[4],
       y: +b[2], x: Math.round((+b[1] + +b[3]) / 2), cy: Math.round((+b[2] + +b[4]) / 2) });
   }
   return out;
@@ -210,6 +223,19 @@ const webViewTop = () => {
 };
 /** Текст в ШАПКЕ оверлея (выше WebView): чип/папка строки закладок. */
 const headerHas = (text) => nodes().some((n) => n.text === text && n.cls.includes("TextView") && n.y < webViewTop());
+/** Левая граница текстовой строки (отступ дерева — геометрией, duopulse-309). */
+const leftOf = (text) => nodes().find((n) => n.text === text && n.cls.includes("TextView"))?.l ?? null;
+/** Экран и плотность: шаг отступа дерева (22 dp) в пикселях. */
+const SH = Number(/Physical size: \d+x(\d+)/.exec(adb("shell", "wm", "size"))?.[1] || 0);
+const dpr = Number(/Physical density: (\d+)/.exec(adb("shell", "wm", "density"))?.[1] || 0) / 160;
+/** Скриншот шита в %TEMP% (артефакт для глаз; бинарный вывод — pull'ом, не utf8). */
+const shot = (name) => {
+  try {
+    adb("shell", "screencap", "-p", "/sdcard/dp309_shot.png");
+    execFileSync(ADB, ["-s", process.env.ANDROID_SERIAL || "emulator-5554", "pull",
+      "/sdcard/dp309_shot.png", join(tmpdir(), name)], { stdio: "ignore" });
+  } catch { /* скриншот прогон не роняет */ }
+};
 
 try {
   const ui = await uiPage();
@@ -231,15 +257,37 @@ try {
     for (let i = 0; i < 15 && !hasText("Новая группа…"); i++) await sleep(400);
     return hasText("Новая группа…");
   };
-  check("P3 тап ☆ открывает ШИТ выбора раздела (имя страницы и адрес в шите)",
-    await tapWhere((n) => n.desc === "В избранное") && await sheetUp() &&
-      hasText("DP307-PAGE") && hasText(PAGE_URL));
+  // Заголовок страницы должен дойти до шапки ДО тапа: wv.title на холодном
+  // старте WebView ещё пуст и шит честно покажет адрес вместо имени (гонка
+  // стенда, не продукта — duopulse-309). Ждём document.title оверлея по CDP.
+  let titled = false;
+  for (let a = 0; a < 20 && !titled; a++) {
+    for (const t of (await targets()).filter((x) => x.url.startsWith(PAGE_URL))) {
+      const c = await connect(t).catch(() => null);
+      if (!c) continue;
+      titled = (await c.evalJs("document.title").catch(() => "")) === "DP307-PAGE";
+      c.close();
+      if (titled) break;
+    }
+    if (!titled) await sleep(500);
+  }
+  await sleep(600); // onReceivedTitle → wv.title
+  const p3 = titled && await tapWhere((n) => n.desc === "В избранное") && await sheetUp();
+  const p3ok = p3 && hasText("DP307-PAGE") && hasText(PAGE_URL);
+  check("P3 тап ☆ открывает ШИТ выбора раздела (имя страницы и адрес в шите)", p3ok,
+    p3ok ? "" : `шит=${p3}; тексты шита: ${JSON.stringify(
+      nodes().filter((n) => n.cls.includes("TextView")).map((n) => n.text).slice(0, 8))}; ` +
+      `WebView в дампе: ${lastXml.match(/class="android\.webkit\.WebView"/g)?.length ?? 0}`);
   const yDef = yPos("Избранное (по умолчанию)");
   const yLangs = yPos("DP307-Языки");
-  const yEng = yPos("· DP307-Английский");
+  // duopulse-309: отступ подгруппы — геометрией строки (прежде текст «· имя»)
+  const yEng = yPos("DP307-Английский");
+  const indent = leftOf("DP307-Английский") !== null && leftOf("DP307-Языки") !== null
+    ? leftOf("DP307-Английский") - leftOf("DP307-Языки") : null;
   check("P4 дерево групп в шите: дефолт → «DP307-Языки» → подгруппа С ОТСТУПОМ следом за родителем",
-    yDef !== null && yLangs !== null && yEng !== null && yDef < yLangs && yLangs < yEng,
-    `y: def=${yDef} langs=${yLangs} eng=${yEng}`);
+    yDef !== null && yLangs !== null && yEng !== null && yDef < yLangs && yLangs < yEng &&
+      indent !== null && Math.abs(indent - Math.round(22 * dpr)) <= 3,
+    `y: def=${yDef} langs=${yLangs} eng=${yEng}; отступ=${indent}px (шаг ${Math.round(22 * dpr)}px)`);
   check("P5 «Новая группа…» в шите", hasText("Новая группа…"));
 
   // ── B: выбор раздела — закладка в ГРУППЕ, не в общий ─────────────────────────
@@ -339,11 +387,105 @@ try {
     await sheetUp(),
     "шит не открылся");
 
+  // ── I: ДЛИННОЕ дерево — прокрутка и вложенность (duopulse-309, жалоба «в
+  // окне выбора папки для закладок нету скроллинга — не могу вниз пройти и
+  // добавить в нужный раздел; вложенность есть, но не видно, что к чему
+  // относится»). Прежний шит был плоским списком: длинное дерево обрезалось
+  // кромкой экрана — нижние группы и «Новая группа…» были недостижимы. Сид:
+  // 14 корней + хвост R14 → [C1, C1b, C1c], C1 → [C2, C2b, Deep] (глубина 3 —
+  // потолок дерева MAX_GROUP_DEPTH; все виды направляющих: ├, └, вертикали
+  // под предками). Прокрутка — живым свайпом внутри списка; шапка и «Новая
+  // группа…» обязаны стоять на месте.
+  adb("shell", "input", "keyevent", "4"); // шит P17 больше не нужен
+  await sleep(600);
+  const mk309 = (name, parentId) => ui.invoke("history_group_add", { params: { name, parentId } });
+  const g309 = [];
+  for (let i = 1; i <= 14; i++) g309.push(await mk309(`DP309-R${String(i).padStart(2, "0")}`, null));
+  const r14 = g309.at(-1);
+  const c1 = await mk309("DP309-C1", r14.id);
+  const c2 = await mk309("DP309-C2", c1.id);
+  const c2b = await mk309("DP309-C2b", c1.id);
+  const deep = await mk309("DP309-Deep", c1.id);
+  const c1b = await mk309("DP309-C1b", r14.id);
+  const c1c = await mk309("DP309-C1c", r14.id);
+  g309.push(c1, c2, c2b, deep, c1b, c1c);
+  check("P18 сид длинного дерева: 20 групп (14 корней + дерево глубины 3)",
+    g309.every((g) => g?.id > 0), `groups=${g309.filter((g) => g?.id > 0).length}/${g309.length}`);
+
+  let ns = [];
+  const snap = () => (ns = nodes());
+  const scroller = () => ns.find((n) => n.cls === "android.widget.ScrollView") ?? null;
+  /** Текстовая строка, целиком лежащая в прокручиваемом списке (центр внутри). */
+  const inList = (text) => {
+    const sc = scroller();
+    const n = ns.find((m) => m.text === text && m.cls.includes("TextView"));
+    return !!sc && !!n && n.cy > sc.t && n.cy < sc.b && n.l >= sc.l && n.r <= sc.r;
+  };
+  const headY = () => ns.find((n) => n.text === "DP307-PAGE" && n.cls.includes("TextView"))?.cy ?? null;
+  const newGY = () => ns.find((n) => n.text === "Новая группа…")?.cy ?? null;
+  const opened309 = await tapWhere((n) => n.desc === "В избранное") && await sheetUp();
+  await sleep(500);
+  snap();
+  const sc0 = scroller();
+  const newG0 = newGY();
+  const head0 = headY();
+  check("P19 шит с длинным деревом: список — прокручиваемый ScrollView, шапка выше него, «Новая группа…» ниже и на экране",
+    opened309 && !!sc0 && sc0.scrollable && newG0 !== null && newG0 < SH && head0 !== null &&
+      sc0.t > head0 && sc0.b < newG0,
+    sc0 ? `scroll=[${sc0.t}..${sc0.b}] scrollable=${sc0.scrollable} шапка=${head0} newG=${newG0} экран=${SH}` : "ScrollView в шите нет");
+  await shot("duopulse-309-sheet-top.png");
+  check("P20 до прокрутки низ дерева недостижим: последняя «DP309-C1c» вне списка, верх «Избранное (по умолчанию)» на месте",
+    inList("Избранное (по умолчанию)") && !inList("DP309-C1c") && !inList("DP309-Deep"),
+    `верх=${inList("Избранное (по умолчанию)")} низ=${inList("DP309-C1c")}`);
+  let swipes = 0;
+  while (swipes < 8 && !inList("DP309-C1c")) {
+    const sc = scroller();
+    if (!sc) break;
+    const h = sc.b - sc.t;
+    adb("shell", "input", "swipe", String(sc.x), String(sc.t + Math.round(h * 0.8)),
+      String(sc.x), String(sc.t + Math.round(h * 0.2)), "350");
+    swipes++;
+    await sleep(800);
+    snap();
+  }
+  snap();
+  await shot("duopulse-309-sheet-bottom.png");
+  check("P21 живой свайп внутри списка доводит до низа дерева («DP309-C1c» видна), шапка и «Новая группа…» НА МЕСТЕ",
+    swipes > 0 && inList("DP309-C1c") && inList("DP309-Deep") && newGY() === newG0 && headY() === head0,
+    `свайпов=${swipes} newG=${newGY()}/${newG0} шапка=${headY()}/${head0}`);
+  const left = (text) => ns.find((n) => n.text === text && n.cls.includes("TextView"))?.l ?? null;
+  const desc309 = (d) => ns.some((n) => n.desc === d);
+  const [lR, lC1, lC2] = ["DP309-R14", "DP309-C1", "DP309-C2"].map(left);
+  const stepPx = Math.round(22 * dpr);
+  const okStep = (a, b) => a !== null && b !== null && Math.abs(b - a - stepPx) <= 3;
+  check("P22 вложенность — геометрией: отступ строки растёт на 22 dp с глубиной, путь раздела — в content-desc строки",
+    okStep(lR, lC1) && okStep(lC1, lC2) && left("DP309-C1b") === lC1 && left("DP309-C1c") === lC1 &&
+      desc309("DP309-R14 › DP309-C1 › DP309-C2") && desc309("DP309-R14 › DP309-C1b"),
+    `l: R14=${lR} C1=${lC1} C2=${lC2} C1b=${left("DP309-C1b")} (шаг ${stepPx}px)`);
+  check("P23 тап «DP309-Deep» (глубина 3, низ списка) — закладка в ЭТОМ разделе, звезда залита",
+    await tapOnce((n) => n.text === "DP309-Deep") &&
+      await (async () => {
+        let s = "";
+        for (let i = 0; i < 10 && s !== "Убрать из избранного"; i++) { await sleep(400); s = starDesc(); }
+        if (s !== "Убрать из избранного") return false;
+        const inDeep = await ui.invoke("history_bookmark_list",
+          { params: { groupId: deep.id, query: null, offset: 0, limit: 500 } });
+        const def0 = (await ui.invoke("history_group_list", {})).groups.find((g) => g.isDefault);
+        const inDef = await ui.invoke("history_bookmark_list",
+          { params: { groupId: def0.id, query: null, offset: 0, limit: 500 } });
+        return inDeep.bookmarks.some((b) => b.url === PAGE_URL) && !inDef.bookmarks.some((b) => b.url === PAGE_URL);
+      })(), `desc=${starDesc()}`);
+  for (const g of [...g309].reverse()) await ui.invoke("history_group_remove", { params: { id: g.id } }); // листья → корни
+
   // ── H: гигиена прогона ──────────────────────────────────────────────────────
   const log = adb("logcat", "-d", "-t", "2000"); // хвост: полный буфер > 1 МБ
-  check("P18 logcat без крахов и без сбоев JNI закладок",
+  check("P24 logcat без крахов и без сбоев JNI закладок",
     !/FATAL EXCEPTION|AndroidRuntime: FATAL/.test(log) && !/bookmarks-.*сбой JNI/.test(log));
 } finally {
   cleanup();
 }
 console.log(`\n${checks.filter((c) => c.ok).length}/${checks.length} PASS`);
+// локальный сервер и CDP-сокет держат цикл событий — без явного выхода стенд
+// висел после PASS и держал порт 8942 (следующий прогон падал EADDRINUSE)
+server.close();
+process.exit(process.exitCode || 0);

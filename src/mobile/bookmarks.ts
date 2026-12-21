@@ -211,6 +211,10 @@ export function sortBookmarksView(list: HistoryBookmark[], mode: BmSortMode): Hi
 /** Порог «палец шевельнулся» до активации — это скролл, тягу не начинаем. */
 const MOVE_CANCEL_PX = 10;
 
+/** Шаг отступа дерева выбора раздела (px, duopulse-309) — зеркалит
+ *  --tree-step в mobile.css (.m-sheet-group). */
+const TREE_STEP = 18;
+
 /** Пункты меню long-press закладки (duopulse-268, чистая — тестируется):
  *  «как на компьютере» — открыть/переименовать/перетащить/удалить.
  *  drag=false — чип строки под адресом: тяги на строке нет (цели
@@ -1091,8 +1095,46 @@ export class MobileBookmarks {
     await this.openGroupPicker(video.url, video.title);
   }
 
+  /** Направляющие строки дерева (duopulse-309): вертикали под предками, у
+   *  которых есть ещё дети ниже, и уголок своей строки («├» — колонка детей
+   *  тянется дальше, «└» — последний) — та же геометрия, что у нативного
+   *  шита оверлея (PickGuides, MobileWebHelper). Отступ слева — в CSS
+   *  (.m-tree), линии — на TREE_STEP + 7px за уровень. */
+  private treeMarks(ordered: BookmarkGroupInfo[], i: number): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "m-tree";
+    wrap.setAttribute("aria-hidden", "true");
+    // Колонка детей уровня l (l = depth − 1 — собственный уголок строки)
+    // тянется через строку, если после неё у предка есть ещё ребёнок: первый
+    // более поздний пункт с глубиной ≤ l + 1 — его и смотрим.
+    const continues = (l: number): boolean => {
+      for (let j = i + 1; j < ordered.length; j++) {
+        if (ordered[j].depth <= l + 1) return ordered[j].depth === l + 1;
+      }
+      return false;
+    };
+    const line = (k: number, kind: "" | "e" | "t"): void => {
+      const el = document.createElement("i");
+      if (kind) el.className = kind;
+      el.style.left = `${k * TREE_STEP + 7}px`;
+      wrap.append(el);
+    };
+    const depth = ordered[i].depth;
+    for (let l = 1; l < depth - 1; l++) if (continues(l)) line(l - 1, "");
+    if (depth > 1) line(depth - 2, continues(depth - 1) ? "t" : "e");
+    return wrap;
+  }
+
   /** Шит выбора группы для новой закладки (как мини-меню звёздочки десктопа):
-   *  список групп + «Новая группа…» с инлайн-вводом. */
+   *  список групп + «Новая группа…» с инлайн-вводом.
+   *
+   *  duopulse-309 (жалоба «в окне выбора папки нет скроллинга — вниз не
+   *  пройти; вложенность не видно, что к чему относится»): список групп жил
+   *  прямо в листе без потолка высоты — длинное дерево уходило за верх
+   *  экрана; вложенность — текстовым префиксом «· ». Теперь группы — в
+   *  прокручиваемом .m-sheet-scroll («Новая группа…» вне прокрутки), дерево —
+   *  отступом по глубине, направляющими и иконкой (CSS по data-depth), путь к
+   *  разделу — в content-desc. */
   private async openGroupPicker(url: string, title: string): Promise<void> {
     this.closeSheet();
     let groups: BookmarkGroupInfo[];
@@ -1111,18 +1153,44 @@ export class MobileBookmarks {
         .then(() => this.host.note(t("Добавлено в закладки")))
         .catch((e) => this.host.note(t("Закладка: {error}", { error: String(e) })));
     };
-    for (const g of groupTreeOrder(groups)) {
+    const ordered = groupTreeOrder(groups);
+    const scroll = document.createElement("div");
+    scroll.className = "m-sheet-scroll";
+    ordered.forEach((g, i) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "m-sheet-item";
-      // duopulse-151: подгруппы — с отступом по глубине и путём в подсказке
-      b.textContent = g.isDefault
-        ? t("{name} (по умолчанию)", { name: g.name })
-        : `${g.depth > 1 ? `${"· ".repeat(g.depth - 1)}` : ""}${g.name}`;
-      b.title = groupPath(groups, g.id);
+      b.className = "m-sheet-item m-sheet-group";
+      b.style.setProperty("--d", String(g.depth));
+      b.dataset.depth = String(g.depth);
+      // duopulse-151: подгруппы — путь в подсказке и content-desc
+      const path = groupPath(groups, g.id);
+      b.title = path;
+      if (g.isDefault) {
+        b.dataset.default = "";
+        b.setAttribute("aria-label", `${path} ${t("(по умолчанию)")}`);
+      } else {
+        b.setAttribute("aria-label", path);
+      }
+      // текст тот же, что прежде ({name} (по умолчанию)) — пометка лишь
+      // мельче и акцентом; имя — во внутреннем span (многоточие без обрезки
+      // самой строки: с overflow:hidden она сжималась как flex-элемент)
+      const label = g.isDefault ? t("{name} (по умолчанию)", { name: g.name }) : g.name;
+      const at = label.indexOf(g.name);
+      const name = document.createElement("span");
+      name.className = "m-sheet-name";
+      if (g.isDefault && at >= 0 && at + g.name.length < label.length) {
+        const badge = document.createElement("span");
+        badge.className = "m-sheet-badge";
+        badge.textContent = label.slice(at + g.name.length);
+        name.append(document.createTextNode(label.slice(0, at + g.name.length)), badge);
+      } else {
+        name.textContent = label;
+      }
+      b.append(name, this.treeMarks(ordered, i));
       b.addEventListener("click", () => pick(g.id));
-      this.sheet.append(b);
-    }
+      scroll.append(b);
+    });
+    this.sheet.append(scroll);
     const newG = document.createElement("button");
     newG.type = "button";
     newG.className = "m-sheet-item m-sheet-new";
