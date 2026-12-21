@@ -1593,6 +1593,13 @@ object MobileWebHelper {
       if (view === webView && !hidden) syncHeaderState()
       return
     }
+    // duopulse-308: повтор опроса подписи Дія.Підпис (пейлоад
+    // diia-poll-retry.js, id.gov.ua) — журнал в logcat: фоновый сбой сети
+    // пережит, алерт сайта не показан
+    if (msg.startsWith("DPDIIA:")) {
+      Log.d(TAG, "diia-poll: ${msg.removePrefix("DPDIIA:")}")
+      return
+    }
     if (!msg.startsWith("DPURL:")) return
     val url = msg.removePrefix("DPURL:")
     // duopulse-290: дедуп и адрес — у клиента СВОЕЙ вкладки
@@ -2038,6 +2045,7 @@ object MobileWebHelper {
       // duopulse-236: фолбэк рантайма без DOCUMENT_START_SCRIPT
       injectGoogleVideoLate(view, url)
       injectPageVideoLate(view, url) // duopulse-294: фолбэк без DOCUMENT_START_SCRIPT
+      injectDiiaPollRetryLate(view, url) // duopulse-308: фолбэк без DOCUMENT_START_SCRIPT
       // duopulse-250: мета «установить как приложение» — фолбэк без
       // DOCUMENT_START_SCRIPT + probe для подписи пункта меню (один на
       // документ: имя сайта пункт «⋮» знает до своего открытия)
@@ -3209,6 +3217,7 @@ object MobileWebHelper {
     // document-start (пейлоад идемпотентен; поздний фолбэк — onPageFinished)
     installWebappMeta(wv)
     installPageVideo(wv) // duopulse-294: адрес видео страницы (Instagram-эмбед)
+    installDiiaPollRetry(wv) // duopulse-308: живучий опрос подписи Дія.Підпис (id.gov.ua)
     // duopulse-285: navigator.platform как у Chrome — вход Google читает
     installChromePlatform(wv)
     return WebTab(++tabSeq, wv, client, external = external)
@@ -3793,6 +3802,57 @@ object MobileWebHelper {
     } catch (e: Exception) {
       Log.d(TAG, "page-video: document-start не зарегистрирован (${e.message})")
     }
+  }
+
+  /** Регистрация пейлоада повтора опроса подписи (duopulse-308, жалоба «не
+   *  могу опять зайти в електронний суд через Дію»: алерт «Виникла помилка під
+   *  час запиту до сервера undefined»): id.gov.ua/diiaid-auth (Дія.Підпис из
+   *  «Електронного суду») опрашивает POST /ajax-diia-request каждые 10 с,
+   *  пока пользователь подписывает в приложении Дії — DuoPulse в это время в
+   *  фоне, и первый же опрос, упавший на сети (усыпление фоновых, смена сети
+   *  на возврате) либо на 5xx, сайт считает фатальным: QR исчезает, алерт,
+   *  опрос прекращается. Пейлоад повторяет такой запрос молча, с паузой
+   *  1→15 с, тем же XHR — для сайта запрос «долго шёл». Document-start на
+   *  id.gov.ua: подмена XMLHttpRequest обязана стоять ДО скриптов страницы
+   *  (наследник сайт создаёт уже своим new). */
+  private fun installDiiaPollRetry(wv: WebView) {
+    try {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+      val js = diiaPollScript(wv)
+      if (js.isEmpty()) return
+      WebViewCompat.addDocumentStartJavaScript(
+        wv, js, setOf("https://id.gov.ua", "https://www.id.gov.ua"))
+    } catch (e: Exception) {
+      Log.d(TAG, "diia-poll: document-start не зарегистрирован (${e.message})")
+    }
+  }
+
+  /** Пейлоад assets/duopulse/diia-poll-retry.js (кэш на процесс). */
+  private var diiaPollJs: String? = null
+
+  private fun diiaPollScript(wv: WebView): String {
+    diiaPollJs?.let { return it }
+    val js = try {
+      wv.context.assets.open("duopulse/diia-poll-retry.js")
+        .use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (e: Exception) {
+      Log.d(TAG, "diia-poll: пейлоад не прочитан (${e.message})")
+      ""
+    }
+    diiaPollJs = js
+    return js
+  }
+
+  /** Фолбэк рантайма без DOCUMENT_START_SCRIPT: пейлоад после загрузки
+   *  страницы id.gov.ua (идемпотентен — маркер __dpDiiaPoll; первый запрос
+   *  подписи уходит позже onPageFinished — опросы тем более). */
+  private fun injectDiiaPollRetryLate(wv: WebView, url: String) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    val host = try { Uri.parse(url).host?.lowercase() } catch (e: Exception) { null }
+    if (host != "id.gov.ua" && host != "www.id.gov.ua") return
+    val js = diiaPollScript(wv)
+    if (js.isEmpty()) return
+    wv.evaluateJavascript(js, null)
   }
 
   /** Пейлоад assets/duopulse/page-video.js (кэш на процесс). */

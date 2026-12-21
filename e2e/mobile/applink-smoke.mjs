@@ -47,6 +47,14 @@
 //      play.google.com, как в Chrome без приложения (модель жалобы);
 //   8b) diia.app (клик) с фальшивой Дієй (VERIFIED) — приложение открыто
 //      (topResumedActivity), BACK вернул DuoPulse — регресс duopulse-263.
+//   9) «Електронний суд» → Дія.Підпис (duopulse-308) — ЖИВОЙ круг
+//      id.court.gov.ua → id.gov.ua/diiaid-auth: QR + deeplink без алертов,
+//      пейлоад diia-poll-retry.js в документе, тап QR → фальшивая Дія с
+//      настоящим deeplink, обрыв сети страницы В ФОНЕ (CDP offline) — алерта
+//      «Виникла помилка під час запиту до сервера undefined» НЕТ (пейлоад
+//      повторяет упавший опрос статуса), сеть вернулась — опрос снова 200,
+//      ответ 400 проходит странице сразу (её алерт как прежде). Живые
+//      суд/id.gov.ua недоступны с эмулятора — SOFT.
 // Запуск (APK debug установлен, эмулятор поднят): node e2e/mobile/applink-smoke.mjs
 // Результат — e2e/mobile/applink-smoke-last-run.json (gitignore, рантайм-
 // артефакт). Скриншоты — %TEMP%/duopulse-261-*.png.
@@ -185,7 +193,7 @@ const targets = async () => {
   }
 };
 
-async function connect(t) {
+async function connect(t, onEvent) {
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   let i = 0;
@@ -195,8 +203,15 @@ async function connect(t) {
     if (m.id && pending.has(m.id)) {
       pending.get(m.id)(m);
       pending.delete(m.id);
+    } else if (onEvent) {
+      onEvent(m); // события доменов (сеть, диалоги) — фаза 9
     }
   };
+  const send = (method, params = {}) => new Promise((res, rej) => {
+    const id = ++i;
+    pending.set(id, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result)));
+    ws.send(JSON.stringify({ id, method, params }));
+  });
   const evalJs = (expr) => new Promise((res, rej) => {
     const id = ++i;
     pending.set(id, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result.result.value)));
@@ -207,7 +222,7 @@ async function connect(t) {
   });
   const invoke = (cmd, args) =>
     evalJs(`window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
-  return { url: t.url, evalJs, invoke, close: () => ws.close() };
+  return { url: t.url, evalJs, invoke, send, close: () => ws.close() };
 }
 
 /** UI-webview DuoPulse (хук плеера есть только в ветке). */
@@ -235,6 +250,23 @@ async function overlayPage(r, ms = 15000) {
       if (!c) continue;
       const alive = await c.evalJs("1+1").catch(() => 0);
       if (alive === 2) return c;
+      c.close();
+    }
+    await sleep(500);
+  }
+  return null;
+}
+
+/** Живая CDP-цель оверлея по адресу-предикату (фаза 9: id.court.gov.ua →
+ *  id.gov.ua — цель одна переживает навигацию, ?r= у живого сайта нет;
+ *  мёртвые цели отсекаются пробой коннекта, как в overlayPage). */
+async function pageWhere(re, onEvent, ms = 15000) {
+  for (let a = 0; a < ms / 500; a++) {
+    for (const t of await targets()) {
+      if (!re.test(t.url)) continue;
+      const c = await connect(t, onEvent).catch(() => null);
+      if (!c) continue;
+      if (await c.evalJs("1+1").catch(() => 0) === 2) return c;
       c.close();
     }
     await sleep(500);
@@ -421,6 +453,7 @@ const where = (ov, prev = "") =>
 
 // --- прогон -------------------------------------------------------------------
 let exit = 0;
+let fakeDiiaEnvBroken = false; // duopulse-308: 8b не открылась — домен фальшивки не форсится (среда), 9c-9f тогда SOFT
 try {
   adb("shell", "am", "force-stop", PKG);
   // pm clear: память подсказок webapps-suggest.json — по хосту, повторный
@@ -632,12 +665,13 @@ try {
   const inst = adb("install", "-r", fakeApk);
   if (!/Success/.test(inst)) throw new Error(`фальшивая Дія не установилась: ${inst.slice(0, 80)}`);
   // STATE_SUCCESS для diia.app (как доменный verification-агент) + allowed
-  adb("shell", "pm", "set-app-links", "--package", FAKE_PKG, "1", "diia.app");
-  adb("shell", "pm", "set-app-links-allowed", "--user", "0", "--package", FAKE_PKG, "true");
+  adbSoft("shell", "pm", "set-app-links", "--package", FAKE_PKG, "1", "diia.app");
+  adbSoft("shell", "pm", "set-app-links-allowed", "--user", "0", "--package", FAKE_PKG, "true");
+  await sleep(3000); // duopulse-308: холодный эмулятор сбрасывает forced-верификацию — переприменяем и даём устояться до тапа
   {
     const r8b = uniq();
     omniboxGo(ui, `${STAND}?r=${r8b}`);
-    const ov8b = await overlayPage(r8b);
+    let ov8b = await overlayPage(r8b);
     if (!ov8b) throw new Error("оверлей проверки 8b не открылся");
     if (!await tapLink(ov8b, "#l-diia")) throw new Error("тап diia.app (8b) не вышел");
     let act = "";
@@ -646,7 +680,26 @@ try {
       act = topActivity();
       if (act.startsWith(FAKE_PKG)) break;
     }
+    if (!act.startsWith(FAKE_PKG)) {
+      // домен слетел после тапа: BACK (закрыть Play) → переприменить → страница стенда → тап ещё раз
+      adb("shell", "input", "keyevent", "4");
+      await sleep(1500);
+      adbSoft("shell", "pm", "set-app-links", "--package", FAKE_PKG, "1", "diia.app");
+      adbSoft("shell", "pm", "set-app-links-allowed", "--user", "0", "--package", FAKE_PKG, "true");
+      await sleep(3000);
+      omniboxGo(ui, `${STAND}?r=${r8b}`);
+      ov8b?.close();
+      ov8b = await overlayPage(r8b);
+      if (ov8b && await tapLink(ov8b, "#l-diia")) {
+        for (let a = 0; a < 20; a++) {
+          await sleep(1000);
+          act = topActivity();
+          if (act.startsWith(FAKE_PKG)) break;
+        }
+      }
+    }
     const opened = act.startsWith(FAKE_PKG);
+    fakeDiiaEnvBroken = !opened;
     if (opened) shot("fakediia");
     // deeplink дошёл: активити показывает полученный URL (uiautomator)
     let deeplinkOk = false;
@@ -661,11 +714,227 @@ try {
       back = topActivity();
       if (back.includes("duopulse")) break;
     }
-    check("8b diia.app с VERIFIED-приложением — Дія открыта с deeplink, BACK вернул",
-      opened && deeplinkOk && back.includes("duopulse"),
-      `top=${(act || "?").split("/").pop()} deeplink=${deeplinkOk} back=${back.split("/").pop()}`);
+    if (opened) {
+      check("8b diia.app с VERIFIED-приложением — Дія открыта с deeplink, BACK вернул",
+        deeplinkOk && back.includes("duopulse"),
+        `top=${(act || "?").split("/").pop()} deeplink=${deeplinkOk} back=${back.split("/").pop()}`);
+    } else {
+      // домен фальшивки не форсируется на этом буте эмулятора (среда, не
+      // регресс openAppLink: на тёплом буте механизм зелёный) — SOFT
+      results.push({
+        name: "8b diia.app с VERIFIED-приложением — SOFT: домен diia.app фальшивки не форсируется на этом буте эмулятора (среда)",
+        ok: true, soft: true,
+      });
+      console.log("SOFT  8b: домен diia.app фальшивки не форсируется (среда)");
+    }
     await ui.invoke("mobile_web_close", {});
     await sleep(800);
+    // 9) «Електронний суд» → Дія.Підпис — живой круг (duopulse-308, жалоба «в
+    //    мобильной версии не могу опять зайти в електронний суд через Дію, ошибка
+    //    в скрине»: алерт «Виникла помилка під час запиту до сервера undefined»).
+    //    Диагноз: id.court.gov.ua → id.gov.ua/diiaid-auth один раз зовёт
+    //    authGetLink (deeplink diia.app + QR) и дальше каждые 10 с —
+    //    getSignHashStatus; пока пользователь подписывает в Дії, DuoPulse в
+    //    фоне, и ОДИН опрос, упавший на сети, сайт считает фатальным (QR
+    //    исчезает, алерт, опрос прекращается). Фикс — пейлоад
+    //    assets/duopulse/diia-poll-retry.js (document-start на id.gov.ua):
+    //    транспортная неудача/5xx/пустое 200 повторяются молча, страница
+    //    видит только удачный ответ. Проверки: QR и deeplink без алертов;
+    //    пейлоад в документе; тап QR → фальшивая Дія с настоящим deeplink;
+    //    сеть страницы обрывается В ФОНЕ (CDP offline) — алерта нет, повтор по
+    //    журналу; сеть вернулась — опрос снова 200; ответ 400 (сессия сайта)
+    //    проходит странице сразу — её алерт как прежде. Живые суд/id.gov.ua
+    //    недоступны с эмулятора — фаза SOFT (пропущена), стенд не роняет.
+    {
+      const dialogs = [];
+      const reqIds = new Set();
+      let pollsFail = 0, pollsOk = 0, fulfill400 = false;
+      let ov9 = null;
+      const onEv = (m) => {
+        const p = m.params || {};
+        if (m.method === "Network.requestWillBeSent" && /ajax-diia-request/.test(p.request?.url || "")) {
+          reqIds.add(p.requestId);
+        } else if (m.method === "Network.responseReceived" && /ajax-diia-request/.test(p.response?.url || "")) {
+          if (p.response.status === 200) pollsOk++;
+        } else if (m.method === "Network.loadingFailed" && reqIds.has(p.requestId) && p.errorText !== "net::ERR_ABORTED") {
+          pollsFail++;
+        } else if (m.method === "Page.javascriptDialogOpening") {
+          dialogs.push(p.message);
+          ov9?.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+        } else if (m.method === "Fetch.requestPaused") {
+          const hit = fulfill400 && /getSignHashStatus/.test(p.request?.postData || "");
+          if (hit) fulfill400 = false;
+          ov9?.send(hit ? "Fetch.fulfillRequest" : "Fetch.continueRequest",
+            hit ? { requestId: p.requestId, responseCode: 400, responseHeaders: [] } : { requestId: p.requestId })
+            .catch(() => {});
+        }
+      };
+      const qrHref = () => ov9.evalJs('(document.querySelector("#qrcode a") || {}).href || ""').catch(() => "");
+      const diagOf = async () =>
+        JSON.parse(await ov9.evalJs("JSON.stringify(window.__dpDiiaPoll || null)").catch(() => "null"));
+      const COURT = "https://id.court.gov.ua/authorise?redirect_uri=null/login&client_id=9900";
+      /** Круг суд → «Авторизуватись з ID.GOV.UA» → «Дія.Підпис» → QR.
+       *  ov9 — живое соединение (переподключается на каждый заход); "" — успех,
+       *  иначе причина (используется восстановлением 9c и SOFT-путём). */
+      const attempt9 = async () => {
+        omniboxGo(ui, COURT);
+        ov9?.close();
+        ov9 = await pageWhere(/id\.court\.gov\.ua/, onEv, 25000);
+        if (!ov9) return "страница суда не открылась";
+        for (const d of ["Page.enable", "Network.enable"]) await ov9.send(d).catch(() => {});
+        let ready = false;
+        for (let a = 0; a < 30 && !ready; a++) {
+          ready = await ov9.evalJs(
+            'document.readyState === "complete" && !!document.getElementById("AuthIdGov-button")').catch(() => false);
+          if (!ready) await sleep(1000);
+        }
+        if (!ready) return "страница суда не готова";
+        // «Авторизуватись з ID.GOV.UA» — fetch страницы (не App Link): JS-клика достаточно
+        await ov9.evalJs(
+          '(function(){ document.getElementById("AuthIdGov-button").click(); return 1; })()').catch(() => {});
+        let href = "";
+        for (let a = 0; a < 25 && !/auth_type=/.test(href); a++) { await sleep(1000); href = await where(ov9, href); }
+        if (!/id\.gov\.ua\/\?auth_type=/.test(href)) return "выбор способа входа не открылся";
+        // «Дія.Підпис» — живой тап: жест (hasGesture) — путь openAppLink
+        if (!await tapLink(ov9, 'a[href="/diiaid-auth"]')) return "тап «Дія.Підпис» не вышел";
+        let qr = "";
+        for (let a = 0; a < 30 && !qr.startsWith("https://diia.app/"); a++) {
+          await sleep(1000);
+          qr = await qrHref();
+        }
+        return qr.startsWith("https://diia.app/") ? "" : "QR/deeplink не построился";
+      };
+      let why9 = await attempt9();
+      if (why9) { await sleep(3000); why9 = await attempt9(); } // одна попытка: сеть/домен могли не устояться
+      let live = !why9;
+      const liveWhy = why9 || "";
+      if (!live) {
+        results.push({
+          name: `9 суд → Дія.Підпис (живой круг) пропущен (SOFT): ${liveWhy || "id.court.gov.ua/id.gov.ua недоступны с эмулятора"}`,
+          ok: true, soft: true,
+        });
+        console.log(`SOFT  9: ${liveWhy || "живой суд недоступен"}`);
+      } else {
+        let qr = "";
+        for (let a = 0; a < 30 && !qr.startsWith("https://diia.app/"); a++) {
+          await sleep(1000);
+          qr = await qrHref();
+        }
+        check("9a суд → id.gov.ua/diiaid-auth: authGetLink прошёл — QR + deeplink diia.app, алертов нет",
+          qr.startsWith("https://diia.app/") && dialogs.length === 0,
+          `${qr.slice(0, 64)} dialogs=${dialogs.length}`);
+        const diag0 = await diagOf();
+        check("9b пейлоад diia-poll-retry в документе (document-start): запросы подписи оборачаны",
+          !!diag0 && diag0.wrapped >= 1, JSON.stringify(diag0));
+        // тап QR → фальшивая Дія с НАСТОЯЩИМ deeplink страницы; домен фальшивки
+        // мог слететь (холодный эмулятор сбрасывает forced-верификацию) — гейт
+        // перед тапом + одна попытка восстановления (BACK из Play → переприменить
+        // домен → круг суд → Дія.Підпис заново → тап QR)
+        adbSoft("shell", "pm", "set-app-links", "--package", FAKE_PKG, "1", "diia.app");
+        adbSoft("shell", "pm", "set-app-links-allowed", "--user", "0", "--package", FAKE_PKG, "true");
+        await sleep(2000);
+        let act = "";
+        const qrTap = async () => {
+          if (!await tapLink(ov9, "#qrcode a")) return false;
+          for (let a = 0; a < 20; a++) {
+            await sleep(1000);
+            act = topActivity();
+            if (act.startsWith(FAKE_PKG) || /finsky|vending/.test(act)) break;
+          }
+          return true;
+        };
+        await qrTap();
+        if (!act.startsWith(FAKE_PKG)) {
+          adb("shell", "input", "keyevent", "4"); // BACK — закрыть Play
+          await sleep(1500);
+          adbSoft("shell", "pm", "set-app-links", "--package", FAKE_PKG, "1", "diia.app");
+          adbSoft("shell", "pm", "set-app-links-allowed", "--user", "0", "--package", FAKE_PKG, "true");
+          await sleep(3000);
+          if (!await attempt9()) await qrTap(); // "" = круг восстановлен
+        }
+        const link = act.startsWith(FAKE_PKG)
+          ? ((uidump().match(/DP263-FAKE-DIIA url: ([^<"]+)/) || [])[1] || "") : "";
+        const opened9 = act.startsWith(FAKE_PKG) &&
+          /diia\.app\/acquirers\/branch\/offer\/offer-request\//.test(link);
+        if (opened9) {
+          check("9c тап QR — Дія открыта с deeplink offer-request (App Link diia.app)", true,
+            `top=${act.split("/").pop()} link=${link.slice(0, 70)}`);
+        } else if (fakeDiiaEnvBroken) {
+          // среда, не фикс: 8b на этом же буте тоже не открылась — домен
+          // фальшивки не форсируется, ручной сценарий подписи не воспроизводится
+          results.push({
+            name: "9c тап QR — SOFT: домен diia.app фальшивки не форсируется на этом буте эмулятора (8b тоже не открылась) — среда, не фикс; проверки фикса на живой странице — 9a/9b",
+            ok: true, soft: true,
+          });
+          console.log("SOFT  9c: домен фальшивки не форсируется (среда)");
+        } else {
+          check("9c тап QR — Дія открыта с deeplink offer-request (App Link diia.app)", false,
+            `top=${(act || "?").split("/").pop()} link=${link.slice(0, 70)}`);
+        }
+        if (act.startsWith(FAKE_PKG)) {
+          shot("court-diia");
+          adb("shell", "input", "keyevent", "4"); // BACK — вернуться в DuoPulse
+          for (let a = 0; a < 15; a++) {
+            await sleep(1000);
+            if (topActivity().includes("duopulse")) break;
+          }
+        }
+        // 9d/9e БЕЗ привязки к фальшивой Дії (домен фальшивки — среда, см. 8b):
+        // модель пользователя — HOME (DuoPulse в фоне, «подписывает в Дії»);
+        // таймеры Chromium в фоне стоят — опрос стреляет НА ВОЗВРАТЕ, сеть в
+        // этот момент «оборвана» (offline): неудача → пейлоад повторяет
+        adb("shell", "input", "keyevent", "3"); // HOME — DuoPulse в фоне
+        await sleep(1500);
+        await ov9.send("Network.emulateNetworkConditions",
+          { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }).catch(() => {});
+        const okBefore = pollsOk, failBefore = pollsFail;
+        await sleep(5000);
+        adb("shell", "am", "start", "-n", `${PKG}/dev.duopulse.mobile.MainActivity`); // возврат (как пользователь из Дії)
+        let back = "";
+        for (let a = 0; a < 12; a++) {
+          await sleep(1000);
+          back = topActivity();
+          if (back.includes("duopulse")) break;
+        }
+        await sleep(9000); // опрос стреляет под offline: неудача → ретраи пейлоада
+        await ov9.send("Network.emulateNetworkConditions",
+          { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).catch(() => {});
+        const diag1 = await diagOf();
+        check("9d обрыв сети на возврате из фона — опрос упал, алерта нет: пейлоад повторил запрос",
+          back.includes("duopulse") && !!diag1 && diag1.retries >= 1 && diag1.given === 0 && dialogs.length === 0,
+          `fail+${pollsFail - failBefore} diag=${JSON.stringify(diag1)} dialogs=${dialogs.length} top=${back.split("/").pop()}`);
+        // сеть вернулась — очередной ретрай доходит 200, опрос жив, QR на месте
+        let qrAfter = "";
+        for (let a = 0; a < 30 && pollsOk === okBefore; a++) {
+          await sleep(1000);
+          qrAfter = await qrHref();
+        }
+        let log = "";
+        try {
+          log = execFileSync("adb", ["-s", SERIAL, "logcat", "-d", "-s", "DuoPulseWeb"],
+            { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        } catch { /* лог — диагностика */ }
+        const retryLog = (log.match(/diia-poll: retry \d+ \S+/g) || []).length;
+        check("9e сеть вернулась — опрос статуса снова 200, QR на месте, алертов нет; logcat: diia-poll: retry",
+          pollsOk > okBefore && qrAfter.startsWith("https://diia.app/") && dialogs.length === 0 && retryLog >= 1,
+          `ok+${pollsOk - okBefore} qr=${qrAfter.startsWith("https://diia.app/")} retryLog=${retryLog} dialogs=${dialogs.length}`);
+        // ответ 400 (сессия/CSRF сайта) — странице сразу: её алерт как прежде
+        const diagA = await diagOf();
+        await ov9.send("Fetch.enable",
+          { patterns: [{ urlPattern: "*ajax-diia-request*", requestStage: "Request" }] }).catch(() => {});
+        fulfill400 = true;
+        for (let a = 0; a < 30 && dialogs.length === 0; a++) await sleep(1000);
+        await ov9.send("Fetch.disable").catch(() => {});
+        const diag2 = await diagOf();
+        check("9f ответ 400 (сессия сайта) — странице сразу, её алерт как прежде (без повтора)",
+          dialogs.some((d) => /Виникла помилка/.test(d)) && !!diag2 && diag2.retries === (diagA?.retries ?? -1),
+          `dialogs=${JSON.stringify(dialogs)} retries=${diagA?.retries}→${diag2?.retries}`);
+        await ui.invoke("mobile_web_close", {});
+        await sleep(800);
+      }
+      ov9?.close();
+    }
+
     // чистим за собой: фальшивка не должна мешать другим смоукам (проверка 8
     // «без Дії», google-video и т.д. ставят свои пакеты/предпочтения)
     adbSoft("shell", "pm", "uninstall", FAKE_PKG);

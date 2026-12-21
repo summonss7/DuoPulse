@@ -753,7 +753,7 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   adb-тапы (App Link гейтится hasGesture — JS-клик не жест; тап по CSS×dpr
   границам WebView из uiautomator-дампа, паттерн 236; scrollIntoView не
   успевает — повторный замер до 3 попыток, иначе тап улетает за экран),
-  11 проверок: http-сёрфинг жив (регресс), google.com-клик не улетает в
+  17 проверок (11 прежних + фаза 9 duopulse-308): http-сёрфинг жив (регресс), google.com-клик не улетает в
   Chrome-приложение, intent://-фолбэк в оверлее, intent://→market поднимает
   Play Store (topResumedActivity, cold-start небыстрый — до 45 с; BACK
   возвращает), custom-схема без приложения — тишина, vnd.youtube:ID — хук
@@ -769,7 +769,38 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   обязан открыть фальшивку С DEEPLINK (topResumedActivity + текст «url:
   https://diia.app/duo261» в uiautomator) — детерминированная замена
   «проверена на телефоне Артёма» 261; в конце фальшивка сносится (pm
-  uninstall несуществующего — exit!=0, гасится adbSoft). Ловушка: цель CDP
+  uninstall несуществующего — exit!=0, гасится adbSoft). Фаза 9
+  (duopulse-308, жалоба «не могу опять зайти в електронний суд через Дію»,
+  алерт «Виникла помилка під час запиту до сервера undefined»): ЖИВОЙ круг
+  id.court.gov.ua → id.gov.ua/diiaid-auth — вход через Дія.Підпис (кнопка
+  «Авторизуватись з ID.GOV.UA» — fetch страницы, JS-клик достаточен; способ
+  «Дія.Підпис» — живой тап, hasGesture). Диагноз карточки: страница ОДИН раз
+  зовёт authGetLink (deeplink diia.app + QR) и дальше каждые 10 с опрашивает
+  getSignHashStatus, пока пользователь подписывает в Дії — DuoPulse в фоне,
+  и ОДИН упавший опрос (усыпление фоновых, смена сети на возврате, 5xx, пустое
+  200) сайт считает фатальным: closeDimmerView, алерт, опрос умирает.
+  Фикс — document-start пейлоад assets/duopulse/diia-poll-retry.js на
+  id.gov.ua (installDiiaPollRetry): наследник XMLHttpRequest повторяет
+  транспортные неудачи/5xx/пустое-200 ПОЛУЧЕННОГО страницы объекта тем же
+  XHR (метод/заголовки/тело), пауза 1→15 с, бюджет 10 мин; слушатели
+  повтора стоят ПЕРВЫМИ — обработчики страницы (onload/onerror,
+  duopulse-263-сигнатура SendMSSRequest) неудачную попытку не видят; offline
+  — повтор по событию online; 4xx странице сразу (её алерт как прежде);
+  маркер __dpDiiaPoll, журнал console «DPDIIA:retry …» (onConsole → logcat
+  DuoPulseWeb «diia-poll:»). Юнит-тесты — src/mobile/diia-poll-retry.test.ts
+  (фейковый XHR поверх happy-dom, сценарии транспорта/5xx/400/бюджета).
+  Проверки фазы: QR+deeplink без алертов, пейлоад в документе, тап QR →
+  фальшивая Дія с НАСТОЯЩИМ deeplink offer-request, сеть страницы гасится В
+  ФОНЕ (Network.emulateNetworkConditions offline, окно 16 с > периода опроса)
+  — вернулся: алерта НЕТ, diag.retries ≥ 1, given 0; сеть вернулась — опрос
+  снова 200, QR на месте, logcat «diia-poll: retry»; инъекция ответа 400
+  (Fetch.enable + fulfillRequest по getSignHashStatus) — алерт САЙТА как
+  прежде, retries не вырос. Живые суд/id.gov.ua с эмулятора недоступны —
+  фаза целиком SOFT (не роняет прогон). Ловушка: цель оверлея живого сайта
+  без ?r= — pageWhere по предикату адреса + onEvent-события наружу (connect
+  расширен send/onEvent); JS-алерт В ФОНЕ показывается (не подавляется
+  фоном) — диалог ловится uiautomator-дампом текста, CDP Page.javascriptDialogOpening
+  дублирует. Ловушка: цель CDP
   переживает навигацию — адрес diia.app читай ЖИВЫМ соединением (overlayPage
   по ?r= цель теряет), мёртвые цели висят в /json. Результат —
   e2e/mobile/applink-smoke-last-run.json (gitignore, рантайм-артефакт).
