@@ -308,6 +308,10 @@ try {
   // ☆ шапки → закладка → чип строки закладок (название = title страницы dp294)
   const starred = await uiTap((n) => n.desc === "В избранное" && n.cls === "android.view.View", "☆ (В избранное)");
   check("A3 ☆ шапки нажата (звёздочка нативной шапки)", starred);
+  // duopulse-307: ☆ спрашивает раздел (нижний лист, как на Windows) —
+  // закладка дефолтной группы даёт чип строки шапки
+  const picked = await uiTap((n) => n.text === "Избранное (по умолчанию)", "Избранное (по умолчанию)");
+  check("A3b шит раздела открыт, выбрана группа по умолчанию", picked);
   await sleep(1500);
   let nodes = uiDump();
   const chipNode = (nodes) => nodes.find((n) => n.text === "dp294" && n.cls === "android.widget.TextView");

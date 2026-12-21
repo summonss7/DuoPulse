@@ -4,9 +4,9 @@ import android.util.Log
 
 /*
  * JNI-мост закладок web-оверлея (карточка duopulse-193): пункты «☆ В закладки»
- * и «★ Закладки» меню «⋮» оверлея. Тот же HistoryStore Core (SQLite профиля),
- * что у команд history.* мобильной ветки, — страница закладится в дефолтную
- * группу «Избранное» и уедет в синк аккаунта Aila; экспорты
+ * и «★ Закладки» меню «⋮» оверлея, звёздочка шапки и шит выбора раздела
+ * (duopulse-307). Тот же HistoryStore Core (SQLite профиля), что у команд
+ * history.* мобильной ветки, — закладка уедет в синк аккаунта Aila; экспорты
  * Java_dev_duopulse_mobile_MobileBookmarksNative_* — src-tauri/src/mobile_history.rs.
  *
  * Обёртки гасят любые сбои (как MobileAdblockNative/MobilePassNative): сбой =
@@ -29,6 +29,18 @@ object MobileBookmarksNative {
   /** Переключить закладку (добавить с заголовком / удалить); новое состояние. */
   @JvmStatic external fun toggleBookmark(url: String, title: String): Boolean
 
+  /** Группы для шита выбора раздела (duopulse-307): JSON-массив в порядке
+   *  дерева [{id,name,depth,isDefault}] — как мини-меню звёздочки десктопа. */
+  @JvmStatic external fun listGroups(): String
+
+  /** Добавить закладку в ВЫБРАННУЮ группу (duopulse-307): groupId 0 —
+   *  «Избранное» (по умолчанию), иначе id группы; true — заложено. */
+  @JvmStatic external fun addBookmarkTo(url: String, title: String, groupId: Long): Boolean
+
+  /** Создать группу («Новая группа…» шита выбора): id новой, −1 — сбой
+   *  (пустое имя/дубликат/JNI). */
+  @JvmStatic external fun createGroup(name: String): Long
+
   // --- безопасные обёртки (зовёт MobileWebHelper) --------------------------
 
   @JvmStatic fun has(url: String): Boolean =
@@ -45,5 +57,30 @@ object MobileBookmarksNative {
       toggleBookmark(url, title)
     } catch (e: Throwable) {
       Log.w(TAG, "bookmarks-toggle: сбой JNI ($e)"); false
+    }
+
+  /** Группы шита выбора (null — мост недоступен, шит не открываем). */
+  @JvmStatic fun groups(): String? =
+    if (!ready) null
+    else try {
+      listGroups().ifEmpty { null }
+    } catch (e: Throwable) {
+      Log.w(TAG, "bookmarks-groups: сбой JNI ($e)"); null
+    }
+
+  @JvmStatic fun add(url: String, title: String, groupId: Long): Boolean =
+    if (!ready) false
+    else try {
+      addBookmarkTo(url, title, groupId)
+    } catch (e: Throwable) {
+      Log.w(TAG, "bookmarks-add: сбой JNI ($e)"); false
+    }
+
+  @JvmStatic fun makeGroup(name: String): Long =
+    if (!ready) -1
+    else try {
+      createGroup(name)
+    } catch (e: Throwable) {
+      Log.w(TAG, "bookmarks-newgroup: сбой JNI ($e)"); -1
     }
 }

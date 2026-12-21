@@ -373,6 +373,11 @@ nodes = dump();
 check("до закладки чипа DP290-C в шапке нет", !hasText(nodes, "DP290-C"),
   hasText(nodes, "DP290-C") ? "текст на экране: " + whereText(nodes, "DP290-C") : "");
 check("звёздочка шапки найдена (StarIcon)", await tapWhere(icon("В избранное")));
+// duopulse-307: ☆ теперь СПРАШИВАЕТ раздел (нижний лист, паритет Windows) —
+// кладём в «Избранное» (дефолт): чип строки = закладка дефолтной группы
+check("шит выбора раздела открыт, тап «Избранное (по умолчанию)»",
+  await tapWhere((n) => attr(n, "text") === "Избранное (по умолчанию)" &&
+    attr(n, "class").includes("TextView")));
 const chip = await until(() => (hasText(dump(), "DP290-C") ? true : null), 10000);
 check("☆ страницы: закладка появилась ЧИПОМ в шапке оверлея (строка закладок)", !!chip);
 

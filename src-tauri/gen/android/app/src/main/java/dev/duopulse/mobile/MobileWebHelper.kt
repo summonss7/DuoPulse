@@ -418,10 +418,12 @@ object MobileWebHelper {
 
   /** Открытое меню «⋮» шапки (закрыть при teardown, duopulse-145). */
   private var menu: PopupWindow? = null
-
   /** Нижний лист выбора аккаунта автозаполнения (duopulse-166; закрыть при
    *  teardown — поверхность выбора исчезла вместе с оверлеем). */
   private var accountSheet: PopupWindow? = null
+  /** Нижний лист выбора раздела новой закладки (duopulse-307) — тот же
+   *  жизненный цикл: teardown сносит вместе с оверлеем. */
+  private var bmPickSheet: PopupWindow? = null
 
   /** Оверлей спрятан за встроенным плеером (видео открыто из выдачи,
    *  duopulse-139): WebView жив, системный «назад» возвращает к выдаче. */
@@ -1002,6 +1004,151 @@ object MobileWebHelper {
     b.contentDescription = if (on) "Убрать из избранного" else "В избранное"
   }
 
+  /** Звёздочка шапки и пункт «В закладки» меню (duopulse-307, жалоба «не
+   *  даёт выбрать раздел — добавляет сразу в общий, сделай как на windows-
+   *  версии»): закладанная страница — убрать, незакладанная — шит выбора
+   *  раздела (мини-меню звёздочки десктопа). */
+  private fun toggleStarOrPick(act: MainActivity, url: String, title: String) {
+    if (MobileBookmarksNative.has(url)) {
+      MobileBookmarksNative.toggle(url, title) // закладана → снимает
+      syncStar(url)
+      refreshBookmarkBar() // duopulse-290: строка закладок шапки — живая
+      Toast.makeText(act, "☆ Убрано из закладок", Toast.LENGTH_SHORT).show()
+      return
+    }
+    showBookmarkPicker(act, url, title)
+  }
+
+  /** Применить выбор шита (и «создать группу → добавить»): пишет в Core,
+   *  звёздочка/строка закладок шапки и строка старта перерисовываются,
+   *  тост подтверждает раздел (как у меню звёздочки десктопа). */
+  private fun bookmarkAdded(act: MainActivity, url: String, title: String, name: String, id: Long) {
+    val on = MobileBookmarksNative.add(url, title, id)
+    syncStar(url)
+    refreshBookmarkBar() // duopulse-290: чип/строка — сразу; пинг перечитает и старт
+    Toast.makeText(
+      act,
+      if (on) "★ Добавлено в «$name»" else "Закладка не добавлена",
+      Toast.LENGTH_SHORT
+    ).show()
+  }
+
+  /** Нативный нижний лист выбора РАЗДЕЛА новой закладки (duopulse-307):
+   *  список групп в порядке дерева (подгруппы — с отступом, по умолчанию —
+   *  с пометкой) и «Новая группа…» с диалогом ввода; что закладаем —
+   *  заголовок страницы и адрес (duopulse-187, как мини-меню десктопа).
+   *  Стиль — m-sheet мобильной ветки (лист аккаунтов duopulse-166). */
+  private fun showBookmarkPicker(act: MainActivity, url: String, title: String) {
+    bmPickSheet?.dismiss()
+    val wv = webView ?: return
+    val raw = MobileBookmarksNative.groups()
+    if (raw == null) {
+      Toast.makeText(act, "Закладки недоступны", Toast.LENGTH_SHORT).show()
+      return
+    }
+    val groups = try {
+      org.json.JSONArray(raw)
+    } catch (e: Exception) {
+      Log.w("DuoPulseWeb", "bookmarks-picker: битый JSON групп ($e)")
+      return
+    }
+    val dp = { v: Int -> (v * act.resources.displayMetrics.density).toInt() }
+    val ripple = TypedValue().let {
+      act.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
+      it.resourceId
+    }
+
+    val list = LinearLayout(act)
+    list.orientation = LinearLayout.VERTICAL
+    list.setPadding(dp(8), dp(10), dp(8), dp(12))
+    list.background = GradientDrawable().apply {
+      cornerRadii = floatArrayOf(
+        dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(),
+        0f, 0f, 0f, 0f) // скругление только сверху — лист у нижней кромки
+      setColor(Color.parseColor("#1d282b")) // --bg-elevated
+      setStroke(dp(1), Color.argb(64, 189, 254, 79))
+    }
+    val row = LinearLayout.LayoutParams(
+      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+
+    // что закладаем (duopulse-187: строка-заголовок с именем и адресом)
+    val head = TextView(act)
+    head.text = title.ifEmpty { url }
+    head.setTextColor(Color.parseColor("#F2F7EE")) // --text-primary
+    head.textSize = 14f
+    head.setPadding(dp(12), dp(4), dp(12), dp(2))
+    list.addView(head, row)
+    val addr = TextView(act)
+    addr.text = url
+    addr.setTextColor(Color.parseColor("#8a94a6")) // --text-secondary
+    addr.textSize = 12f
+    addr.setPadding(dp(12), 0, dp(12), dp(6))
+    list.addView(addr, row)
+
+    for (i in 0 until groups.length()) {
+      val g = groups.getJSONObject(i)
+      val name = g.getString("name")
+      val gid = g.getLong("id")
+      val item = TextView(act)
+      // отступ подгрупп (duopulse-151: глубина дерева), пометка дефолта —
+      // как DOM-шит ветки ({name} (по умолчанию))
+      item.text = (if (g.optInt("depth", 1) > 1) "· ".repeat(g.optInt("depth", 1) - 1) else "") +
+        name + (if (g.optBoolean("isDefault", false)) " (по умолчанию)" else "")
+      item.setTextColor(Color.parseColor("#F2F7EE"))
+      item.textSize = 16f
+      item.gravity = Gravity.CENTER_VERTICAL
+      item.setPadding(dp(12), dp(13), dp(12), dp(13))
+      item.setBackgroundResource(ripple)
+      item.isClickable = true
+      item.setOnClickListener {
+        bmPickSheet?.dismiss()
+        bookmarkAdded(act, url, title, name, gid)
+      }
+      list.addView(item, row)
+    }
+
+    val newG = TextView(act)
+    newG.text = "Новая группа…"
+    newG.setTextColor(Color.parseColor("#BDFE4F")) // --accent-neon, .m-sheet-new
+    newG.textSize = 16f
+    newG.gravity = Gravity.CENTER_VERTICAL
+    newG.setPadding(dp(12), dp(13), dp(12), dp(13))
+    newG.setBackgroundResource(ripple)
+    newG.isClickable = true
+    newG.setOnClickListener {
+      bmPickSheet?.dismiss()
+      val input = EditText(act).apply { hint = "Имя группы" }
+      val box = LinearLayout(act).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), 0, dp(16), 0)
+        addView(input)
+      }
+      AlertDialog.Builder(act)
+        .setTitle("Новая группа")
+        .setView(box)
+        .setPositiveButton("Создать группу") { _, _ ->
+          val name = input.text.toString().trim()
+          if (name.isEmpty()) return@setPositiveButton
+          val id = MobileBookmarksNative.makeGroup(name)
+          if (id > 0) bookmarkAdded(act, url, title, name, id)
+          else Toast.makeText(
+            act, "Группа не создана: имя пустое или занято", Toast.LENGTH_SHORT).show()
+        }
+        .setNegativeButton(android.R.string.cancel, null)
+        .show()
+    }
+    list.addView(newG, row)
+
+    val popup = PopupWindow(list, LinearLayout.LayoutParams.MATCH_PARENT,
+      LinearLayout.LayoutParams.WRAP_CONTENT, true)
+    popup.setBackgroundDrawable(ColorDrawable())
+    popup.isOutsideTouchable = true
+    popup.elevation = dp(12).toFloat()
+    popup.setOnDismissListener { bmPickSheet = null }
+    bmPickSheet = popup
+    popup.showAtLocation(wv, Gravity.BOTTOM, 0, 0)
+  }
+
   /** Подсветка очков-инкогнито оверлея (duopulse-207): состояние режима —
    *  из UI-webview Tauri (хук __duopulsePrivateOn старта). */
   private fun queryPrivateState() {
@@ -1305,20 +1452,16 @@ object MobileWebHelper {
     items += "⧉  Новая вкладка" to { newBlankTab(act) }
     items += "★  Закладки" to { openBookmarksList() }
     // Страница — в закладки (duopulse-193): тот же стор, что у экрана
-    // закладок ветки (JNI MobileBookmarksNative); ☆/★ — текущее состояние,
-    // повторный выбор снимает. Доверенный URL — SPA-хук держит свежее.
+    // закладок ветки (JNI MobileBookmarksNative); ☆/★ — текущее состояние.
+    // duopulse-307: добавление — через шит выбора раздела (как на Windows),
+    // повторный выбор по закладанной странице снимает. Доверенный URL —
+    // SPA-хук держит свежее.
     val pageUrl = trustedUrl(wv)
     if (pageUrl != null) {
       val starred = MobileBookmarksNative.has(pageUrl)
       items += (if (starred) "★" else "☆") + "  " +
         (if (starred) "Убрать из закладок" else "В закладки") to {
-          val on = MobileBookmarksNative.toggle(pageUrl, wv.title ?: pageUrl)
-          Toast.makeText(
-            act,
-            if (on) "★ Добавлено в закладки" else "☆ Убрано из закладок",
-            Toast.LENGTH_SHORT
-          ).show()
-          refreshBookmarkBar() // duopulse-290: чип строки закладок появится/уйдёт
+          toggleStarOrPick(act, pageUrl, wv.title ?: pageUrl)
         }
     }
     items += "⟳  Обновить страницу" to { wv.reload() }
@@ -1586,6 +1729,8 @@ object MobileWebHelper {
     menu = null
     accountSheet?.dismiss()
     accountSheet = null
+    bmPickSheet?.dismiss() // duopulse-307: шит выбора раздела — тот же цикл
+    bmPickSheet = null
     auxMenu?.dismiss()
     auxMenu = null
     backCallback.isEnabled = false
@@ -2253,22 +2398,17 @@ object MobileWebHelper {
     addrEdit = edit
 
     // звёздочка закладки (duopulse-207; иконка — duopulse-210) — между
-    // адресом и GO, как mStar старта: контур/заливка, состояние/тап — тот
-    // же стор закладок, что у меню «⋮»
+    // адресом и GO, как mStar старта: контур/заливка. duopulse-307 (жалоба
+    // «добавляет сразу в общий раздел, не спрашивает»): тап по незакладанной
+    // странице открывает ШИТ ВЫБОРА РАЗДЕЛА (как мини-меню звёздочки
+    // десктопа), по закладанной — убирает закладку
     val star = StarIcon(act)
     star.contentDescription = "В избранное"
     star.setBackgroundResource(rippleId)
     star.setOnClickListener {
       val wv = webView ?: return@setOnClickListener
       val url = trustedUrl(wv) ?: return@setOnClickListener
-      val on = MobileBookmarksNative.toggle(url, wv.title ?: url)
-      syncStar(url)
-      refreshBookmarkBar() // duopulse-290: строка закладок шапки — живая
-      Toast.makeText(
-        act,
-        if (on) "★ Добавлено в закладки" else "☆ Убрано из закладок",
-        Toast.LENGTH_SHORT
-      ).show()
+      toggleStarOrPick(act, url, wv.title ?: url)
     }
     urlRow.addView(star, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
       marginStart = dp(8)

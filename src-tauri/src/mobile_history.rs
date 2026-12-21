@@ -298,25 +298,31 @@ pub async fn history_favicon(
 
 // ---------------------------------------------------------------------------
 // JNI-мост закладок web-оверлея (duopulse-193): пункты «☆ В закладки» /
-// «★ Закладки» меню «⋮» оверлея (Kotlin-объект MobileBookmarksNative) зовут
-// тот же HistoryStore, что и команды history.* выше, — страница оверлея
-// закладится в дефолтную группу без открытия UI-ветки. Синк аккаунта будим
+// «★ Закладки» меню «⋮» оверлея и звёздочка его шапки (Kotlin-объект
+// MobileBookmarksNative) зовут тот же HistoryStore, что и команды history.*
+// выше, — страница оверлея закладится без открытия UI-ветки. duopulse-307:
+// добавление СПРАШИВАЕТ раздел — шит выбора группы (как мини-меню
+// звёздочки десктопа): listGroups (дерево для списка), addBookmarkTo
+// (в выбранную группу), createGroup («Новая группа…»). Синк аккаунта будим
 // как в мутаторах (schedule_sync): закладка уедет в облако с дебаунсом.
 // Паника Rust не должна валить браузер: тела под catch_unwind, строки
 // извлекаются ДО замыкания (как mobile_adblock). Только Android. Имена
-// экспортов — ровно имена Kotlin-методов (hasBookmark/toggleBookmark), JNI
-// резолвит по ним (грабля прогона 193: _has/_toggle = UnsatisfiedLinkError).
+// экспортов — ровно имена Kotlin-методов (hasBookmark/toggleBookmark/
+// listGroups/addBookmarkTo/createGroup), JNI резолвит по ним (грабля
+// прогона 193: _has/_toggle = UnsatisfiedLinkError).
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "android")]
 pub mod jni {
+    use std::collections::HashSet;
     use std::sync::{Arc, OnceLock};
 
     use jni::objects::{JClass, JString};
-    use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
+    use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
 
     use crate::aila::AilaAccount;
+    use crate::history::contract::BookmarkGroupInfo;
     use crate::history::HistoryStore;
 
     static STATE: OnceLock<(Arc<HistoryStore>, Arc<AilaAccount>)> = OnceLock::new();
@@ -377,6 +383,124 @@ pub mod jni {
         match std::panic::catch_unwind(flip) {
             Ok(Some(on)) if on => JNI_TRUE,
             _ => JNI_FALSE,
+        }
+    }
+
+    /// Группы в порядке дерева для шита выбора (duopulse-307): корни по
+    /// позиции (group_list уже сортирует), подгруппы — сразу за родителем;
+    /// группы с битым parentId — как корни (семантика groupTreeOrder
+    /// UI-ветки, groups-tree.ts). Клон копеечный: групп единицы.
+    fn tree_order(groups: &[BookmarkGroupInfo]) -> Vec<BookmarkGroupInfo> {
+        fn walk(
+            groups: &[BookmarkGroupInfo],
+            parent: Option<i64>,
+            out: &mut Vec<BookmarkGroupInfo>,
+            seen: &mut HashSet<i64>,
+        ) {
+            for g in groups.iter().filter(|g| g.parent_id == parent) {
+                if !seen.insert(g.id) {
+                    continue;
+                }
+                out.push(g.clone());
+                walk(groups, Some(g.id), out, seen);
+            }
+        }
+        let ids: HashSet<i64> = groups.iter().map(|g| g.id).collect();
+        // корни: без родителя или с родителем вне списка (битые)
+        let mut roots: Vec<Option<i64>> = vec![None];
+        let mut missing: Vec<i64> = groups
+            .iter()
+            .filter_map(|g| g.parent_id.filter(|p| !ids.contains(p)))
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        roots.extend(missing.into_iter().map(Some));
+        let mut out = Vec::with_capacity(groups.len());
+        let mut seen = HashSet::new();
+        for r in roots {
+            walk(groups, r, &mut out, &mut seen);
+        }
+        out
+    }
+
+    /// Список групп для шита выбора раздела (duopulse-307, паритет
+    /// мини-меню звёздочки десктопа): JSON-массив в порядке дерева
+    /// [{id,name,depth,isDefault}] — Kotlin парсит org.json. Сбой — пустая
+    /// строка (шит не откроется, серфинг не страдает).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_dev_duopulse_mobile_MobileBookmarksNative_listGroups(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        let list = || -> Option<String> {
+            let (h, _) = STATE.get()?;
+            let groups = tree_order(&h.group_list().ok()?);
+            let arr: Vec<serde_json::Value> = groups
+                .iter()
+                .map(|g| {
+                    serde_json::json!({
+                        "id": g.id, "name": g.name,
+                        "depth": g.depth, "isDefault": g.is_default,
+                    })
+                })
+                .collect();
+            serde_json::to_string(&arr).ok()
+        };
+        let json = std::panic::catch_unwind(list)
+            .unwrap_or_default()
+            .unwrap_or_default();
+        match env.new_string(json) {
+            Ok(js) => js.as_raw(),
+            Err(_) => jni::objects::JObject::null().as_raw() as jstring,
+        }
+    }
+
+    /// Добавить закладку страницы в ВЫБРАННУЮ группу (duopulse-307):
+    /// groupId 0 — группа по умолчанию («Избранное»), иначе — id группы.
+    /// Возврат — новое состояние (true — в закладках); ошибка стора — false.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_dev_duopulse_mobile_MobileBookmarksNative_addBookmarkTo(
+        mut env: JNIEnv,
+        _class: JClass,
+        url: JString,
+        title: JString,
+        group_id: jlong,
+    ) -> jboolean {
+        let url = opt_str(&mut env, url);
+        let title = opt_str(&mut env, title).unwrap_or_default();
+        let group = (group_id > 0).then_some(group_id);
+        let add = || -> Option<bool> {
+            let (h, acc) = STATE.get()?;
+            let u = url.as_deref()?;
+            h.bookmark_add_to(u, &title, group).ok()?;
+            acc.schedule_sync();
+            Some(true)
+        };
+        match std::panic::catch_unwind(add) {
+            Ok(Some(true)) => JNI_TRUE,
+            _ => JNI_FALSE,
+        }
+    }
+
+    /// Создать группу (шит выбора «Новая группа…», duopulse-307): имя
+    /// уникально среди корневых, пустое/дубликат — ошибка. Возврат — id
+    /// новой группы, −1 — сбой (шит остаётся, можно выбрать существующую).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_dev_duopulse_mobile_MobileBookmarksNative_createGroup(
+        mut env: JNIEnv,
+        _class: JClass,
+        name: JString,
+    ) -> jlong {
+        let name = opt_str(&mut env, name);
+        let make = || -> Option<i64> {
+            let (h, acc) = STATE.get()?;
+            let id = h.group_add(name.as_deref()?, None).ok()?.id;
+            acc.schedule_sync();
+            Some(id)
+        };
+        match std::panic::catch_unwind(make) {
+            Ok(Some(id)) => id,
+            _ => -1,
         }
     }
 }
