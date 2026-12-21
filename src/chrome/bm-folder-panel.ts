@@ -38,11 +38,12 @@
 // что сверху, — есть, в папочках — нету»); исполнение то же, что средний
 // клик (вкладка) и webapps.open_ephemeral (окно без хрома), панель закрывается.
 // Группа — из ?group=<id> (передал открывший, ui_panel_open query).
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
-import type { BookmarkGroupInfo, HistoryBookmark } from "../bridge";
+import type { BookmarkGroupInfo, HistoryBookmark, HistoryFaviconChanged } from "../bridge";
 import {
   applyFavicon,
+  applyFaviconChanged,
   badgeHost,
   badgeHue,
   badgeLetter,
@@ -313,6 +314,29 @@ export function initBmFolderPanel(): void {
   // duopulse-258: фоновое слияние закладок перечитывает открытую папку —
   // пришедшие/ушедшие закладки и подпапки видны сразу; во время тяги не трогаем
   void listen(bridge.events.historyChanged, () => {
+    if (dragUrl === "" && dragSubId === null) void renderPanel();
+  });
+  // duopulse-310: курсор над панелью — доклад строке закладок (панель —
+  // отдельный webview, её pointer-события в строку не приходят): наведённое
+  // меню папки живёт, пока курсор на панели, и уходит, когда он её покинул.
+  // Первый доклад — по факту: курсор мог уже стоять на панели, когда её
+  // бандл загрузился
+  const reportHover = (over: boolean): void => {
+    void emit("bm-folder-hover", over).catch(err);
+  };
+  document.addEventListener("pointerenter", () => reportHover(true));
+  document.addEventListener("pointerleave", () => reportHover(false));
+  let under = false;
+  try {
+    under = document.documentElement.matches(":hover");
+  } catch {
+    under = false;
+  }
+  reportHover(under);
+  // сайт сменил иконку (duopulse-310): сеансный кэш значков — новый, строки
+  // перерисовываются с ней
+  void listen<HistoryFaviconChanged>(bridge.events.historyFaviconChanged, (ev) => {
+    applyFaviconChanged(ev.payload.host, ev.payload.icon);
     if (dragUrl === "" && dragSubId === null) void renderPanel();
   });
   // Выбор пункта нативного меню панели (duopulse-189): Core адресует событие

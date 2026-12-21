@@ -250,6 +250,7 @@ export interface DuoPulseBridgeContract {
   FileDlProgress: FileDlProgress;
   FileDlStarted: FileDlStarted;
   HistoryChanged: HistoryChanged;
+  HistoryFaviconChanged: HistoryFaviconChanged;
   PageLoaded: PageLoaded;
   PageVideoDetected: PageVideoDetected;
   PasswordsSavePrompt: PasswordsSavePrompt;
@@ -2345,6 +2346,19 @@ export interface HistoryChanged {
    * удалено локально по надгробиям.
    */
   removed: number;
+}
+/**
+ * history:favicon_changed (duopulse-310): кэш фавиконов хоста обновлён — сайт сменил иконку, живая страница объявила новый адрес (или файл заменили по тому же адресу). Строка закладок, панель папки и таб-бар сбрасывают сеансную копию и перерисовывают значок сразу, а не через 30 дней TTL.
+ */
+export interface HistoryFaviconChanged {
+  /**
+   * Ключ кэша: хост с портом (как у history.favicon).
+   */
+  host: string;
+  /**
+   * Новая иконка (data-URL) либо null — «иконки нет».
+   */
+  icon?: string | null;
 }
 /**
  * page:loaded: документ загружен (M3 — детектор контента; каркас с 1.1).

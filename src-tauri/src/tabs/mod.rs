@@ -1324,6 +1324,7 @@ impl TabManager {
         } else {
             (String::new(), String::new())
         };
+        let incognito = entry.incognito;
         drop(st);
         if record_visit {
             if let Err(e) = app
@@ -1332,6 +1333,14 @@ impl TabManager {
             {
                 eprintln!("history: визит не записан ({visit_url}): {e}");
             }
+        }
+        // duopulse-310: страница объявила иконку — сверить кэш (инкогнито —
+        // без следа хостов в профиле, как визиты)
+        if matches!(event, PageLoadEvent::Finished)
+            && matches!(url.scheme(), "http" | "https")
+            && !incognito
+        {
+            probe_favicon(app, id, url, incognito);
         }
         self.finish(app);
     }
@@ -1363,6 +1372,7 @@ impl TabManager {
         } else {
             Some(entry.url.clone())
         };
+        let (page_url, incognito) = (entry.url.clone(), entry.incognito);
         drop(st);
         if let Some(url) = note {
             if let Err(e) = app
@@ -1371,6 +1381,11 @@ impl TabManager {
             {
                 eprintln!("history: заголовок не обновлён ({url}): {e}");
             }
+        }
+        // duopulse-310: SPA выставляет <link rel=icon> после загрузки — смена
+        // заголовка (переход внутри приложения) повод переспросить страницу
+        if let Ok(u) = Url::parse(&page_url) {
+            probe_favicon(app, id, &u, incognito);
         }
         self.finish(app);
     }
@@ -1481,6 +1496,111 @@ impl TabManager {
         self.finish(app);
         Ok(())
     }
+}
+
+/// Подсказка фавикона (duopulse-310): вкладка загрузила http/https страницу
+/// (или сменила заголовок — SPA выставляет иконку после головы) — спросить у
+/// документа адрес `<link rel=icon>` (favicon::PROBE_JS, ExecuteScript из
+/// Core — content-бандл не трогаем) и сверить источник кэша: сайт сменил
+/// иконку — строка закладок и таб-бар получают новую сразу (событие
+/// history:favicon_changed), а не через 30 дней TTL; тот же адрес старше 6
+/// часов — условный GET (файл заменили по тому же адресу). Жалоба Артёма:
+/// ERP Ai-Business сменил иконку 16.12, в строке закладок до января стояла
+/// старая — кэш по хосту жил 30 дней, не глядя на страницу. Инкогнито —
+/// без пробы (хосты не попадают в профиль). Решение и сеть — вне UI-нити.
+fn probe_favicon(app: &AppHandle, tab_id: &str, url: &Url, incognito: bool) {
+    if incognito || !matches!(url.scheme(), "http" | "https") || !crate::favicon::probe_due(tab_id)
+    {
+        return;
+    }
+    let page_url = url.to_string();
+    let Some(wv) = app.get_webview(tab_id) else {
+        return;
+    };
+    let app = app.clone();
+    let _ = wv.with_webview(move |pw| unsafe {
+        use webview2_com::ExecuteScriptCompletedHandler;
+        let Ok(core) = pw.controller().CoreWebView2() else {
+            return;
+        };
+        let app = app.clone();
+        let _ = core.ExecuteScript(
+            &windows_core::HSTRING::from(crate::favicon::PROBE_JS),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |_hr, res| {
+                // результат — JSON: строка адреса либо null (иконок не объявляет)
+                if let Ok(Some(hint)) = serde_json::from_str::<Option<String>>(&res.to_string()) {
+                    spawn_favicon_hint(&app, &page_url, &hint);
+                }
+                Ok(())
+            })),
+        );
+    });
+}
+
+/// Фоновая часть подсказки фавикона (duopulse-310): сверка источника кэша с
+/// адресом страницы и сеть — вне UI-нити; иконка сменилась — событием в UI.
+fn spawn_favicon_hint(app: &AppHandle, page_url: &str, hint: &str) {
+    let Some(host) = crate::favicon::cache_key(page_url) else {
+        return;
+    };
+    let history = app
+        .state::<std::sync::Arc<crate::history::HistoryStore>>()
+        .inner()
+        .clone();
+    let cached = history.favicon_entry(&host);
+    let view = cached.as_ref().map(|c| (c.data.as_str(), c.src.as_str(), c.age_ms()));
+    use crate::favicon::HintAction;
+    if matches!(
+        crate::favicon::hint_action(hint, view),
+        HintAction::Ignore | HintAction::Keep
+    ) {
+        return; // без сети — и без паузы
+    }
+    if !crate::favicon::hint_claim(&host, hint) {
+        return;
+    }
+    let socks_port = app
+        .try_state::<Option<crate::vpn::router::Router>>()
+        .and_then(|r| r.inner().as_ref().map(crate::vpn::router::Router::port));
+    let page_url = page_url.to_string();
+    let hint = hint.to_string();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let new_icon = match crate::favicon::reconcile(&page_url, &hint, cached.as_ref(), socks_port)
+        {
+            Some(crate::favicon::HintUpdate::Touch) => {
+                let _ = history.favicon_touch(&host);
+                None
+            }
+            Some(crate::favicon::HintUpdate::Icon(icon)) => {
+                let changed = cached.as_ref().map_or(true, |c| c.data != icon.data);
+                let _ = history.favicon_store(&host, &icon);
+                changed.then_some(icon.data)
+            }
+            // иконки не было — негатив не новость: строка и так рисует бейдж
+            Some(crate::favicon::HintUpdate::Fetched(f)) => match f.icon {
+                Some(icon) => {
+                    let changed = cached.as_ref().map_or(true, |c| c.data != icon.data);
+                    let _ = history.favicon_store(&host, &icon);
+                    changed.then_some(icon.data)
+                }
+                None => {
+                    let _ = history.favicon_put_fetched(&host, None, f.responded);
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(icon) = new_icon {
+            let _ = emit::<crate::bridge::HistoryFaviconChangedEvent>(
+                &app,
+                &crate::bridge::HistoryFaviconChanged {
+                    host: host.clone(),
+                    icon: (!icon.is_empty()).then_some(icon),
+                },
+            );
+        }
+    });
 }
 
 /// Текущее время, unix-ms (метка сохранения сессии, отсчёт простоя вкладок).

@@ -1169,6 +1169,27 @@ impl BridgeEvent for AdblockBlockedCountEvent {
     type Payload = AdblockBlockedCount;
 }
 
+/// history:favicon_changed (duopulse-310): кэш фавиконов хоста обновлён —
+/// сайт сменил иконку, живая страница объявила новый адрес (или файл заменили
+/// по тому же адресу). Строка закладок, панель папки и таб-бар сбрасывают
+/// сеансную копию и перерисовывают значок сразу, а не через 30 дней TTL.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFaviconChanged {
+    /// Ключ кэша: хост с портом (как у history.favicon).
+    pub host: String,
+    /// Новая иконка (data-URL) либо null — «иконки нет».
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryFaviconChangedEvent;
+
+impl BridgeEvent for HistoryFaviconChangedEvent {
+    const NAME: &'static str = "history:favicon_changed";
+    type Payload = HistoryFaviconChanged;
+}
+
 /// webapps:meta — мета активной вкладки для панели установки (этап 1
 /// duopulse-243): ответ content/webapp.ts на probe (bridge webapps.meta).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -1589,6 +1610,7 @@ pub fn contract_json() -> serde_json::Value {
             "updater:check_done": { "payload": schema!(crate::updater::UpdaterCheckResult) },
             "settings:ui_lang_changed": { "payload": schema!(UiLangChanged) },
             "history:changed": { "payload": schema!(crate::history::HistoryChanged) },
+            "history:favicon_changed": { "payload": schema!(HistoryFaviconChanged) },
             "passwords:save_prompt": { "payload": schema!(PasswordsSavePrompt) },
             "auth:challenge": { "payload": schema!(crate::auth::AuthChallengeView) },
             "download:progress": { "payload": schema!(crate::download::DownloadProgress) },
@@ -1660,6 +1682,10 @@ fn event_names_match_registry() {
             (
                 <AdblockBlockedCountEvent as BridgeEvent>::NAME,
                 schema!(AdblockBlockedCount),
+            ),
+            (
+                <HistoryFaviconChangedEvent as BridgeEvent>::NAME,
+                schema!(HistoryFaviconChanged),
             ),
             (
                 <WebappsMetaEvent as BridgeEvent>::NAME,
@@ -2269,21 +2295,10 @@ async fn history_favicon(
     params: HistoryFaviconParams,
 ) -> Result<HistoryFaviconResult, String> {
     let history = history.inner().clone();
-    // ключ кэша и рамки фетча — http/https хост С ПОРТОМ (внутренние страницы
-    // без иконки, бейдж-буква остаётся): localhost:8080 и localhost:8081 —
-    // разные сайты, общий ключ по голому хосту склеивал их фавиконы
-    // (жалоба duopulse-257). port() отдаёт только нестандартный порт.
-    let host = url::Url::parse(&params.url)
-        .ok()
-        .filter(|u| u.scheme() == "https" || u.scheme() == "http")
-        .and_then(|u| {
-            let host = u.host_str()?.to_string();
-            match u.port() {
-                Some(p) => Some(format!("{host}:{p}")),
-                None => Some(host),
-            }
-        });
-    let Some(host) = host else {
+    // ключ кэша — http/https хост С ПОРТОМ (favicon::cache_key: localhost:8080
+    // и localhost:8081 — разные сайты, жалоба duopulse-257); подсказки вкладок
+    // duopulse-310 сверяют кэш по тому же ключу
+    let Some(host) = crate::favicon::cache_key(&params.url) else {
         return Ok(HistoryFaviconResult { icon: None });
     };
     // негатив-кэш — тоже ответ: не фетчим сайты без иконки на каждом рендере
@@ -2301,8 +2316,18 @@ async fn history_favicon(
     })
     .await
     .map_err(|e| e.to_string())?;
-    let _ = history.favicon_put_fetched(&host, fetched.icon.as_deref(), fetched.responded);
-    Ok(HistoryFaviconResult { icon: fetched.icon })
+    // иконка — с адресом источника и валидаторами ответа (сверка с живой
+    // страницей duopulse-310); «нет» — негатив, как прежде
+    match &fetched.icon {
+        Some(icon) => {
+            let _ = history.favicon_store(&host, icon);
+        }
+        None => {
+            let _ = history.favicon_put_fetched(&host, None, fetched.responded);
+        }
+    }
+    let icon = fetched.icon.map(|i| i.data);
+    Ok(HistoryFaviconResult { icon })
 }
 
 // --- карточка duopulse-058: группы избранного --------------------------------

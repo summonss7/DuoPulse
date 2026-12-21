@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
+  emit: () => Promise.resolve(),
   listen: (event: string, cb: (ev: { payload: unknown }) => void) => {
     menuCbs.push({ event, fire: (p) => cb({ payload: p }) });
     return Promise.resolve(() => {});

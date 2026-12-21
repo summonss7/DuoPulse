@@ -44,8 +44,9 @@
 // устаревшего рендера.
 import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
-import type { BookmarkGroupInfo, HistoryBookmark } from "../bridge";
+import type { BookmarkGroupInfo, HistoryBookmark, HistoryFaviconChanged } from "../bridge";
 import { groupTreeOrder, canGroupMoveTo } from "./groups-tree";
+import { FolderHoverMenu, type HoverOutcome } from "./bm-hover";
 import { openPanel, closePanel } from "./panel-window";
 import { openOverlayMenu, onOverlayMenuAction } from "./overlay-menu";
 import { beginInlineRename, bmSaveError } from "./bm-rename";
@@ -327,6 +328,9 @@ const favMemo = new Map<string, string>();
 /** Идущие запросы фавикона: строка перерисовывается часто, дедуп в полёте
  * не плодит параллельные фети одного хоста. */
 const favInflight = new Map<string, Promise<string | null>>();
+/** Поколение кэша хоста (duopulse-310): ответ запроса, ушедшего в Core ДО
+ *  обновления кэша событием, не затирает уже новую иконку старой. */
+const favGen = new Map<string, number>();
 
 /** Попросить у Core фавикон хоста (кэш → фетч в фоне), без дублей в полёте. */
 function faviconOf(host: string, url: string): Promise<string | null> {
@@ -334,10 +338,11 @@ function faviconOf(host: string, url: string): Promise<string | null> {
   if (memo) return Promise.resolve(memo);
   let p = favInflight.get(host);
   if (!p) {
+    const gen = favGen.get(host) ?? 0;
     p = bridge.history
       .favicon({ url })
       .then((r) => {
-        if (r.icon) favMemo.set(host, r.icon);
+        if (r.icon && (favGen.get(host) ?? 0) === gen) favMemo.set(host, r.icon);
         return r.icon ?? null;
       })
       .catch(() => null)
@@ -360,6 +365,23 @@ export function warmFavicon(url: string): Promise<string | null> {
 export function faviconCached(url: string): string | undefined {
   const host = favHost(url);
   return host ? favMemo.get(host) : undefined;
+}
+
+/** Кэш фавиконов хоста обновлён в Core (duopulse-310: сайт сменил иконку —
+ *  Core сверил кэш с живой страницей и прислал history:favicon_changed):
+ *  сеансную копию заменяем (null — иконки не стало), запрос в полёте
+ *  забываем — его ответ устарел. `host` — ключ Core (хост с портом); ключ
+ *  сеанса — без www (favHost). Перерисовку делает слушатель страницы. */
+export function applyFaviconChanged(
+  host: string | null | undefined,
+  icon: string | null | undefined,
+): void {
+  if (!host) return; // контракт: null — хоста нет (не http/https)
+  const key = host.replace(/^www\./, "");
+  favGen.set(key, (favGen.get(key) ?? 0) + 1);
+  favInflight.delete(key);
+  if (icon) favMemo.set(key, icon);
+  else favMemo.delete(key);
 }
 
 /** Показать фавикон сайта в значке чипа/строки (duopulse-161): Core разбирает
@@ -461,6 +483,9 @@ let dragFolderId: number | null = null;
 
 /** Папка, у которой открыта панель-меню (вторая.opena — закрыть). */
 let openFolderPanelId: number | null = null;
+/** Прямоугольник панели-меню (клиентские координаты UI-webview) — геометрия
+ *  «курсор ушёл из UI-webview в панель» (duopulse-310). */
+let panelRect: { x: number; y: number; w: number; h: number } | null = null;
 
 /** Рендер модели в строку (кнопки-чипы + кнопки-папки). */
 function render(model: BmBarModel): void {
@@ -511,18 +536,15 @@ function render(model: BmBarModel): void {
   model.folders.forEach((f, i) => el.append(folder(f, i === 0)));
 }
 
-/** Открыть меню папки у кнопки — панель-webview bmfolder (duopulse-147):
- * бейджи закладок, drag&drop внутри папки. Повторный клик по той же папке
- * закрывает меню (тумблер, как у нативного). */
-function openFolderMenu(btn: HTMLElement): void {
-  const groupId = Number(btn.dataset.folder);
-  if (!Number.isFinite(groupId)) return;
-  if (openFolderPanelId === groupId) {
-    openFolderPanelId = null;
-    closePanel();
-    return;
-  }
+/** Открыть панель-webview bmfolder папки (duopulse-147): бейджи закладок,
+ *  drag&drop внутри папки. Зовёт машина наведения (bm-hover.ts, duopulse-310):
+ *  кликом меню закреплено (живёт до клика мимо/Esc; повторный клик по той же
+ *  папке закрывает — тумблер, как у нативного), наведением — уходит само,
+ *  когда курсор покинул и папку, и панель. */
+function openFolderPanel(groupId: number): void {
   openFolderPanelId = groupId;
+  const btn = bar().querySelector<HTMLElement>(`.bm-folder[data-folder="${groupId}"]`);
+  if (!btn) return;
   const r = btn.getBoundingClientRect();
   // высота панели — точная по содержимому (duopulse-155): подгруппы и счёт
   // прямых закладок известны из group_list, крошка — если папка вложенная;
@@ -531,15 +553,33 @@ function openFolderMenu(btn: HTMLElement): void {
   const kids = g ? [...groupsById.values()].filter((x) => x.parentId === groupId).length : 0;
   const contentH = bmFolderPanelHeight(g?.parentId != null, kids, g?.count ?? 0);
   const h = Math.min(contentH, Math.max(60, window.innerHeight - r.bottom - 10));
+  panelRect = { x: Math.round(r.left), y: Math.round(r.bottom + 2), w: 340, h: Math.round(h) };
   openPanel(
     "bmfolder",
-    Math.round(r.left),
-    Math.round(r.bottom + 2),
-    340,
-    Math.round(h),
+    panelRect.x,
+    panelRect.y,
+    panelRect.w,
+    panelRect.h,
     false,
     `&group=${groupId}`,
   );
+}
+
+/** Исход машины наведения папок: панель открывается/закрывается; «pin» —
+ *  меню уже стояло наведением, клик лишь закрепил его (панель та же). */
+function onFolderMenuOutcome(o: HoverOutcome): void {
+  if (o.act === "open") openFolderPanel(o.id);
+  else if (o.act === "close") closeFolderMenu();
+}
+
+/** Закрыть меню папки самой строкой (уход курсора, удаление группы):
+ *  состояние сбрасываем сразу, не дожидаясь chrome-panel-closed — повторное
+ *  наведение на ту же папку открывает меню заново. */
+function closeFolderMenu(): void {
+  openFolderPanelId = null;
+  panelRect = null;
+  closePanel();
+  folderHover.closed();
 }
 
 /** Инициализация строки: клики/средний клик, наведение папок, обновление
@@ -550,8 +590,10 @@ export function initBmBar(): void {
     if ((e.target as HTMLElement).closest("input")) return; // правка имени
     const folder = (e.target as HTMLElement).closest<HTMLElement>(".bm-folder");
     if (folder) {
-      if (hoverTimer !== null) window.clearTimeout(hoverTimer);
-      openFolderMenu(folder);
+      // машина наведения (duopulse-310): открыть/переключить закреплённым,
+      // открытому наведением — закрепить, закреплённому — закрыть (тумблер)
+      const id = Number(folder.dataset.folder);
+      if (Number.isFinite(id)) folderHover.click(id);
       return;
     }
     const item = (e.target as HTMLElement).closest<HTMLElement>(".bm-item:not(.bm-folder)");
@@ -569,32 +611,52 @@ export function initBmBar(): void {
       void bridge.tabs.open({ url }).catch(err);
     }
   });
-  // наведение на папку (делегирование): открытие после паузы 250 мс —
-  // пролёт мыши по бару папки не раскрывает (как меню Chrome); во время
-  // drag&drop меню не открывается (курсор несёт чип/папку)
+  // наведение на папку (делегирование) — меню по наведению (duopulse-310;
+  // жалоба «при наведении на подгруппу закладок не всплывают закладки —
+  // нужно нажать»): пауза 250 мс (пролёт мыши по строке папку не раскрывает,
+  // как меню Chrome), наведённое меню уходит само, когда курсор покинул и
+  // папку, и панель; правила — bm-hover.ts (машина состояний с тестами)
   bar().addEventListener("pointerover", (e) => {
     const folder = (e.target as HTMLElement).closest<HTMLElement>(".bm-folder");
     if (folder === hoverFolder) return;
     hoverFolder = folder;
-    if (hoverTimer !== null) window.clearTimeout(hoverTimer);
-    hoverTimer = null;
-    if (folder && !dragUrl && dragFolderId === null) {
-      hoverTimer = window.setTimeout(() => {
-        hoverTimer = null;
-        if (openFolderPanelId !== Number(folder.dataset.folder)) openFolderMenu(folder);
-      }, 250);
-    }
+    const id = folder ? Number(folder.dataset.folder) : NaN;
+    folderHover.enter(Number.isFinite(id) ? id : null);
   });
   bar().addEventListener("pointerleave", () => {
     hoverFolder = null;
-    if (hoverTimer !== null) {
-      window.clearTimeout(hoverTimer);
-      hoverTimer = null;
+    folderHover.leave();
+  });
+  // панель-меню — отдельный webview, её pointer-события сюда не приходят:
+  // панель докладывает «курсор на мне» событием bm-folder-hover (держит
+  // наведённое меню), а пока её бандл грузится — геометрия: курсор ушёл из
+  // UI-webview В ПРЯМОУГОЛЬНИК панели — значит он на панели
+  document.documentElement.addEventListener("mouseleave", (e) => {
+    const p = panelRect;
+    if (openFolderPanelId === null || !p) return;
+    const m = 2; // зазор панели под папкой
+    if (
+      e.clientX >= p.x - m &&
+      e.clientX <= p.x + p.w + m &&
+      e.clientY >= p.y - m &&
+      e.clientY <= p.y + p.h + m
+    ) {
+      folderHover.panel(true);
     }
   });
+  void listen<boolean>("bm-folder-hover", (ev) => folderHover.panel(!!ev.payload));
   // панель-меню закрылась (Escape, клик мимо) — тумблер папки сбрасывается
   void listen("chrome-panel-closed", () => {
     openFolderPanelId = null;
+    panelRect = null;
+    folderHover.closed();
+  });
+  // кэш фавиконов обновлён в Core (duopulse-310: сайт сменил иконку —
+  // подсказка живой страницы): сеансную копию заменяем и строка
+  // перерисовывается — значок чипа/папки меняется сразу
+  void listen<HistoryFaviconChanged>(bridge.events.historyFaviconChanged, (ev) => {
+    applyFaviconChanged(ev.payload.host, ev.payload.icon);
+    void refreshBmBar();
   });
 
   // --- переименование (duopulse-149) / удаление и новая группа (duopulse-160) ---
@@ -660,6 +722,7 @@ export function initBmBar(): void {
     const url = item.dataset.url;
     if (url) {
       dragUrl = url;
+      folderHover.dragging(true); // наведение папок молчит до конца тяги
       item.classList.add("dragging");
       // payload для приёмников в ДРУГИХ webview (панель папки): url +
       // группа-источник, чтобы перенос снимал членство там, где чип жил
@@ -671,6 +734,7 @@ export function initBmBar(): void {
     const fid = item.dataset.folder;
     if (fid !== undefined) {
       dragFolderId = Number(fid);
+      folderHover.dragging(true); // наведение папок молчит до конца тяги
       item.classList.add("dragging");
       // payload для приёмников в ДРУГИХ webview (панель папки, duopulse-242):
       // id папки — приёмник знает форму подсветки по MIME-типу заранее
@@ -903,6 +967,7 @@ export function initBmBar(): void {
   bar().addEventListener("dragend", () => {
     dragUrl = "";
     dragFolderId = null;
+    folderHover.dragging(false);
     clearDragMarks();
     // дроп мог упасть в ДРУГОЙ webview (панель папки) и переложить чип/папку
     // — строка обновится сама по своему drop; здесь страхуемся от устаревания
@@ -986,10 +1051,7 @@ function deleteChip(url: string): void {
  *  «Удалить группу (с подгруппами)» страницы управления. Открытую панель
  *  этой папки закрываем — её данные устарели в момент удаления. */
 function deleteFolder(id: number): void {
-  if (openFolderPanelId === id) {
-    openFolderPanelId = null;
-    closePanel();
-  }
+  if (openFolderPanelId === id) closeFolderMenu();
   void bridge.history
     .groupRemove({ id })
     .then(refreshBmBar)
@@ -1086,9 +1148,18 @@ function beginFolderRename(id: number): void {
   });
 }
 
-/** Папка под курсором (делегированный hover) и таймер открытия. */
+/** Папка под курсором (делегированный hover): повторные pointerover на
+ *  детях той же кнопки машину наведения не дёргивают. */
 let hoverFolder: HTMLElement | null = null;
-let hoverTimer: number | null = null;
+/** Меню папки по наведению и клику (duopulse-310) — машина состояний без
+ *  DOM (bm-hover.ts); исходы — openFolderPanel/closeFolderMenu. */
+const folderHover = new FolderHoverMenu(
+  {
+    set: (fn, ms) => window.setTimeout(fn, ms),
+    clear: (id) => window.clearTimeout(id),
+  },
+  onFolderMenuOutcome,
+);
 
 /** Сестринские группы родителя (по позиции, из последнего рендера строки):
  *  список-контекст для вставки «рядом» с целью (folderPlacement). */

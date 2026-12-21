@@ -262,21 +262,10 @@ pub async fn history_favicon(
     params: HistoryFaviconParams,
 ) -> Result<HistoryFaviconResult, String> {
     let history = history.inner().clone();
-    // ключ кэша и рамки фетча — http/https хост (внутренние страницы без
-    // иконки, бейдж-буква остаётся)
-    let host = url::Url::parse(&params.url)
-        .ok()
-        .filter(|u| u.scheme() == "https" || u.scheme() == "http")
-        // ключ с портом — паритет десктопного bridge.rs (duopulse-257:
-        // localhost:8080 и localhost:8081 — разные сайты)
-        .and_then(|u| {
-            let host = u.host_str()?.to_string();
-            match u.port() {
-                Some(p) => Some(format!("{host}:{p}")),
-                None => Some(host),
-            }
-        });
-    let Some(host) = host else {
+    // ключ кэша — http/https хост С ПОРТОМ (favicon::cache_key — паритет
+    // десктопного bridge.rs, duopulse-257: localhost:8080 и localhost:8081 —
+    // разные сайты; внутренние страницы без иконки, бейдж-буква остаётся)
+    let Some(host) = crate::favicon::cache_key(&params.url) else {
         return Ok(HistoryFaviconResult { icon: None });
     };
     // негатив-кэш — тоже ответ: не фетчим сайты без иконки на каждом рендере
@@ -292,8 +281,18 @@ pub async fn history_favicon(
     })
     .await
     .map_err(|e| e.to_string())?;
-    let _ = history.favicon_put_fetched(&host, fetched.icon.as_deref(), fetched.responded);
-    Ok(HistoryFaviconResult { icon: fetched.icon })
+    // иконка — с адресом источника и валидаторами ответа (сверка с живой
+    // страницей duopulse-310); «нет» — негатив, как прежде
+    match &fetched.icon {
+        Some(icon) => {
+            let _ = history.favicon_store(&host, icon);
+        }
+        None => {
+            let _ = history.favicon_put_fetched(&host, None, fetched.responded);
+        }
+    }
+    let icon = fetched.icon.map(|i| i.data);
+    Ok(HistoryFaviconResult { icon })
 }
 
 // ---------------------------------------------------------------------------

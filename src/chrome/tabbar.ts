@@ -16,9 +16,9 @@
 // клики по пунктам возвращаются событием «menu-action».
 import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
-import type { TabInfo, TabsListResult } from "../bridge";
+import type { HistoryFaviconChanged, TabInfo, TabsListResult } from "../bridge";
 import { t } from "../i18n";
-import { applyFavicon } from "./bmbar";
+import { applyFavicon, applyFaviconChanged } from "./bmbar";
 import { onOverlayMenuAction, openOverlayMenu } from "./overlay-menu";
 import { dropBeforeId, tabReorder } from "./tab-drag";
 import { tabMenuDisabled } from "./tab-menu";
@@ -331,4 +331,10 @@ window.addEventListener(
 export function initTabBar(): void {
   void bridge.tabs.list().then(apply, err);
   void listen<TabsListResult>(bridge.events.tabsUpdated, (ev) => apply(ev.payload));
+  // duopulse-310: сайт сменил иконку (Core сверил кэш с живой страницей) —
+  // сеансную копию заменяем и значки вкладок перерисовываем сразу
+  void listen<HistoryFaviconChanged>(bridge.events.historyFaviconChanged, (ev) => {
+    applyFaviconChanged(ev.payload.host, ev.payload.icon);
+    render();
+  });
 }

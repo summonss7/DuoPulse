@@ -28,8 +28,9 @@
 //! Сеть — тем же путём, что и вебвью: через локальный SOCKS5-роутер
 //! приложения, когда он поднят (прокси/VPN), иначе напрямую.
 
+use std::collections::HashMap;
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Браузерный UA (как у самофетча ASR): сайт отдаёт честную голову, а не
 /// заглушку для ботов.
@@ -103,16 +104,70 @@ fn manifest_icon_urls(body: &[u8], base: &url::Url) -> Vec<String> {
 // Зовёт только тест ниже — вне тестов не компилируется (duopulse-231).
 #[cfg(test)]
 pub fn fetch_data_url(page_url: &str, socks_port: Option<u16>) -> Option<String> {
-    fetch_icon(page_url, socks_port).icon
+    fetch_icon(page_url, socks_port).icon.map(|i| i.data)
+}
+
+/// Скачанная иконка с метаданными ответа (duopulse-310): `data` — data-URL,
+/// `src` — абсолютный адрес, откуда пришла ('' — источник неизвестен: инлайн
+/// `data:image/…` и записи профилей до 310), `etag`/`lm` — валидаторы ответа
+/// (ETag / Last-Modified) для условной перепроверки «файл заменили по тому же
+/// адресу».
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Icon {
+    pub data: String,
+    pub src: String,
+    pub etag: String,
+    pub lm: String,
 }
 
 /// Исход фетча для команд history.favicon (duopulse-235): `responded` — сайт
 /// ответил хотя бы на один запрос кандидата-иконки (любой статус), то есть
 /// «иконки нет» сказал сам сайт; false — ни один кандидат не дошёл (офлайн,
 /// DNS, обрыв, таймаут коннекта), о причине судить рано.
+#[derive(Debug, Default)]
 pub struct FetchedIcon {
-    pub icon: Option<String>,
+    pub icon: Option<Icon>,
     pub responded: bool,
+}
+
+/// Ключ кэша фавиконов (duopulse-257; общий для команд history.favicon и
+/// подсказок вкладок duopulse-310): http/https хост С ПОРТОМ — localhost:8080
+/// и localhost:8081 разные сайты. None — внутренние страницы (duopulse://) и
+/// мусор: без иконки, бейдж-буква остаётся.
+pub(crate) fn cache_key(page_url: &str) -> Option<String> {
+    let u = url::Url::parse(page_url).ok()?;
+    if !matches!(u.scheme(), "https" | "http") {
+        return None;
+    }
+    let host = u.host_str()?.to_string();
+    Some(match u.port() {
+        // port() отдаёт только нестандартный порт
+        Some(p) => format!("{host}:{p}"),
+        None => host,
+    })
+}
+
+/// Сетевой агент фетчера для страницы: тот же путь, что у вебвью — через
+/// локальный SOCKS5-роутер приложения, когда он поднят (прокси/VPN), иначе
+/// напрямую. None — не http/https либо роутер без валидного прокси.
+fn agent_for(page_url: &str, socks_port: Option<u16>) -> Option<(ureq::Agent, url::Url)> {
+    let base = url::Url::parse(page_url).ok()?;
+    if !matches!(base.scheme(), "https" | "http") {
+        return None; // внутренние страницы (duopulse://) и мусор
+    }
+    // Локальные хосты (localhost:8080 разработки) — мимо SOCKS5-роутера:
+    // в туннельных режимах роутер их не доносит, а bypass-лист WebView2
+    // такие адреса и так держит прямыми (duopulse-257).
+    let socks_port =
+        socks_port.filter(|_| !crate::proxy::is_local_host(base.host_str().unwrap_or("")));
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout(TIMEOUT)
+        .timeout_connect(Duration::from_secs(4));
+    if let Some(port) = socks_port {
+        let proxy = ureq::Proxy::new(format!("socks5://127.0.0.1:{port}")).ok()?;
+        builder = builder.proxy(proxy);
+    }
+    Some((builder.build(), base))
 }
 
 /// Фетч иконки сайта с исходом «сайт отвечал / не дошло» (этапы — в шапке).
@@ -121,24 +176,9 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
         icon: None,
         responded,
     };
-    let base = match url::Url::parse(page_url) {
-        Ok(u) if u.scheme() == "https" || u.scheme() == "http" => u,
-        _ => return no_icon(false), // внутренние страницы (duopulse://) и мусор
+    let Some((agent, base)) = agent_for(page_url, socks_port) else {
+        return no_icon(false);
     };
-    // Локальные хосты (localhost:8080 разработки) — мимо SOCKS5-роутера:
-    // в туннельных режимах роутер их не доносит, а bypass-лист WebView2
-    // такие адреса и так держит прямыми (duopulse-257).
-    let socks_port = socks_port.filter(|_| !crate::proxy::is_local_host(base.host_str().unwrap_or("")));
-    let mut builder = ureq::AgentBuilder::new()
-        .timeout(TIMEOUT)
-        .timeout_connect(Duration::from_secs(4));
-    if let Some(port) = socks_port {
-        let Ok(proxy) = ureq::Proxy::new(format!("socks5://127.0.0.1:{port}")) else {
-            return no_icon(false);
-        };
-        builder = builder.proxy(proxy);
-    }
-    let agent = builder.build();
 
     // Кандидаты (duopulse-268): <link rel=icon> головы (крупнейшие первыми,
     // инлайн data:image/… — как есть) → иконки PWA-манифеста → корневые
@@ -182,17 +222,204 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
         }
         tried.push(link.clone());
         match download_icon(&agent, &link) {
-            Candidate::Icon(data) => {
+            Candidate::Icon(icon) => {
                 return FetchedIcon {
-                    icon: Some(data),
+                    icon: Some(icon),
                     responded: true,
                 };
             }
+            Candidate::NotModified => {} // без валидаторов 304 не бывает
             Candidate::Miss => responded = true,
             Candidate::Unreached => {}
         }
     }
     no_icon(responded)
+}
+
+/// Адрес иконки ЖИВОЙ страницы (duopulse-310): JavaScript-проба вкладки
+/// (ExecuteScript из Core — content-бандл не трогаем). Приоритет тегов — как
+/// у фетчера [`page_icon_links`] (apple-touch-icon 180 › sizes any 512 ›
+/// sizes N › без sizes 32), чтобы подсказка сравнивалась с тем кандидатом,
+/// который фетчер взял бы первым; `href` браузер разворачивает в абсолютный
+/// адрес. Итог — JSON-строка либо null (страница иконок не объявляет —
+/// остались корневые фолбэки, сверка не о чём).
+#[allow(dead_code)]
+pub(crate) const PROBE_JS: &str = r#"(()=>{
+const score=(l)=>{
+  const rel=l.relList;
+  if([...rel].some(r=>r==='apple-touch-icon'))return 180;
+  if(!rel.contains('icon'))return 0;
+  const s=(l.getAttribute('sizes')||'').trim().toLowerCase();
+  if(!s)return 32;
+  if(s==='any')return 512;
+  return Math.max(0,...s.split(/\s+/).map(x=>parseInt(x,10)||0));
+}
+let best=null,bs=0;
+for(const l of document.querySelectorAll('link[rel][href]')){
+  const sc=score(l);
+  if(sc>bs){bs=sc;best=l;}
+}
+return best?best.href:null;
+})()"#;
+
+/// Как часто перепроверять НЕИЗМЕННУЮ иконку (duopulse-310): адрес тот же, а
+/// запись старше — условный GET с валидаторами прошлого ответа (сайт, не
+/// менявший файл, отвечает 304; заменивший — новым телом).
+#[allow(dead_code)]
+pub(crate) const RECHECK_AFTER_MS: i64 = 6 * 3600 * 1000;
+
+/// Решение по подсказке страницы (duopulse-310) — чистая логика без сети.
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HintAction {
+    /// Страница объявляет ту же иконку, что в кэше, и перепроверка не пора.
+    Keep,
+    /// Адрес тот же, запись старше [`RECHECK_AFTER_MS`] — условный GET.
+    Revalidate,
+    /// Страница объявила ДРУГУЮ иконку (или источник кэша неизвестен —
+    /// записи профилей до 310): скачать адрес подсказки, сверить байты.
+    Download,
+    /// Подсказки нет (иконки только в манифесте/корне) — кэш не трогаем,
+    /// живёт по прежнему TTL.
+    Ignore,
+}
+
+/// Что делать с кэшем по подсказке страницы: `cached` — (данные, адрес
+/// источника, возраст записи мс) либо None (записи нет).
+#[allow(dead_code)]
+pub(crate) fn hint_action(hint: &str, cached: Option<(&str, &str, i64)>) -> HintAction {
+    let hint = hint.trim();
+    if hint.is_empty() {
+        return HintAction::Ignore;
+    }
+    let Some((data, src, age)) = cached else {
+        return HintAction::Download; // иконки в кэше нет, страница объявляет
+    };
+    if data.is_empty() {
+        return HintAction::Download; // негатив-кэш: страница говорит — иконка есть
+    }
+    if hint.starts_with("data:image/") {
+        // инлайн-иконка: адрес — сами данные
+        return if data == hint { HintAction::Keep } else { HintAction::Download };
+    }
+    if src.is_empty() || src != hint {
+        return HintAction::Download; // другой адрес либо источник неизвестен
+    }
+    if age < RECHECK_AFTER_MS {
+        HintAction::Keep
+    } else {
+        HintAction::Revalidate
+    }
+}
+
+/// Чем обновить кэш по подсказке (duopulse-310).
+#[allow(dead_code)]
+#[derive(Debug)]
+pub(crate) enum HintUpdate {
+    /// 304 на условный запрос: данные прежние — обновить только время.
+    Touch,
+    /// Записать иконку с адресом источника и валидаторами.
+    Icon(Icon),
+    /// Иконки не было — итог полного перебора (в т.ч. негатив «иконки нет»).
+    Fetched(FetchedIcon),
+}
+
+/// Сверить кэш с живой страницей (duopulse-310): страница `page_url` объявила
+/// иконку `hint` (адрес из [`PROBE_JS`]), `cached` — запись кэша хоста.
+/// None — кэш менять не нужно: тот же адрес и не пора перепроверять, либо
+/// сеть/сайт не ответил (старая иконка остаётся; повтор — не раньше паузы
+/// [`HINT_COOLDOWN`], её держит вызывающий — [`hint_claim`]).
+#[allow(dead_code)]
+pub(crate) fn reconcile(
+    page_url: &str,
+    hint: &str,
+    cached: Option<&crate::history::FaviconEntry>,
+    socks_port: Option<u16>,
+) -> Option<HintUpdate> {
+    let hint = hint.trim().split('#').next().unwrap_or("").to_string();
+    let view = cached.map(|c| (c.data.as_str(), c.src.as_str(), c.age_ms()));
+    match hint_action(&hint, view) {
+        HintAction::Ignore | HintAction::Keep => None,
+        HintAction::Revalidate => {
+            let (agent, _) = agent_for(page_url, socks_port)?;
+            let c = cached?;
+            match download_icon_if(&agent, &hint, &c.etag, &c.lm) {
+                Candidate::NotModified => Some(HintUpdate::Touch),
+                // 200: файл по тому же адресу заменили (байты те же —
+                // вызывающий равенство увидит и событие не шлёт)
+                Candidate::Icon(icon) => Some(HintUpdate::Icon(icon)),
+                _ => None,
+            }
+        }
+        HintAction::Download => {
+            let (agent, _) = agent_for(page_url, socks_port)?;
+            match download_icon(&agent, &hint) {
+                Candidate::Icon(icon) => Some(HintUpdate::Icon(icon)),
+                // сайт объявил то, что нашему фетчеру не отдаёт (бот-блок):
+                // иконка в кэше была — оставляем, не было — полный перебор
+                Candidate::Miss if cached.map_or(true, |c| c.data.is_empty()) => {
+                    Some(HintUpdate::Fetched(fetch_icon(page_url, socks_port)))
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Пауза между сетевыми попытками по одной и той же подсказке (duopulse-310):
+/// страница шлёт адрес на каждой загрузке и каждой смене заголовка — пока
+/// адрес тот же, повторять запрос чаще нечего; неудачную попытку (бот-блок,
+/// офлайн) тоже не долбим на каждом обновлении вкладки.
+#[allow(dead_code)]
+const HINT_COOLDOWN: Duration = Duration::from_secs(60);
+
+static HINT_TRIES: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, String), Instant>>> =
+    std::sync::OnceLock::new();
+
+/// Занять сетевую попытку по подсказке: false — этот адрес этого хоста уже
+/// проверяли меньше [`HINT_COOLDOWN`] назад.
+#[allow(dead_code)]
+pub(crate) fn hint_claim(host: &str, hint: &str) -> bool {
+    let now = Instant::now();
+    let mut tries = HINT_TRIES
+        .get_or_init(Default::default)
+        .lock()
+        .expect("favicon: лок не отравлен");
+    tries.retain(|_, at| now.duration_since(*at) < HINT_COOLDOWN);
+    let key = (host.to_string(), hint.trim().to_string());
+    if tries.contains_key(&key) {
+        return false;
+    }
+    tries.insert(key, now);
+    true
+}
+
+/// Минимальный интервал проб одной вкладки (duopulse-310): документ
+/// опрашивается на загрузке и на каждой смене заголовка (SPA выставляет
+/// иконку после головы) — но не чаще раза в полторы секунды.
+#[allow(dead_code)]
+const PROBE_INTERVAL: Duration = Duration::from_millis(1500);
+
+static PROBE_AT: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Instant>>> =
+    std::sync::OnceLock::new();
+
+/// Пора ли опрашивать вкладку (троттлинг [`PROBE_INTERVAL`]). Отметка
+/// ставится ДО ExecuteScript: пока проба в полёте, повтор не шлётся.
+#[allow(dead_code)]
+pub(crate) fn probe_due(tab_id: &str) -> bool {
+    let now = Instant::now();
+    let mut at = PROBE_AT
+        .get_or_init(Default::default)
+        .lock()
+        .expect("favicon: лок не отравлен");
+    if at.get(tab_id).is_some_and(|t| now.duration_since(*t) < PROBE_INTERVAL) {
+        return false;
+    }
+    if at.len() > 256 {
+        at.clear(); // закрытые вкладки не копим
+    }
+    at.insert(tab_id.to_string(), now);
+    true
 }
 
 /// `<link rel=…>` страницы по убыванию приоритета: заявленный размер (any —
@@ -360,11 +587,13 @@ fn parse_sizes(sizes: &str) -> Option<u32> {
     w.parse::<u32>().ok()
 }
 
-/// Исход кандидата: иконка; сайт ответил, но не иконкой (HTML/мусор/404 —
+/// Исход кандидата: иконка; условный запрос получил 304 (файл по адресу не
+/// менялся — duopulse-310); сайт ответил, но не иконкой (HTML/мусор/404 —
 /// перебор продолжается следующим кандидатом); запрос не дошёл (обрыв,
 /// таймаут, DNS) — тоже следующий кандидат, но «сайт отвечал» не ставится.
 enum Candidate {
-    Icon(String),
+    Icon(Icon),
+    NotModified,
     Miss,
     Unreached,
 }
@@ -373,22 +602,45 @@ enum Candidate {
 /// перебор продолжается следующим кандидатом). Инлайн data:image/… — уже
 /// готовая иконка (duopulse-268): проверяем длину, сети не делаем.
 fn download_icon(agent: &ureq::Agent, link: &str) -> Candidate {
+    download_icon_if(agent, link, "", "")
+}
+
+/// То же с условными валидаторами (duopulse-310): `etag`/`lm` прошлого ответа
+/// уходят заголовками If-None-Match / If-Modified-Since — сайт, не менявший
+/// файл, отвечает 304 (Candidate::NotModified), менявший — новым телом.
+/// Валидаторы ответа запоминаются в [`Icon`] — их повторит следующий запрос.
+fn download_icon_if(agent: &ureq::Agent, link: &str, etag: &str, lm: &str) -> Candidate {
     if link.starts_with("data:image/") {
         if link.len() <= ICON_LIMIT {
-            return Candidate::Icon(link.to_string());
+            return Candidate::Icon(Icon {
+                data: link.to_string(),
+                ..Default::default()
+            });
         }
         return Candidate::Miss; // гигантская инлайн-иконка — не тащим
     }
-    let resp = match agent
+    let mut req = agent
         .get(link)
         .set("User-Agent", UA)
-        .set("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8")
-        .call()
-    {
+        .set("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8");
+    if !etag.is_empty() {
+        req = req.set("If-None-Match", etag);
+    }
+    if !lm.is_empty() {
+        req = req.set("If-Modified-Since", lm);
+    }
+    let resp = match req.call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, _)) => return Candidate::Miss, // 4xx/5xx — сайт ответил
         Err(_) => return Candidate::Unreached,
     };
+    // 304 приходит успешным статусом (ошибкой ureq отдаёт только ≥ 400)
+    if resp.status() == 304 {
+        return Candidate::NotModified;
+    }
+    // валидаторы — до into_reader (ответ читается один раз)
+    let etag = resp.header("etag").unwrap_or("").to_string();
+    let lm = resp.header("last-modified").unwrap_or("").to_string();
     let ctype = resp.content_type().to_ascii_lowercase();
     if ctype.starts_with("text/html") {
         return Candidate::Miss; // бот-блок/редирект на страницу — не иконка
@@ -415,7 +667,12 @@ fn download_icon(agent: &ureq::Agent, link: &str) -> Candidate {
         return Candidate::Miss;
     }
     match sniff_mime(&body, &ctype, link) {
-        Some(mime) => Candidate::Icon(format!("data:{mime};base64,{}", base64(&body))),
+        Some(mime) => Candidate::Icon(Icon {
+            data: format!("data:{mime};base64,{}", base64(&body)),
+            src: link.to_string(),
+            etag,
+            lm,
+        }),
         None => Candidate::Miss,
     }
 }
@@ -574,7 +831,10 @@ mod tests {
     fn inline_data_icon_shortcircuits() {
         let agent = ureq::AgentBuilder::new().build();
         match download_icon(&agent, "data:image/svg+xml;base64,PHN2Zy8+") {
-            Candidate::Icon(d) => assert_eq!(d, "data:image/svg+xml;base64,PHN2Zy8+"),
+            Candidate::Icon(i) => {
+                assert_eq!(i.data, "data:image/svg+xml;base64,PHN2Zy8+");
+                assert!(i.src.is_empty(), "инлайн-иконка без адреса источника");
+            }
             _ => panic!("инлайн-иконка обязана проходить без сети"),
         }
         // гигантский data-URL — Miss, не тащим
@@ -607,6 +867,196 @@ mod tests {
         let fetched = fetch_icon("http://127.0.0.1:1/", None);
         assert!(fetched.icon.is_none());
         assert!(!fetched.responded, "отказ соединения — сайт не отвечал");
+    }
+
+    /// duopulse-310: ключ кэша — хост с портом; внутренние страницы и мусор
+    /// без ключа.
+    #[test]
+    fn cache_key_host_with_port() {
+        assert_eq!(
+            cache_key("http://localhost:8081/orders").as_deref(),
+            Some("localhost:8081")
+        );
+        assert_eq!(cache_key("https://example.com/a?b=1").as_deref(), Some("example.com"));
+        assert_eq!(cache_key("https://example.com:443/").as_deref(), Some("example.com"));
+        assert_eq!(cache_key("duopulse://history"), None);
+        assert_eq!(cache_key("not a url"), None);
+    }
+
+    /// duopulse-310: решение по подсказке страницы — чужой адрес и запись
+    /// без источника (профили до 310) качаются; тот же адрес живёт без сети
+    /// до RECHECK_AFTER_MS (потом условный GET); негатив и «страница без
+    /// подсказки» — по своим правилам; инлайн-иконка — адрес это сами данные.
+    #[test]
+    fn hint_action_decisions() {
+        use HintAction::{Download, Ignore, Keep, Revalidate};
+        assert_eq!(hint_action("", None), Ignore);
+        assert_eq!(hint_action("  ", None), Ignore);
+        // иконки в кэше нет — страница объявила
+        assert_eq!(hint_action("https://a/i.png", None), Download);
+        // негатив-кэш («иконки нет») — страница говорит, что есть
+        assert_eq!(hint_action("https://a/i.png", Some(("", "", 0))), Download);
+        // тот же адрес, свежая запись — без сети; старая — условный GET
+        assert_eq!(
+            hint_action("https://a/i.png", Some(("data:,x", "https://a/i.png", 60_000))),
+            Keep
+        );
+        assert_eq!(
+            hint_action("https://a/i.png", Some(("data:,x", "https://a/i.png", RECHECK_AFTER_MS))),
+            Revalidate
+        );
+        // сайт сменил адрес иконки (кеш-бастер) — качать немедленно
+        assert_eq!(
+            hint_action("https://a/i.png?v=2", Some(("data:,x", "https://a/i.png", 60_000))),
+            Download
+        );
+        // источник неизвестен (профиль до 310) — сверить байты новым фетчем
+        assert_eq!(hint_action("https://a/i.png", Some(("data:,x", "", 60_000))), Download);
+        // пробелы по краям не мешают
+        assert_eq!(hint_action(" https://a/i.png ", Some(("data:,x", "https://a/i.png", 0))), Keep);
+        // инлайн-иконка: адрес — сами данные
+        assert_eq!(
+            hint_action("data:image/png;base64,AAA", Some(("data:image/png;base64,AAA", "", 0))),
+            Keep
+        );
+        assert_eq!(
+            hint_action("data:image/png;base64,AAA", Some(("data:image/png;base64,BBB", "", 0))),
+            Download
+        );
+    }
+
+    /// duopulse-310: одна и та же подсказка хоста не долбит сеть чаще
+    /// HINT_COOLDOWN; другой адрес или хост — сразу.
+    #[test]
+    fn hint_claim_cooldown() {
+        let host = "claim.example";
+        assert!(hint_claim(host, "https://claim.example/a.png"));
+        assert!(!hint_claim(host, "https://claim.example/a.png"), "тот же адрес — пауза");
+        assert!(hint_claim(host, "https://claim.example/b.png"), "другой адрес — без паузы");
+        assert!(hint_claim("other.example", "https://claim.example/a.png"), "другой хост");
+    }
+
+    /// duopulse-310: сверка кэша с живой страницей по локальному серверу.
+    /// Другой адрес иконки (кеш-бастер) и запись без источника качаются сразу
+    /// и запоминаются с адресом и валидаторами; тот же адрес старше
+    /// RECHECK_AFTER_MS — условный GET: 304 лишь освежает время (Touch),
+    /// заменивший файл сайт даёт новое тело; свежая запись — без сети;
+    /// «сайт объявил, но не отдаёт» не сбивает хорошую иконку.
+    #[test]
+    fn reconcile_download_and_revalidate() {
+        use std::io::{Read, Write};
+        let png = |r: u8| vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, r];
+        let b64 = |b: &[u8]| format!("data:image/png;base64,{}", base64(b));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let http = |status: &str, heads: &str, body: Vec<u8>| -> Vec<u8> {
+            let mut r = format!(
+                "HTTP/1.1 {status}\r\n{heads}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            r.extend(body);
+            r
+        };
+        let server = std::thread::spawn(move || {
+            // запросы по порядку: адрес подсказки (новая иконка) → условный
+            // «файл не менялся» (304) → условный «файл заменили» (200) →
+            // объявленный, но не отдающийся адрес (404) → полный перебор
+            // не-кэшированного хоста: страница без иконок + корневые фолбэки
+            let replies = [
+                http(
+                    "200 OK",
+                    "Content-Type: image/png\r\nETag: \"v2\"\r\n\
+                     Last-Modified: Mon, 21 Dec 2026 00:00:00 GMT\r\n",
+                    png(2),
+                ),
+                http("304 Not Modified", "", Vec::new()),
+                http("200 OK", "Content-Type: image/png\r\nETag: \"v3\"\r\n", png(3)),
+                http("404 Not Found", "", Vec::new()),
+                http("200 OK", "Content-Type: text/html\r\n", b"<html><head></head><body>x</body></html>".to_vec()),
+                http("404 Not Found", "", Vec::new()),
+                http("404 Not Found", "", Vec::new()),
+            ];
+            for (step, reply) in replies.into_iter().enumerate() {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                match step {
+                    0 => assert!(req.starts_with("get /i.png?v=2 "), "адрес подсказки: {req}"),
+                    1 | 2 => {
+                        assert!(req.contains("if-none-match: \"v2\""), "условный запрос: {req}");
+                        assert!(req.contains("if-modified-since: mon, 21 dec 2026"), "{req}");
+                    }
+                    3 => assert!(req.starts_with("get /gone.png "), "{req}"),
+                    _ => {}
+                }
+                let _ = sock.write_all(&reply);
+            }
+        });
+        let page = format!("http://127.0.0.1:{port}/orders");
+        let hint = format!("http://127.0.0.1:{port}/i.png?v=2");
+        let old_ms = |d: i64| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|t| t.as_millis() as i64 - d)
+                .unwrap_or(0)
+        };
+        let entry = |data: &str, src: &str, etag: &str, lm: &str, age: i64| {
+            crate::history::FaviconEntry {
+                data: data.to_string(),
+                src: src.to_string(),
+                etag: etag.to_string(),
+                lm: lm.to_string(),
+                updated_at: old_ms(age),
+            }
+        };
+
+        // 1) запись профиля до 310 (источник неизвестен): сайт объявил иконку —
+        //    качаем, байты другие → новая иконка с адресом и валидаторами
+        let legacy = entry(&b64(&png(1)), "", "", "", 5 * 24 * 3600 * 1000);
+        let up = reconcile(&page, &hint, Some(&legacy), None).expect("кэш меняется");
+        match up {
+            HintUpdate::Icon(icon) => {
+                assert_eq!(icon.data, b64(&png(2)));
+                assert_eq!(icon.src, hint);
+                assert_eq!(icon.etag, "\"v2\"");
+                assert_eq!(icon.lm, "Mon, 21 Dec 2026 00:00:00 GMT");
+            }
+            other => panic!("ожидалась иконка, вышло: {other:?}"),
+        }
+
+        // 2) тот же адрес, запись старше RECHECK_AFTER_MS → условный GET,
+        //    сайт не менял файл (304) → только время
+        let fresh = entry(&b64(&png(2)), &hint, "\"v2\"", "Mon, 21 Dec 2026 00:00:00 GMT", 0);
+        let stale = crate::history::FaviconEntry {
+            updated_at: old_ms(RECHECK_AFTER_MS + 60_000),
+            ..fresh.clone()
+        };
+        assert!(matches!(reconcile(&page, &hint, Some(&stale), None), Some(HintUpdate::Touch)));
+
+        // 3) файл заменили ПО ТОМУ ЖЕ адресу → условный GET дал новое тело
+        match reconcile(&page, &hint, Some(&stale), None) {
+            Some(HintUpdate::Icon(icon)) => {
+                assert_eq!(icon.data, b64(&png(3)));
+                assert_eq!(icon.etag, "\"v3\"");
+                assert_eq!(icon.src, hint);
+            }
+            other => panic!("ожидалась новая иконка, вышло: {other:?}"),
+        }
+
+        // 4) тот же адрес, запись свежая — без сети
+        assert!(reconcile(&page, &hint, Some(&fresh), None).is_none());
+
+        // 5) сайт объявил то, что не отдаёт (404): хорошая иконка остаётся
+        let gone = format!("http://127.0.0.1:{port}/gone.png");
+        assert!(reconcile(&page, &gone, Some(&fresh), None).is_none());
+        // без записи кэша — полный перебор (корневые фолбэки сервера нет → негатив)
+        assert!(matches!(
+            reconcile(&page, &gone, None, None),
+            Some(HintUpdate::Fetched(FetchedIcon { icon: None, responded: true }))
+        ));
+        server.join().unwrap();
     }
 
     /// Внутренние страницы — без сети и без «ответа»: вызов не должен

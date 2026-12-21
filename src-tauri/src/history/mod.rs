@@ -104,6 +104,26 @@ fn host_is_local(host: &str) -> bool {
     false
 }
 
+/// Запись кэша фавиконов целиком (duopulse-310): data-URL иконки ('' —
+/// негатив-кэш), `src` — адрес, откуда пришла ('' — источник неизвестен:
+/// записи профилей до 310, инлайн-иконки), `etag`/`lm` — валидаторы ответа
+/// (ETag / Last-Modified) для условной перепроверки.
+#[derive(Debug, Clone)]
+pub struct FaviconEntry {
+    pub data: String,
+    pub src: String,
+    pub etag: String,
+    pub lm: String,
+    pub updated_at: i64,
+}
+
+impl FaviconEntry {
+    /// Возраст записи, мс.
+    pub fn age_ms(&self) -> i64 {
+        now_ms() - self.updated_at
+    }
+}
+
 /// Хранилище истории и закладок: SQLite в профиле (потокобезопасно через
 /// Mutex; все обращения — короткие, включая транзакции).
 pub struct HistoryStore {
@@ -196,11 +216,16 @@ impl HistoryStore {
                  PRIMARY KEY(kind, key)
              );
              -- фавиконы сайтов (duopulse-161): data-URL по хосту; '' —
-             -- негатив-кэш «иконки нет», чтобы не фетчить на каждом рендере
+             -- негатив-кэш «иконки нет», чтобы не фетчить на каждом рендере.
+             -- src/etag/lm (duopulse-310): адрес, откуда пришла иконка, и
+             -- валидаторы ответа — свёртка кэша с живой страницей
              CREATE TABLE IF NOT EXISTS favicons(
                  host TEXT PRIMARY KEY,
                  data TEXT NOT NULL,
-                 updated_at INTEGER NOT NULL
+                 updated_at INTEGER NOT NULL,
+                 src TEXT NOT NULL DEFAULT '',
+                 etag TEXT NOT NULL DEFAULT '',
+                 lm TEXT NOT NULL DEFAULT ''
              );
              CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
                  title, url, source UNINDEXED, ref UNINDEXED
@@ -251,6 +276,20 @@ impl HistoryStore {
                 "ALTER TABLE bookmark_group_items ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+        // duopulse-310: источник иконки и валидаторы ответа (ETag /
+        // Last-Modified) — свёртка кэша с живой страницей: сайт сменил
+        // <link rel=icon> — значок в строке и вкладке меняется сразу, а не
+        // через 30 дней TTL; файл заменили по тому же адресу — условный GET.
+        // У старых профилей колонок нет: '' — «источник неизвестен», первая
+        // же подсказка страницы сверит байты.
+        for col in ["src", "etag", "lm"] {
+            if !has_column(&conn, "favicons", col)? {
+                conn.execute(
+                    &format!("ALTER TABLE favicons ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"),
+                    [],
+                )?;
+            }
         }
         // duopulse-258: parent_at — время последней смены родителя группы,
         // арбитр «чей перенос свежее» при слиянии (0 — время неизвестно:
@@ -503,17 +542,57 @@ impl HistoryStore {
     /// Свежий кэш фавикона хоста: Some(data-URL) — иконка, Some("") —
     /// негатив-кэш, None — записи нет или протухла (нужно фетчить).
     pub fn favicon_get(&self, host: &str) -> Option<String> {
+        self.favicon_entry(host)
+            .filter(|e| e.age_ms() < if e.data.is_empty() { FAVICON_ERR_MS } else { FAVICON_OK_MS })
+            .map(|e| e.data)
+    }
+
+    /// Запись кэша фавикона как есть, без TTL (duopulse-310): сверка с живой
+    /// страницей смотрит и на протухшую запись — её валидаторы ещё годятся
+    /// для условного запроса.
+    pub fn favicon_entry(&self, host: &str) -> Option<FaviconEntry> {
         let conn = self.conn.lock().expect("history: лок не отравлен");
         conn.query_row(
-            "SELECT data, updated_at FROM favicons WHERE host = ?1",
+            "SELECT data, updated_at, src, etag, lm FROM favicons WHERE host = ?1",
             [host],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            |r| {
+                Ok(FaviconEntry {
+                    data: r.get(0)?,
+                    updated_at: r.get(1)?,
+                    src: r.get(2)?,
+                    etag: r.get(3)?,
+                    lm: r.get(4)?,
+                })
+            },
         )
         .ok()
-        .filter(|(data, at)| {
-            now_ms() - at < if data.is_empty() { FAVICON_ERR_MS } else { FAVICON_OK_MS }
-        })
-        .map(|(data, _)| data)
+    }
+
+    /// Записать иконку с адресом источника и валидаторами ответа
+    /// (duopulse-310): позитив, время — сейчас.
+    pub fn favicon_store(&self, host: &str, icon: &crate::favicon::Icon) -> Result<(), String> {
+        let conn = self.conn.lock().expect("history: лок не отравлен");
+        conn.execute(
+            "INSERT INTO favicons(host, data, updated_at, src, etag, lm)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(host) DO UPDATE
+                SET data = ?2, updated_at = ?3, src = ?4, etag = ?5, lm = ?6",
+            rusqlite::params![host, icon.data, now_ms(), icon.src, icon.etag, icon.lm],
+        )
+        .map_err(err_sql)?;
+        Ok(())
+    }
+
+    /// Условный запрос вернул 304 (duopulse-310): данные прежние — обновить
+    /// только время записи (TTL позитива отсчитывается заново).
+    pub fn favicon_touch(&self, host: &str) -> Result<(), String> {
+        let conn = self.conn.lock().expect("history: лок не отравлен");
+        conn.execute(
+            "UPDATE favicons SET updated_at = ?2 WHERE host = ?1",
+            rusqlite::params![host, now_ms()],
+        )
+        .map_err(err_sql)?;
+        Ok(())
     }
 
     /// Записать фавикон хоста (пустая строка — «иконки нет»).
@@ -550,8 +629,10 @@ impl HistoryStore {
     fn favicon_put_at(&self, host: &str, data: &str, at: i64) -> Result<(), String> {
         let conn = self.conn.lock().expect("history: лок не отравлен");
         conn.execute(
-            "INSERT INTO favicons(host, data, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(host) DO UPDATE SET data = ?2, updated_at = ?3",
+            "INSERT INTO favicons(host, data, updated_at, src, etag, lm)
+             VALUES (?1, ?2, ?3, '', '', '')
+             ON CONFLICT(host) DO UPDATE SET data = ?2, updated_at = ?3,
+                 src = '', etag = '', lm = ''",
             rusqlite::params![host, data, at],
         )
         .map_err(err_sql)?;
@@ -6984,5 +7065,66 @@ mod tests {
             FAVICON_ERR_MS - FAVICON_RETRY_MS <= offline_age && offline_age < FAVICON_ERR_MS,
             "возраст {offline_age} мс"
         );
+    }
+
+    /// duopulse-310: иконка хранится с адресом источника и валидаторами
+    /// ответа; 304 обновляет только время; запись без источника (профиль до
+    /// 310) читается с пустыми метаданными; старый профиль получает колонки.
+    #[test]
+    fn favicon_entry_meta_touch_and_migration() {
+        let s = HistoryStore::open_in_memory().unwrap();
+        let icon = crate::favicon::Icon {
+            data: "data:image/png;base64,AAA".into(),
+            src: "https://a.example/i.png?v=2".into(),
+            etag: "\"abc\"".into(),
+            lm: "Mon, 21 Dec 2026 00:00:00 GMT".into(),
+        };
+        s.favicon_store("a.example", &icon).unwrap();
+        let e = s.favicon_entry("a.example").expect("запись");
+        assert_eq!(
+            (e.data.as_str(), e.src.as_str(), e.etag.as_str(), e.lm.as_str()),
+            (
+                icon.data.as_str(),
+                icon.src.as_str(),
+                icon.etag.as_str(),
+                icon.lm.as_str()
+            )
+        );
+        assert!(e.age_ms() < 60_000);
+        assert_eq!(s.favicon_get("a.example").as_deref(), Some(icon.data.as_str()));
+
+        // 304: данные и источник те же, время обновилось
+        s.favicon_touch("a.example").unwrap();
+        let t = s.favicon_entry("a.example").unwrap();
+        assert_eq!(
+            (t.data.as_str(), t.src.as_str(), t.etag.as_str()),
+            (e.data.as_str(), e.src.as_str(), e.etag.as_str())
+        );
+        assert!(t.updated_at >= e.updated_at);
+
+        // запись без источника (профиль до 310) — метаданные пустые
+        s.favicon_put("legacy.example", "data:,x").unwrap();
+        let l = s.favicon_entry("legacy.example").unwrap();
+        assert_eq!((l.src.as_str(), l.etag.as_str(), l.lm.as_str()), ("", "", ""));
+        assert!(s.favicon_entry("missing.example").is_none());
+
+        // старый профиль: таблица favicons без src/etag/lm — миграция на открытии
+        let dir = std::env::temp_dir().join(format!("duopulse-310-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let old = rusqlite::Connection::open(dir.join("duopulse.db")).unwrap();
+            old.execute_batch(
+                "CREATE TABLE favicons(host TEXT PRIMARY KEY, data TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL);
+                 INSERT INTO favicons VALUES ('old.example', 'data:,old', 1);",
+            )
+            .unwrap();
+        }
+        let migrated = HistoryStore::open(&dir).unwrap();
+        let old = migrated.favicon_entry("old.example").expect("запись пережила миграцию");
+        assert_eq!((old.data.as_str(), old.src.as_str()), ("data:,old", ""));
+        assert!(has_column(&migrated.conn.lock().unwrap(), "favicons", "lm").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

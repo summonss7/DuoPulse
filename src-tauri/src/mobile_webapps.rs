@@ -85,6 +85,7 @@ mod jni {
         // по убыванию размера + корневые фолбэки; ответ уже data-URL)
         crate::favicon::fetch_icon(page_url, socks_port)
             .icon
+            .map(|i| i.data)
             .unwrap_or_default()
     }
 
