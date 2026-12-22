@@ -109,6 +109,7 @@ import { installAudioBalance } from "./audio-balance";
 import { installVideoSoundFix } from "./video-sound";
 import { installPopupShim } from "./popup-shim";
 import { installSandboxDownloads } from "./sandbox-downloads";
+import { installAdLearn } from "./ad-learn";
 import { instagramHost, redirectInstagram } from "./instagram-embed";
 import { installPasswordFill } from "./passwords-fill";
 import { installSubsDownload } from "./download-subs";
@@ -181,6 +182,17 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
   // окно подтверждения не нужно. Только top-документ и только same-origin
   // кадры (сторонние — реклама, плееры — не трогаем).
   installSandboxDownloads(document);
+  // Самообучение адблока (duopulse-314, жалоба «hdrezka опять начала
+  // выскакивать реклама в начале — они поменяли алгоритм»): преролл-детектор
+  // content/ad-learn.ts — играющее КОРОТКОЕ видео + рекламный маркер в DOM →
+  // хосты креатива/VAST докладом «ad-learn» → Core дописывает правила в
+  // duopulse-learned.txt и режет сеть без пересборки списков (на всех
+  // сайтах). Top-документ (плееры кино-сайтов в кадрах — frame-агент выше,
+  // ранний return); YouTube-семья исключена внутри модуля (SSAI-механика).
+  installAdLearn(document, {
+    host: location.host,
+    perfUrls: () => performance.getEntriesByType("resource").map((e) => e.name),
+  });
   // Перевод выделенного текста (карточка duopulse-098): слушатели contextmenu
   // и WebMessage begin/result; пункт контекстного меню — нативный (Core).
   const selectionTranslate = installSelectionTranslate({ post: postToCore });

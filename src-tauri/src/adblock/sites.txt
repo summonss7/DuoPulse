@@ -60,3 +60,22 @@ uakinogo.io##.kng-rekl
 ! srv224/aj2517, duopulse-230)
 cinemar.cc,embf.net##+js(no-fetch-if, /aj2517\.bid|s2517\.com|srv224\.com|kinoroll\.com|kingads\.digital|mygaru\.com|kxcdn\.com|kx1cdn\.com|traffer\.net|traffer\.biz|temptcdn\.com/)
 cinemar.cc,embf.net##+js(no-xhr-if, /aj2517\.bid|s2517\.com|srv224\.com|kinoroll\.com|kingads\.digital|mygaru\.com|kxcdn\.com|kx1cdn\.com|traffer\.net|traffer\.biz|temptcdn\.com/)
+!
+! --- hdrezka-семья (duopulse-314, 22.12): преролл PlayerJS-плеера в ТОП-документе
+! (mentalist-hdrezka.net и сёстры). Сайт сменил алгоритм: прежний VAST
+! resNN.traffer.net (режем выше с 190) теперь лишь ПЕРВАЯ ступень цепочки
+! фолбэков — за ней ротатор beloboka.link, раздающий VAST с ads.adsvelio.com,
+! креатив — video/mp4 с разовых хостов под маской «cover.png»
+! (hg.korotinushka.org, живой прогон e2e/adblock/hdrezka-ads-probe.mjs).
+! servetraff/serv01001/adpod сегодня режет живой EasyList — дублируем у себя
+! (паттерн s2517: не зависеть от выкачки EasyList на старте и перестановок
+! апстрима). static.voidboost.com/prx.ukrtelcdn.net — CDN контента, НЕ трогаем.
+||beloboka.link^
+||adsvelio.com^
+||korotinushka.org^
+||servetraff.com^
+||serv01001.xyz^
+||adpod.in^
+! Самообучение (duopulse-314): преролл-детектор контент-бандла докладывает
+! хосты креатива/VAST Core → duopulse-learned.txt в профиле — новые разовые
+! хосты той же цепочки режутся без пересборки (adblock::learn_ad_hosts).

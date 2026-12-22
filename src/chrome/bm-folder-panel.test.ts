@@ -565,7 +565,10 @@ describe("duopulse-313: режим вылета (?panel=bmsub) — та же п�
     await openFly();
     // экземпляры модуля прошлых тестов делят document (их слушатели молчат
     // по делу) — смотрим ПОСЛЕДНИЙ доклад каждого события
-    const last = (name: string) => emits.filter((e) => e.event === name).map((e) => e.payload).at(-1);
+    const last = (name: string) => {
+      const payloads = emits.filter((e) => e.event === name).map((e) => e.payload);
+      return payloads[payloads.length - 1];
+    };
     document.dispatchEvent(new MouseEvent("pointerenter"));
     expect(last("bm-folder-hover")).toBe(true);
     expect(last("bm-sub-hover")).toBe(true);

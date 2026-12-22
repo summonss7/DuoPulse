@@ -1067,6 +1067,29 @@ unsafe fn install_content_messaging(core: &ICoreWebView2, app: &AppHandle, tab_i
                     app.state::<tabs::TabManager>()
                         .on_media(&app, &tab_id, playing);
                 }
+            } else if parsed["duopulse"] == "ad-learn" {
+                // Самообучение адблока (duopulse-314): преролл-детектор
+                // контент-бандла (content/ad-learn.ts) докладывает хосты
+                // рекламного видео и VAST-цепочки — Core дописывает правила
+                // в learned-файл и подменяет крошечный движок без пересборки.
+                let hosts = |key: &str| -> Vec<String> {
+                    parsed[key]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                if let Some(page) = parsed["page"].as_str() {
+                    let added = app
+                        .state::<std::sync::Arc<adblock::AdblockService>>()
+                        .learn_ad_hosts(page, &hosts("media"), &hosts("vast"), &hosts("content"));
+                    if added > 0 {
+                        eprintln!("[adblock-learn] вкладка {tab_id}: +{added} правил ({page})");
+                    }
+                }
             } else if parsed["duopulse"] == "video" {
                 // Детектор <video> content-бандла субтитров (задача 3.2):
                 // проброс в UI событием контракта. Детектор эмитит только по
