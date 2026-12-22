@@ -38,6 +38,13 @@ export interface SubtitleStyle {
   /** Перевернуть порядок строк: перевод выше оригинала (duopulse-181 —
    * быстрый обмен местами; цвета/веса остаются привязаны к ролям дорожек). */
   swapRows: boolean;
+  /** Замкнутая рамка вокруг строк (duopulse-312, жалоба «пишут роли и
+   * служебную информацию в фильмах — плохо видно субтитры и перевод»):
+   * сплошной плотный фон по всему периметру + обводка по кругу + сильнее
+   * размытие кадра под плашкой — строки заметны на фоне титров и надписей
+   * в самом видео. Выкл — прежний градиент подложки (гайд 06 §6),
+   * растворяющийся к нижнему краю. */
+  plateFrame: boolean;
 }
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
@@ -52,6 +59,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   plateColor: "#0a0e17",
   textStroke: true,
   swapRows: false,
+  plateFrame: true,
 };
 
 export const SCALE_MIN_PCT = 75;
@@ -116,6 +124,7 @@ export function mergeStyle(base: SubtitleStyle, patch: Partial<SubtitleStyle>): 
     plateColor: clampColor(patch.plateColor, base.plateColor),
     textStroke: typeof patch.textStroke === "boolean" ? patch.textStroke : base.textStroke,
     swapRows: typeof patch.swapRows === "boolean" ? patch.swapRows : base.swapRows,
+    plateFrame: typeof patch.plateFrame === "boolean" ? patch.plateFrame : base.plateFrame,
   };
 }
 
@@ -203,6 +212,57 @@ export function rowStyleFor(index: number, style: Pick<SubtitleStyle,
  * вертикали (гайд 06 §6, два стопа сверху вниз; база — настраиваемая, 059). */
 export function plateBackground(opacity: number, plateColor: string): string {
   return `linear-gradient(${hexToRgba(plateColor, opacity)}, ${hexToRgba(plateColor, 0)})`;
+}
+
+/** Прежний вид подложки конкретной платформы (геометрия гайда 06 §6 и
+ * размытие кадра под плашкой): десктоп — паддинг 8×16px, радиус 6px,
+ * blur(2px); мобильная ветка — те же в em, без blur (над iframe с видео
+ * это перерисовка каждого кадра). */
+export interface PlateLegacyLook {
+  padding: string;
+  borderRadius: string;
+  backdropFilter: string;
+  /** Размытие в режиме рамки: сильнее прежнего — вшитые в видео титры под
+   * строками размываются в пятно и не конкурируют с текстом плашки. */
+  frameBackdropFilter: string;
+}
+
+/** Стили подложки плашки по режиму фона (duopulse-312) — всё, что задаёт
+ * вид рамки, одним объектом: plateFrame — сплошной цвет подложки без
+ * растворения к краю, обводка им же по кругу (кольцо box-shadow без
+ * сдвига: 0.1em кегля, растёт с плашкой, геометрию не меняет), мягкая
+ * тень наружу, поля в em (текст не липнет к краю), размытие кадра
+ * frameBackdropFilter; выкл — градиент гайда 06 §6 с геометрией legacy,
+ * без обводки и тени. */
+export interface PlateCss {
+  background: string;
+  padding: string;
+  borderRadius: string;
+  boxShadow: string;
+  backdropFilter: string;
+}
+
+export function plateCss(
+  style: Pick<SubtitleStyle, "plateOpacity" | "plateColor" | "plateFrame">,
+  legacy: PlateLegacyLook,
+): PlateCss {
+  const color = clampColor(style.plateColor, "#0a0e17");
+  if (!style.plateFrame) {
+    return {
+      background: plateBackground(style.plateOpacity, color),
+      padding: legacy.padding,
+      borderRadius: legacy.borderRadius,
+      boxShadow: "",
+      backdropFilter: legacy.backdropFilter,
+    };
+  }
+  return {
+    background: hexToRgba(color, style.plateOpacity),
+    padding: "0.45em 1.1em",
+    borderRadius: "0.6em",
+    boxShadow: `0 0 0 0.1em ${hexToRgba(color, 1)}, 0 0.12em 0.45em ${hexToRgba(color, 0.55)}`,
+    backdropFilter: legacy.frameBackdropFilter,
+  };
 }
 
 /** Базовый кегль плашки: от ширины видео (container query units — плашка

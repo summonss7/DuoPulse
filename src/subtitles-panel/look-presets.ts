@@ -5,8 +5,9 @@
 // content/overlay/style.ts), сами пресеты живут в chrome-слое.
 //
 // Пресеты обязаны читаться на светлом видео (задача): у всех включена
-// обводка и заметная непрозрачность подложки; «фирменный» — вид по гайду
-// 06 §6 (дефолт DEFAULT_SUBTITLE_STYLE). Метки — через t() (i18n,
+// обводка, заметная непрозрачность подложки и рамка вокруг строк
+// (duopulse-312); «фирменный» — дефолт DEFAULT_SUBTITLE_STYLE (градиент
+// гайда 06 §6 остаётся при выключенной рамке). Метки — через t() (i18n,
 // карточка duopulse-137): в ru исходник, тесты остаются зелёными.
 
 import { t } from "../i18n";
@@ -20,6 +21,7 @@ export interface LookPatch {
   plateColor: string;
   textStroke: boolean;
   plateOpacity: number;
+  plateFrame: boolean;
 }
 
 export interface LookPreset {
@@ -39,6 +41,7 @@ export const LOOK_PRESETS: readonly LookPreset[] = [
       plateColor: "#0a0e17",
       textStroke: true,
       plateOpacity: 0.78,
+      plateFrame: true,
     },
   },
   {
@@ -51,6 +54,7 @@ export const LOOK_PRESETS: readonly LookPreset[] = [
       plateColor: "#000000",
       textStroke: true,
       plateOpacity: 0.9,
+      plateFrame: true,
     },
   },
   {
@@ -63,6 +67,7 @@ export const LOOK_PRESETS: readonly LookPreset[] = [
       plateColor: "#000000",
       textStroke: true,
       plateOpacity: 0.85,
+      plateFrame: true,
     },
   },
 ];
@@ -75,9 +80,11 @@ export interface LookSource {
   plateColor: string;
   textStroke: boolean;
   plateOpacity: number;
+  /** Рамка вокруг строк (duopulse-312); нет поля (старый бандл) — как вкл. */
+  plateFrame?: boolean;
 }
 
-/** Пресет, чьи значения вид совпадает со стилем (все 6 полей патча); null —
+/** Пресет, чьи значения вид совпадает со стилем (все 7 полей патча); null —
  *  пользовательские цвета («Свои»). Прозрачность входит в сравнение: крутили
  *  её отдельно — пресет честно слетает. */
 export function matchLookPreset(style: LookSource): LookPreset | null {
@@ -89,7 +96,8 @@ export function matchLookPreset(style: LookSource): LookPreset | null {
       style.mutedColor === q.mutedColor &&
       style.plateColor === q.plateColor &&
       style.textStroke === q.textStroke &&
-      Math.abs(style.plateOpacity - q.plateOpacity) < 0.001
+      Math.abs(style.plateOpacity - q.plateOpacity) < 0.001 &&
+      (style.plateFrame ?? true) === q.plateFrame
     ) {
       return p;
     }

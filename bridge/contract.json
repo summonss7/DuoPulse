@@ -3216,6 +3216,7 @@
                   "mutedColor": "#ffffff",
                   "originalColor": "#ffffff",
                   "plateColor": "#0a0e17",
+                  "plateFrame": true,
                   "plateOpacity": 0.78,
                   "position": "bottom",
                   "swapRows": false,
@@ -3262,6 +3263,11 @@
                 "default": "#0a0e17",
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
+              },
+              "plateFrame": {
+                "default": true,
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "type": "boolean"
               },
               "plateOpacity": {
                 "default": 0.78,
@@ -3959,6 +3965,7 @@
                   "mutedColor": "#ffffff",
                   "originalColor": "#ffffff",
                   "plateColor": "#0a0e17",
+                  "plateFrame": true,
                   "plateOpacity": 0.78,
                   "position": "bottom",
                   "swapRows": false,
@@ -4005,6 +4012,11 @@
                 "default": "#0a0e17",
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
+              },
+              "plateFrame": {
+                "default": true,
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "type": "boolean"
               },
               "plateOpacity": {
                 "default": 0.78,
@@ -4548,6 +4560,10 @@
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
               },
+              "plateFrame": {
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "type": "boolean"
+              },
               "plateOpacity": {
                 "description": "Непрозрачность подложки, 0–1 (гайд 06 §6).",
                 "format": "double",
@@ -4577,6 +4593,7 @@
               "mutedColor",
               "originalColor",
               "plateColor",
+              "plateFrame",
               "plateOpacity",
               "position",
               "swapRows",
@@ -4819,6 +4836,13 @@
               "plateColor": {
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "plateFrame": {
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312).",
+                "type": [
+                  "boolean",
                   "null"
                 ]
               },
@@ -7801,6 +7825,10 @@
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
               },
+              "plateFrame": {
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "type": "boolean"
+              },
               "plateOpacity": {
                 "description": "Непрозрачность подложки, 0–1 (гайд 06 §6).",
                 "format": "double",
@@ -7830,6 +7858,7 @@
               "mutedColor",
               "originalColor",
               "plateColor",
+              "plateFrame",
               "plateOpacity",
               "position",
               "swapRows",

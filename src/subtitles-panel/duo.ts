@@ -120,6 +120,7 @@ const state: DuoState = {
     plateColor: "#0a0e17",
     textStroke: true,
     swapRows: false,
+    plateFrame: true,
   },
 };
 
@@ -428,6 +429,7 @@ function renderLook(): void {
   (document.getElementById("duoColorMuted") as HTMLInputElement).value = state.style.mutedColor;
   (document.getElementById("duoColorPlate") as HTMLInputElement).value = state.style.plateColor;
   (document.getElementById("duoStroke") as HTMLInputElement).checked = state.style.textStroke;
+  (document.getElementById("duoFrame") as HTMLInputElement).checked = state.style.plateFrame ?? true;
 }
 
 function render(): void {
@@ -602,6 +604,11 @@ const runMenuAction = (a: Record<string, unknown>): void => {
   // (гарнитура/цвет строки) — эффект сразу на плашке, без страницы настроек.
   if (act === "swap") {
     void bridge.subtitles.setStyle({ style: { swapRows: !state.style.swapRows } }).catch(err);
+    return;
+  }
+  // duopulse-312: рамка вокруг строк — сплошной плотный фон и обводка по кругу.
+  if (act === "frame") {
+    void bridge.subtitles.setStyle({ style: { plateFrame: !(state.style.plateFrame ?? true) } }).catch(err);
     return;
   }
   if (act === "font") {
@@ -895,6 +902,13 @@ export function initDuo(): void {
   (document.getElementById("duoStroke") as HTMLInputElement).addEventListener("change", (e) => {
     void bridge.subtitles
       .setStyle({ style: { textStroke: (e.target as HTMLInputElement).checked } })
+      .catch(err);
+  });
+  // Рамка вокруг строк (duopulse-312): сплошной плотный фон и обводка по
+  // кругу — субтитры заметны на фоне титров и надписей в самом видео.
+  (document.getElementById("duoFrame") as HTMLInputElement).addEventListener("change", (e) => {
+    void bridge.subtitles
+      .setStyle({ style: { plateFrame: (e.target as HTMLInputElement).checked } })
       .catch(err);
   });
 

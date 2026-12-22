@@ -27,19 +27,29 @@ import {
   cssFontFamily,
   rowDisplayOrder,
   fitStepPct,
-  plateBackground,
+  plateCss,
   plateFontSizeCss,
   rowStyleFor,
   stepScale,
   mergeStyle,
   visibleRowText,
   type SubtitleStyle,
+  type PlateLegacyLook,
 } from "./style";
 
 const OVERLAY_ATTR = "data-duopulse-subtitles";
 /** Тёмная обводка строк для читаемости на светлом видео (гайд 06 §6: 2px);
  * вкл/выкл — настройка стиля textStroke (карточка 059), цвет неизменен. */
 const TEXT_STROKE = "2px rgba(5,8,12,0.85)";
+/** Прежний вид подложки десктопа (гайд 06 §6) и размытие кадра под плашкой:
+ * градиент — blur(2px), рамка (duopulse-312) — blur(6px): вшитые в видео
+ * титры и надписи под строками размываются в пятно. */
+const PLATE_LOOK: PlateLegacyLook = {
+  padding: "8px 16px",
+  borderRadius: "6px",
+  backdropFilter: "blur(2px)",
+  frameBackdropFilter: "blur(6px)",
+};
 
 export interface SubtitlesOverlayOptions {
   /** Shift+колесо над плашкой: шаг сдвига синхронизации (±1) в движок. */
@@ -289,12 +299,19 @@ export class SubtitlesOverlay {
 
   private applyPlateStyle(): void {
     if (!this.plate) return;
+    // Вид подложки по режиму фона (duopulse-312): рамка по умолчанию,
+    // градиент гайда 06 §6 — plateFrame=false.
+    const look = plateCss(this.style, PLATE_LOOK);
     for (const p of [this.plate, this.topPlate]) {
       if (!p) continue;
       const st = p.style;
       st.fontSize = plateFontSizeCss(this.autoPct);
       st.fontFamily = cssFontFamily(this.style.fontFamily);
-      st.background = plateBackground(this.style.plateOpacity, this.style.plateColor);
+      st.background = look.background;
+      st.padding = look.padding;
+      st.borderRadius = look.borderRadius;
+      st.boxShadow = look.boxShadow;
+      st.backdropFilter = look.backdropFilter;
     }
     // Гарнитура (карточка 068): именные сабсеты в контексте страницы не
     // загружены — попросить Core (один запрос на гарнитуру, дальше Set).
@@ -320,9 +337,7 @@ export class SubtitlesOverlay {
     // Базовая геометрия плашки — общая с плашкой-верх (duopulse-178).
     const base = (st: CSSStyleDeclaration): void => {
       st.maxWidth = "80%"; // гайд 06 §6
-      st.padding = "8px 16px";
-      st.borderRadius = "6px"; // гайд 06 §6
-      st.backdropFilter = "blur(2px)"; // гайд 06 §6
+      // Фон/поля/радиус/обводка/размытие — applyPlateStyle: режим фона (duopulse-312)
       st.textAlign = "center";
       st.whiteSpace = "pre-wrap"; // многострочные cue
       st.lineHeight = "1.3";

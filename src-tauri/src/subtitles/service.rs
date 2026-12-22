@@ -88,6 +88,9 @@ pub struct SubtitlesStyleInfo {
     pub text_stroke: bool,
     /// Перевернуть порядок строк: перевод выше оригинала (duopulse-181).
     pub swap_rows: bool,
+    /// Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и
+    /// обводка по кругу — субтитры заметны на фоне титров в самом видео.
+    pub plate_frame: bool,
 }
 
 impl Default for SubtitlesStyleInfo {
@@ -104,6 +107,7 @@ impl Default for SubtitlesStyleInfo {
             plate_color: "#0a0e17".to_string(),
             text_stroke: true,
             swap_rows: false,
+            plate_frame: true,
         }
     }
 }

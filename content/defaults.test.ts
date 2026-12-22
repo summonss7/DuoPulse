@@ -66,6 +66,7 @@ describe("baseStyle (задача 5.1)", () => {
       plateColor: "#000000",
       textStroke: false,
       swapRows: false,
+      plateFrame: true,
     });
   });
 

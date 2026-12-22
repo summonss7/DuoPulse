@@ -53,3 +53,52 @@ describe("SubtitlesOverlay.renderRows — потолок строки (duopulse-
     expect(rows).toEqual(["Привет", "— Сколько?\n— Пять"]);
   });
 });
+
+// duopulse-312: рамка вокруг строк (жалоба «пишут роли и служебную
+// информацию — плохо видно субтитры»): плашки в DOM — в дефолте сплошной
+// фон и обводка по кругу (основная и верхняя), plateFrame=false возвращает
+// градиент гайда без обводки. Геометрия видео в happy-dom нулевая (fit не
+// зовётся) — стиль плашек применяем setStyle, как делает панель.
+describe("SubtitlesOverlay — рамка вокруг строк (duopulse-312)", () => {
+  const plateCssText = (): string[] =>
+    [...document.querySelectorAll<HTMLElement>("[data-duopulse-subtitles] > div")].map(
+      (p) => (p.getAttribute("style") ?? "").split(" ").join(""),
+    );
+
+  const shown = (): SubtitlesOverlay => {
+    const overlay = new SubtitlesOverlay();
+    overlay.show([row("Привет"), row("Hello", true)], document.createElement("video"));
+    return overlay;
+  };
+
+  it("дефолт: сплошной фон подложки, обводка по кругу, поля в em — у обеих плашек", () => {
+    shown().setStyle({});
+    const css = plateCssText();
+    expect(css).toHaveLength(2);
+    for (const c of css) {
+      expect(c).toContain("background:rgba(10,14,23,0.780)");
+      expect(c).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),00.12em0.45emrgba(10,14,23,0.550)");
+      expect(c).toContain("padding:0.45em1.1em");
+      expect(c).toContain("border-radius:0.6em");
+      expect(c).toContain("blur(6px)");
+      expect(c).not.toContain("linear-gradient");
+    }
+  });
+
+  it("plateFrame=false — прежний градиент гайда 06 §6, без обводки и тени; обратно — на месте", () => {
+    const overlay = shown();
+    overlay.setStyle({ plateFrame: false });
+    for (const c of plateCssText()) {
+      expect(c).toContain("background:linear-gradient(rgba(10,14,23,0.780),rgba(10,14,23,0.000))");
+      expect(c).toContain("padding:8px16px");
+      expect(c).toContain("border-radius:6px");
+      expect(c).not.toContain("solid");
+      expect(c).not.toContain("box-shadow:");
+      expect(c).toContain("blur(2px)");
+    }
+    const plate = document.querySelector("[data-duopulse-subtitles] > div");
+    overlay.setStyle({ plateFrame: true });
+    expect(document.querySelector("[data-duopulse-subtitles] > div")).toBe(plate);
+    expect(plateCssText()[0]).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),");
+  });
+});

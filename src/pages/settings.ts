@@ -49,6 +49,7 @@ interface SubtitlesForm {
   plateColor: string;
   textStroke: boolean;
   swapRows: boolean;
+  plateFrame: boolean;
 }
 
 const el = (tag: string, cls?: string): HTMLElement => {
@@ -228,6 +229,15 @@ export function initSettingsPage(): void {
   strokeCheck.type = "checkbox";
   const strokeLabel = el("label", "set-check");
   strokeLabel.append(strokeCheck, Object.assign(el("span"), { textContent: t(" Обводка текста (читаемость на светлом видео)") }));
+  // Рамка вокруг строк (duopulse-312, жалоба «пишут роли и служебную
+  // информацию — плохо видно субтитры»): сплошной плотный фон и обводка по
+  // кругу — строки заметны на фоне титров и надписей в самом видео; выкл —
+  // прежний градиент подложки.
+  const frameCheck = document.createElement("input");
+  frameCheck.type = "checkbox";
+  frameCheck.checked = true;
+  const frameLabel = el("label", "set-check");
+  frameLabel.append(frameCheck, Object.assign(el("span"), { textContent: t(" Плотная рамка вокруг субтитров (на фоне титров и надписей в кадре)") }));
   // Порядок строк (duopulse-181): перевод выше оригинала; быстрая кнопка —
   // в нативном меню «duo» и полной панели, здесь — дефолт.
   const swapCheck = document.createElement("input");
@@ -241,6 +251,7 @@ export function initSettingsPage(): void {
     plateColor: lookColors.plateColor.value,
     textStroke: strokeCheck.checked,
     plateOpacity: Number(opacity.value),
+    plateFrame: frameCheck.checked,
   });
   const lookSeg = el("div", "set-look-chips");
   const lookChips: Record<string, HTMLButtonElement> = {};
@@ -256,6 +267,7 @@ export function initSettingsPage(): void {
       strokeCheck.checked = p.patch.textStroke;
       opacity.value = String(p.patch.plateOpacity);
       opacityVal.textContent = pct(p.patch.plateOpacity * 100);
+      frameCheck.checked = p.patch.plateFrame;
       markLookChip();
     });
     lookSeg.append(chip);
@@ -268,6 +280,7 @@ export function initSettingsPage(): void {
   };
   for (const input of Object.values(lookColors)) input.addEventListener("input", markLookChip);
   strokeCheck.addEventListener("change", markLookChip);
+  frameCheck.addEventListener("change", markLookChip);
   opacity.addEventListener("input", markLookChip);
 
   const subsStatus = el("div", "set-status");
@@ -288,6 +301,7 @@ export function initSettingsPage(): void {
     field(t("Цвет третьих строк"), lookColors.mutedColor),
     field(t("Цвет подложки"), lookColors.plateColor),
     strokeLabel,
+    frameLabel,
     swapLabel,
   );
   const subsRow = el("div", "set-row");
@@ -304,6 +318,7 @@ export function initSettingsPage(): void {
     position: posTop.classList.contains("on") ? "top" : "bottom",
     marginPct: Number(margin.value),
     ...lookForm(),
+    plateFrame: frameCheck.checked,
     swapRows: swapCheck.checked,
   });
   subsSave.addEventListener("click", () => {
@@ -328,6 +343,7 @@ export function initSettingsPage(): void {
             plateColor: form.plateColor,
             textStroke: form.textStroke,
             swapRows: form.swapRows,
+            plateFrame: form.plateFrame,
           },
         },
       })
@@ -1690,6 +1706,7 @@ export function initSettingsPage(): void {
       lookColors.mutedColor.value = st.mutedColor ?? "#ffffff";
       lookColors.plateColor.value = st.plateColor ?? "#0a0e17";
       strokeCheck.checked = st.textStroke ?? true;
+      frameCheck.checked = st.plateFrame ?? true;
       swapCheck.checked = st.swapRows ?? false;
       markLookChip();
       clearHist.checked = all.privacy.clearHistoryOnExit ?? false;

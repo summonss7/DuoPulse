@@ -16,11 +16,13 @@ import {
   hexToRgba,
   mergeStyle,
   plateBackground,
+  plateCss,
   plateFontSizeCss,
   rowDisplayOrder,
   rowStyleFor,
   stepScale,
   visibleRowText,
+  type PlateLegacyLook,
 } from "./style";
 
 describe("mergeStyle — настройки отображения с клампами", () => {
@@ -37,6 +39,7 @@ describe("mergeStyle — настройки отображения с кламп
       plateColor: "#0a0e17",
       textStroke: true,
       swapRows: false,
+      plateFrame: true, // замкнутая рамка — дефолт вида (duopulse-312)
     });
   });
 
@@ -317,5 +320,54 @@ describe("visibleRowText — потолок строки (duopulse-200)", () => 
 
   it("CRLF нормализуется до LF (cue Windows-вида)", () => {
     expect(visibleRowText("раз\r\nдва\r\nтри\r\nчетыре")).toBe("…два\nтри\nчетыре");
+  });
+});
+
+// duopulse-312: рамка вокруг строк — жалоба «пишут роли и служебную
+// информацию в фильмах, плохо видно субтитры и перевод»: подложка по
+// умолчанию — замкнутая рамка (сплошной фон + обводка по кругу), прежний
+// градиент — выключателем plateFrame.
+describe("plateFrame — замкнутая рамка вокруг строк (duopulse-312)", () => {
+  const LEGACY: PlateLegacyLook = {
+    padding: "8px 16px",
+    borderRadius: "6px",
+    backdropFilter: "blur(2px)",
+    frameBackdropFilter: "blur(6px)",
+  };
+
+  it("в дефолте включена; патч-булев проходит, мусор не меняет значение", () => {
+    expect(DEFAULT_SUBTITLE_STYLE.plateFrame).toBe(true);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateFrame: false }).plateFrame).toBe(false);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateFrame: "нет" as unknown as boolean }).plateFrame).toBe(true);
+    expect(mergeStyle({ ...DEFAULT_SUBTITLE_STYLE, plateFrame: false }, {}).plateFrame).toBe(false);
+  });
+
+  it("рамка: сплошной цвет подложки без растворения к краю, обводка им же по кругу, тень наружу, поля в em", () => {
+    const look = plateCss({ plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: true }, LEGACY);
+    expect(look.background).toBe("rgba(10,14,23,0.780)");
+    // кольцо обводки — box-shadow без сдвига (0.1em кегля), затем мягкая тень
+    expect(look.boxShadow).toBe(
+      "0 0 0 0.1em rgba(10,14,23,1.000), 0 0.12em 0.45em rgba(10,14,23,0.550)",
+    );
+    expect(look.padding).toBe("0.45em 1.1em");
+    expect(look.borderRadius).toBe("0.6em");
+    expect(look.backdropFilter).toBe("blur(6px)");
+  });
+
+  it("рамка следует цвету и прозрачности подложки (чёрный пресет, 100%)", () => {
+    const look = plateCss({ plateOpacity: 1, plateColor: "#000000", plateFrame: true }, LEGACY);
+    expect(look.background).toBe("rgba(0,0,0,1.000)");
+    expect(look.boxShadow).toBe(
+      "0 0 0 0.1em rgba(0,0,0,1.000), 0 0.12em 0.45em rgba(0,0,0,0.550)",
+    );
+  });
+
+  it("рамка выкл — прежний градиент гайда 06 §6 с геометрией платформы, без обводки и тени", () => {
+    const look = plateCss({ plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: false }, LEGACY);
+    expect(look.background).toBe(plateBackground(0.78, "#0a0e17"));
+    expect(look.padding).toBe(LEGACY.padding);
+    expect(look.borderRadius).toBe(LEGACY.borderRadius);
+    expect(look.boxShadow).toBe("");
+    expect(look.backdropFilter).toBe(LEGACY.backdropFilter);
   });
 });

@@ -16,6 +16,7 @@ const style: SubtitlesStyleInfo = {
   plateColor: "#0a0e17",
   textStroke: true,
   swapRows: false,
+  plateFrame: true,
 };
 
 const base: BaseTrackInfo[] = [
@@ -95,6 +96,13 @@ describe("buildDuoMenuPayload", () => {
       "ru",
     );
     expect(swapped.style.swapRows).toBe(true);
+  });
+
+  it("duopulse-312: рамка вокруг строк — в payload (чекбокс нативного меню)", () => {
+    expect(buildDuoMenuPayload(state, "ru").style.plateFrame).toBe(true);
+    expect(
+      buildDuoMenuPayload({ ...state, style: { ...style, plateFrame: false } }, "ru").style.plateFrame,
+    ).toBe(false);
   });
 
   it("без видео — флаг hasVideo гасит пункты файла/ASR (сборка в rust)", () => {

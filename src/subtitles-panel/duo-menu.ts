@@ -45,7 +45,7 @@ export interface DuoMenuPayload {
   defLang: string;
   defLangs: { code: string; name: string }[];
   /** Формат плашки: позиция/размер/совпавший пресет вида (null — «Свои»). */
-  style: { position: string; fontScalePct: number; look: string | null; swapRows: boolean; fontFamily: string; originalColor: string; translationColor: string };
+  style: { position: string; fontScalePct: number; look: string | null; swapRows: boolean; plateFrame?: boolean; fontFamily: string; originalColor: string; translationColor: string };
   lookPresets: { id: string; label: string }[];
   /** Гарнитуры для подменю «Шрифт плашки» (duopulse-181). */
   fonts: { id: string; label: string }[];
@@ -123,6 +123,7 @@ export function buildDuoMenuPayload(state: DuoMenuState, defaultTranslationLang:
       fontScalePct: state.style.fontScalePct,
       look: look?.id ?? null,
       swapRows: state.style.swapRows ?? false,
+      plateFrame: state.style.plateFrame ?? true,
       fontFamily: state.style.fontFamily,
       originalColor: state.style.originalColor,
       translationColor: state.style.translationColor,

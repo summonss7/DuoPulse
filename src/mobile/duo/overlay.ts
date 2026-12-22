@@ -1,19 +1,31 @@
 // Плашка duo мобильной ветки (этап 2, duopulse-082): строки активных реплик
 // ПОВЕРХ embed-iframe (контент страницы кросс-доменный — оверлей в ней
 // невозможен, рендерим у себя; источник времени — YtClock). Вид — тот же
-// гайд 06 §6, что у десктопа: переиспользуем style.ts (градиент-подложка,
-// строки оригинал/перевод, cqw-кегль от контейнера = ширины «видео»).
+// гайд 06 §6, что у десктопа: переиспользуем style.ts (подложка — рамка
+// duopulse-312 вокруг строк, строки оригинал/перевод, cqw-кегль от
+// контейнера = ширины «видео»).
 
 import type { ActiveRow } from "../../../content/engine/subtitles-engine";
 import { defaultDuoSettings, mobilePlateStyle, type DuoMobileSettings } from "./state";
 import {
   cssFontFamily,
-  plateBackground,
+  plateCss,
   plateFontSizeCss,
   rowDisplayOrder,
   rowStyleFor,
   type SubtitleStyle,
+  type PlateLegacyLook,
 } from "../../../content/overlay/style";
+
+/** Прежний вид мобильной плашки — как класс .m-duo-plate (поля/радиус в
+ * em); размытие кадра не включаем: над embed-iframe с видео это
+ * перерисовка каждого кадра на телефоне. */
+const PLATE_LOOK: PlateLegacyLook = {
+  padding: "0.5em 1em",
+  borderRadius: "0.5em",
+  backdropFilter: "none",
+  frameBackdropFilter: "none",
+};
 
 /** Оверлей над iframe: контейнер-плашка + строки набора. */
 export class DuoOverlay {
@@ -36,7 +48,15 @@ export class DuoOverlay {
   applySettings(s: DuoMobileSettings): void {
     this.style = mobilePlateStyle(s);
     this.root.dataset.position = this.style.position;
-    this.plate.style.background = plateBackground(this.style.plateOpacity, this.style.plateColor);
+    // Вид подложки (duopulse-312, паритет десктопа): мобильный вид фиксирован
+    // дефолтом стиля — замкнутая рамка вокруг строк.
+    const look = plateCss(this.style, PLATE_LOOK);
+    const ps = this.plate.style;
+    ps.background = look.background;
+    ps.padding = look.padding;
+    ps.borderRadius = look.borderRadius;
+    ps.boxShadow = look.boxShadow;
+    ps.backdropFilter = look.backdropFilter;
     this.plate.style.fontSize = plateFontSizeCss(this.style.fontScalePct);
     this.plate.style.fontFamily = cssFontFamily(this.style.fontFamily);
     this.lastTexts = []; // перекраска строк новым стилем

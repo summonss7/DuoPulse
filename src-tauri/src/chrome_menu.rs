@@ -531,6 +531,17 @@ fn build_duo_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, 
             .and_then(Value::as_bool)
             .unwrap_or(false),
     )?)?;
+    // duopulse-312: рамка вокруг строк — сплошной фон и обводка по кругу,
+    // субтитры заметны на фоне титров в самом видео.
+    append(&check(
+        app,
+        "duo:frame",
+        "Плотная рамка вокруг субтитров",
+        style
+            .get("plateFrame")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    )?)?;
     let position = style
         .get("position")
         .and_then(Value::as_str)
@@ -859,7 +870,7 @@ pub fn emit_action(app: &AppHandle, id: &str) {
             }),
             "look" => serde_json::json!({ "menu": "duo", "act": "look", "look": param }),
             // duopulse-181: перестановка строк, гарнитура, быстрые цвета
-            "swap" => serde_json::json!({ "menu": "duo", "act": "swap" }),
+            "swap" | "frame" => serde_json::json!({ "menu": "duo", "act": act }),
             "font" => serde_json::json!({ "menu": "duo", "act": "font", "family": param }),
             "color" => {
                 // param: "<orig|tr>:#rrggbb"

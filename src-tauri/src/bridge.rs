@@ -886,6 +886,9 @@ pub struct SubtitlesStylePatch {
     /// Перевернуть порядок строк: перевод выше оригинала (duopulse-181).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swap_rows: Option<bool>,
+    /// Замкнутая рамка вокруг строк плашки (duopulse-312).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plate_frame: Option<bool>,
 }
 
 /// subtitles.set_style: стиль плашки активной вкладки (размер/позиция
@@ -2608,6 +2611,7 @@ fn settings_apply(
                     "plateColor": s.plate_color,
                     "textStroke": s.text_stroke,
                     "swapRows": s.swap_rows,
+                    "plateFrame": s.plate_frame,
                 }
             }),
         );

@@ -1366,6 +1366,10 @@ export interface SubtitlesStyleDefaults {
    */
   plateColor?: string;
   /**
+   * Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.
+   */
+  plateFrame?: boolean;
+  /**
    * Непрозрачность подложки, 0.2–1.
    */
   plateOpacity?: number;
@@ -1674,6 +1678,10 @@ export interface SubtitlesStyleInfo {
    */
   plateColor: string;
   /**
+   * Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.
+   */
+  plateFrame: boolean;
+  /**
    * Непрозрачность подложки, 0–1 (гайд 06 §6).
    */
   plateOpacity: number;
@@ -1780,6 +1788,10 @@ export interface SubtitlesStylePatch {
   mutedColor?: string | null;
   originalColor?: string | null;
   plateColor?: string | null;
+  /**
+   * Замкнутая рамка вокруг строк плашки (duopulse-312).
+   */
+  plateFrame?: boolean | null;
   plateOpacity?: number | null;
   position?: string | null;
   /**

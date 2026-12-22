@@ -52,6 +52,13 @@ describe("matchLookPreset — активный пресет по текущем�
     expect(matchLookPreset(styleOf({ plateOpacity: 0.5 }))).toBeNull();
   });
 
+  it("рамка вокруг строк (duopulse-312): пресеты — с рамкой, снятая — «Свои»", () => {
+    for (const p of LOOK_PRESETS) expect(p.patch.plateFrame, p.id).toBe(true);
+    expect(matchLookPreset(styleOf({ plateFrame: false }))).toBeNull();
+    // стиль без поля (старый бандл) — как дефолт: рамка вкл, «фирменный» матчится
+    expect(matchLookPreset(styleOf({}))?.id).toBe("brand");
+  });
+
   it("регистр hex — как приходит из панели (input.color всегда lowercase)", () => {
     expect(matchLookPreset(styleOf({ originalColor: "#FFFFFF" }))).toBeNull();
   });
