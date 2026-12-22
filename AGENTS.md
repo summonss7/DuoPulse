@@ -666,6 +666,35 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   отдельно (ui.send); орфан vite на 5173 после упавшего прогона держит порт
   — убивать слушателя перед следующим. Результат —
   e2e/favicon/fav-refresh-last-run.json (gitignore, рантайм-артефакт).
+- `e2e/mobile/favicon-refresh-smoke.mjs` — стенд СВЕРКИ КЭША ФАВИКОНОВ С
+  ЖИВОЙ СТРАНИЦЕЙ мобильной ветки (карточка duopulse-311, паритет десктопа
+  duopulse-310): до карточки значки закладок телефона жили по TTL кэша Core
+  (30 дней) без сверки с документом. Фикс — onPageFinished Kotlin-мост читает
+  адрес `<link rel=icon>` (assets/duopulse/favicon-probe.js — ЕДИНЫЙ файл с
+  десктопом: favicon::PROBE_JS включает его include_str!; прежде r#-строка)
+  → хук __duopulseFaviconHint UI-webview (паттерн визита duopulse-156) →
+  bridge.history.faviconHint (контракт v16) → Core favicon::reconcile; событие
+  history:favicon_changed → applyFaviconChanged (сеансный кэш faviconCached —
+  его читают чипы строки и нативная шапка) + refreshIfOpen + ping шапки.
+  Инкогнито-гейт — по privateMode в Kotlin-мосте (хук UI инкогнито-оверлей не
+  читает — режим старта включается после закрытия оверлея). Стенд: debug-APK +
+  CDP 9223 + локальный HTTP-стенд с программной сменой иконки PNG (ETag/
+  Last-Modified, паттерн fav-refresh 310; счётчики хитов в самом node-процессе
+  — fetch-хелперы валит undici headers-timeout). 10 проверок: пустой кэш —
+  сверка скачала (чтение мостом history.favicon), событие в UI; тот же адрес
+  свежая запись — без сети; смена адреса (?v=2) — кэш перезаписан сразу;
+  состаренная запись — условный GET 304/200 (sqlite3 на AVD нет — SKIP с
+  честной пометкой, факт удержан cargo-тестом reconcile 310); пауза сверки
+  (60 с на хост+адрес) — по счётчику хитов; инкогнито — БЕЗ условных
+  запросов Core и события (сам WebView легитимно грузит <link rel=icon> как
+  сабресурс — Referer страницы, без If-None-Match: Core-фетчер шёл бы с
+  валидаторами — такие хиты не считаем); logcat без крахов. Результат —
+  e2e/mobile/favicon-refresh-smoke-last-run.json (gitignore,
+  рантайм-артефакт). ГРАБЛИ Android-сборки: NDK 28 убрал extensionless
+  cc-обёртки — cargo-линкер для aarch64/x86_64-linux-android зовётся
+  `…/toolchains/llvm/prebuilt/windows-x86_64/bin/<triple>24-clang.cmd`
+  (bash-вариант «not a valid Win32 application»), ring/libsqlite3-sys просят
+  AR_x86_64_linux_android/llvm-ar.exe; для cc-rs — CC_<target> на ту же .cmd.
 - `e2e/bookmarks/bm-hover.mjs` — стенд МЕНЮ ПАПКИ СТРОКИ ЗАКЛАДОК ПО
   НАВЕДЕНИЮ (карточка duopulse-310, жалоба «при наведении на подгруппу
   закладок избранного не всплывают закладки — нужно нажать»; диагностика:

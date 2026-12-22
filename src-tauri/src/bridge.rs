@@ -67,7 +67,7 @@ use crate::proxy;
 /// AilaSyncResult расширен полями bookmarksPulled/bookmarksApplied/
 /// bookmarksPushed (серверный ключ appdata "bookmarks", отдельный ключ
 /// HKDF от ключа паролей; merge — объединение по url/имени + надгробия).
-pub const CONTRACT_VERSION: u32 = 15;
+pub const CONTRACT_VERSION: u32 = 16;
 
 // ---------------------------------------------------------------------------
 // Типы команд (params/result)
@@ -211,7 +211,8 @@ pub use crate::history::contract::{
     BookmarkGroupInfo, BookmarkGroupRow, HistoryBmbarReorderParams, HistoryBookmarkAddParams,
     HistoryBookmarkListParams, HistoryBookmarkListResult, HistoryBookmarkMoveParams,
     HistoryBookmarkRemoveParams, HistoryBookmarkUpdateParams, HistoryDeleteRangeParams,
-    HistoryDeleteUrlsParams, HistoryFaviconParams, HistoryFaviconResult, HistoryGroupAddParams,
+    HistoryDeleteUrlsParams, HistoryFaviconHintParams, HistoryFaviconParams,
+    HistoryFaviconResult, HistoryGroupAddParams,
     HistoryGroupListResult, HistoryGroupMoveParams,
     HistoryGroupRemoveParams, HistoryGroupRenameParams, HistoryGroupReorderParams,
     HistoryGroupSetSortParams, HistoryGroupToggleBookmarkParams,
@@ -1364,6 +1365,9 @@ pub fn contract_json() -> serde_json::Value {
             "history.favicon": { "handler": "history_favicon",
                                  "params": schema!(HistoryFaviconParams),
                                  "result": schema!(HistoryFaviconResult) },
+            "history.favicon_hint": { "handler": "history_favicon_hint",
+                                      "params": schema!(HistoryFaviconHintParams),
+                                      "result": null },
             "history.group_list": { "handler": "history_group_list", "params": null,
                                     "result": schema!(HistoryGroupListResult) },
             "history.group_add": { "handler": "history_group_add",

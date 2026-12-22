@@ -1,5 +1,5 @@
 // GENERATED FILE — НЕ ПРАВИТЬ РУКАМИ.
-// Источник: src-tauri/src/bridge.rs → bridge/contract.json (версия контракта 15); регенерация: npm run gen:bridge.
+// Источник: src-tauri/src/bridge.rs → bridge/contract.json (версия контракта 16); регенерация: npm run gen:bridge.
 
 /**
  * Размер локальной модели whisper (спайк duopulse-060: base — компромисс скорость/качество ru, small — лучшее качество, дольше счёт; tiny исключён из ДЕСКТОПНОГО выбора — ru WER 39 % — но с 5/8 мобильного паритета (duopulse-168) tiny — дефолт телефона: 78 МБ и заметно быстрее base на мобильном CPU; список размеров/хэшей — models.rs).
@@ -106,6 +106,7 @@ export interface DuoPulseBridgeContract {
   HistoryDeleteUrlsParams: HistoryDeleteUrlsParams;
   HistoryFaviconParams: HistoryFaviconParams;
   HistoryFaviconResult: HistoryFaviconResult;
+  HistoryFaviconHintParams: HistoryFaviconHintParams;
   HistoryGroupAddParams: HistoryGroupAddParams;
   BookmarkGroupInfo: BookmarkGroupInfo;
   HistoryGroupListResult: HistoryGroupListResult;
@@ -816,6 +817,19 @@ export interface HistoryFaviconResult {
    * data:-URL иконки; null — иконки нет (в UI остаётся бейдж-буква).
    */
   icon?: string | null;
+}
+/**
+ * history.favicon_hint (duopulse-311): web-оверлей мобильной ветки сообщил адрес `<link rel=icon>` ЖИВОЙ страницы (Kotlin onPageFinished → хук __duopulseFaviconHint UI-webview) — Core сверяет кэш фавиконов хоста с источником: смена адреса иконки сайтом обновляет значки сразу (событие history:favicon_changed), тот же адрес старше 6 ч — условный GET. Паритет десктопа duopulse-310 (там подсказку собирает ExecuteScript из Core — команда не зовётся). (бин десктопа структуру не читает — команда мобильная: allow(dead_code) на полях, иначе линтер бина ругается «never read», ср. HistoryVisitParams, у которого десктопный хендлер есть).
+ */
+export interface HistoryFaviconHintParams {
+  /**
+   * Абсолютный адрес иконки документа (инлайн `data:image/…` — как есть); пустой — страница иконок не объявляет.
+   */
+  hint: string;
+  /**
+   * Адрес страницы (ключ кэша — http/https хост С ПОРТОМ; прочее — без сверки).
+   */
+  url: string;
 }
 /**
  * history.group_add: создать группу (имя уникально); parent — id группы, внутрь которой создаётся подгруппа (duopulse-151; null — корень).

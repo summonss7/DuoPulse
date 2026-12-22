@@ -1718,6 +1718,30 @@
         "type": "object"
       }
     },
+    "history.favicon_hint": {
+      "handler": "history_favicon_hint",
+      "params": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "history.favicon_hint (duopulse-311): web-оверлей мобильной ветки сообщил адрес `<link rel=icon>` ЖИВОЙ страницы (Kotlin onPageFinished → хук __duopulseFaviconHint UI-webview) — Core сверяет кэш фавиконов хоста с источником: смена адреса иконки сайтом обновляет значки сразу (событие history:favicon_changed), тот же адрес старше 6 ч — условный GET. Паритет десктопа duopulse-310 (там подсказку собирает ExecuteScript из Core — команда не зовётся). (бин десктопа структуру не читает — команда мобильная: allow(dead_code) на полях, иначе линтер бина ругается «never read», ср. HistoryVisitParams, у которого десктопный хендлер есть).",
+        "properties": {
+          "hint": {
+            "description": "Абсолютный адрес иконки документа (инлайн `data:image/…` — как есть); пустой — страница иконок не объявляет.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Адрес страницы (ключ кэша — http/https хост С ПОРТОМ; прочее — без сверки).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hint",
+          "url"
+        ],
+        "title": "HistoryFaviconHintParams",
+        "type": "object"
+      },
+      "result": null
+    },
     "history.group_add": {
       "handler": "history_group_add",
       "params": {
@@ -8529,5 +8553,5 @@
       }
     }
   },
-  "version": 15
+  "version": 16
 }

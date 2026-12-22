@@ -20,12 +20,13 @@ use crate::history::contract::{
     BookmarkGroupInfo, HistoryBookmarkAddParams, HistoryBookmarkListParams,
     HistoryBookmarkListResult, HistoryBookmarkMoveParams, HistoryBookmarkRemoveParams,
     HistoryBookmarkUpdateParams, HistoryDeleteRangeParams, HistoryDeleteUrlsParams,
-    HistoryFaviconParams, HistoryFaviconResult, HistoryGroupAddParams, HistoryGroupListResult,
-    HistoryGroupMoveParams, HistoryGroupRemoveParams, HistoryGroupRenameParams,
-    HistoryGroupSetSortParams, HistoryGroupToggleBookmarkParams, HistoryListParams,
-    HistoryListResult, HistoryVisitParams,
+    HistoryFaviconHintParams, HistoryFaviconParams, HistoryFaviconResult, HistoryGroupAddParams,
+    HistoryGroupListResult, HistoryGroupMoveParams, HistoryGroupRemoveParams,
+    HistoryGroupRenameParams, HistoryGroupSetSortParams, HistoryGroupToggleBookmarkParams,
+    HistoryListParams, HistoryListResult, HistoryVisitParams,
 };
 use crate::history::{GroupFilter, HistoryStore};
+use tauri::Emitter;
 
 /// Каталог профиля мобильной ветки: filesDir/profile (на Android создаётся
 /// приложением, изолирован от остальных). Ошибка JNI — наверх в setup.
@@ -293,6 +294,104 @@ pub async fn history_favicon(
     }
     let icon = fetched.icon.map(|i| i.data);
     Ok(HistoryFaviconResult { icon })
+}
+
+// ---------------------------------------------------------------------------
+// Сверка кэша фавиконов с живой страницей (duopulse-311, паритет десктопа
+// duopulse-310). Десктоп собирает подсказку сам — ExecuteScript
+// favicon::PROBE_JS из Core по вкладкам; мобильный Core загрузок web-оверлея
+// не видит, поэтому адрес `<link rel=icon>` приносит Kotlin onPageFinished
+// (MobileWebHelper.probeFavicon → хук __duopulseFaviconHint UI-webview →
+// bridge.history.faviconHint — тот же путь, что визит duopulse-156).
+
+/// Событие history:favicon_changed — зеркало bridge::HistoryFaviconChanged
+/// десктопа (форма — контрактом; мобильная либа bridge.rs не компилирует):
+/// кэш хоста обновлён, сеансные копии строки закладок перерисовывают значок.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFaviconChanged {
+    /// Ключ кэша: хост с портом (как у history.favicon).
+    pub host: String,
+    /// Новая иконка (data-URL) либо null — «иконки нет».
+    pub icon: Option<String>,
+}
+
+/// history.favicon_hint: сверить кэш фавиконов хоста с подсказкой живой
+/// страницы — решение favicon::hint_action (без сети — без паузы), сетевая
+/// попытка — не чаще favicon::HINT_COOLDOWN 60 с на (хост, адрес):
+/// Revalidate (тот же адрес старше 6 ч) — условный GET с валидаторами
+/// прошлого ответа (304 → только время записи, заменили файл — новое тело),
+/// Download (сайт сменил адрес иконки либо источник записи неизвестен —
+/// профили до 310) — скачать адрес подсказки. Иконка сменилась — записать и
+/// послать history:favicon_changed (значки старта/закладок обновляются
+/// сразу, не через 30 дней TTL). Инкогнито-оверлей подсказку не шлёт
+/// (гейт в Kotlin-мосте по privateMode, как у визитов: хосты не попадают в профиль).
+#[tauri::command]
+pub async fn history_favicon_hint(
+    app: tauri::AppHandle,
+    history: tauri::State<'_, std::sync::Arc<HistoryStore>>,
+    params: HistoryFaviconHintParams,
+) -> Result<(), String> {
+    let Some(host) = crate::favicon::cache_key(&params.url) else {
+        return Ok(()); // внутренние страницы и мусор — без сверки
+    };
+    let history = history.inner().clone();
+    let cached = history.favicon_entry(&host);
+    let view = cached
+        .as_ref()
+        .map(|c| (c.data.as_str(), c.src.as_str(), c.age_ms()));
+    use crate::favicon::HintAction;
+    if matches!(
+        crate::favicon::hint_action(&params.hint, view),
+        HintAction::Ignore | HintAction::Keep
+    ) {
+        return Ok(()); // без сети — и без паузы (Keep: тот же адрес, свежая запись)
+    }
+    if !crate::favicon::hint_claim(&host, &params.hint) {
+        return Ok(()); // пауза 60 с на (хост, адрес) — страницу грузят часто
+    }
+    let socks_port = crate::vpn::router::socks_port(); // тоннель/прокси — как у history.favicon
+    let page_url = params.url.clone();
+    let hint = params.hint.clone();
+    let cached_for_compare = cached.clone(); // изменилась ли иконка — сверяем с прежней записью
+    let update = tauri::async_runtime::spawn_blocking(move || {
+        crate::favicon::reconcile(&page_url, &hint, cached.as_ref(), socks_port)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    // сверка прошла — итог пишем в кэш; изменение данных — событием в UI
+    let new_icon = match update {
+        // 304: данные прежние — обновить только время записи
+        Some(crate::favicon::HintUpdate::Touch) => {
+            let _ = history.favicon_touch(&host);
+            None
+        }
+        Some(crate::favicon::HintUpdate::Icon(icon)) => {
+            let changed = cached_for_compare.as_ref().map_or(true, |c| c.data != icon.data);
+            let _ = history.favicon_store(&host, &icon);
+            changed.then_some(icon.data)
+        }
+        // иконки не было — негатив не новость: значки и так рисуют бейдж
+        Some(crate::favicon::HintUpdate::Fetched(f)) => match f.icon {
+            Some(icon) => {
+                let changed = cached_for_compare.as_ref().map_or(true, |c| c.data != icon.data);
+                let _ = history.favicon_store(&host, &icon);
+                changed.then_some(icon.data)
+            }
+            None => {
+                let _ = history.favicon_put_fetched(&host, None, f.responded);
+                None
+            }
+        },
+        None => None, // сеть/сайт не ответил — старая иконка остаётся
+    };
+    if let Some(icon) = new_icon {
+        let _ = app.emit(
+            "history:favicon_changed",
+            HistoryFaviconChanged { host, icon: (!icon.is_empty()).then_some(icon) },
+        );
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

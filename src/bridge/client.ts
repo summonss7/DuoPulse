@@ -47,6 +47,7 @@ import type {
   HistoryDeleteRangeParams,
   HistoryDeleteUrlsParams,
   HistoryFaviconParams,
+  HistoryFaviconHintParams,
   HistoryFaviconResult,
   HistoryGroupAddParams,
   HistoryGroupListResult,
@@ -230,6 +231,12 @@ export const bridge = {
      *  `<link rel=icon>` в HTML (фолбэки /favicon.ico, /apple-touch-icon.png)
      *  и отдаёт data-URL; кэш по хосту в профиле. */
     favicon: (params: HistoryFaviconParams) => invoke<HistoryFaviconResult>("history_favicon", { params }),
+    /** history.favicon_hint (duopulse-311): web-оверлей мобильной ветки
+     *  сообщил адрес `<link rel=icon>` живой страницы — Core сверяет кэш
+     *  фавиконов хоста с источником: смена адреса иконки — запись и событие
+     *  history:favicon_changed (значки обновляются сразу), тот же адрес
+     *  старше 6 ч — условный GET (304 → только время записи). */
+    faviconHint: (params: HistoryFaviconHintParams) => invoke<void>("history_favicon_hint", { params }),
   },
   passwords: {
     /** passwords.list (duopulse-107): записи менеджера паролей без самих

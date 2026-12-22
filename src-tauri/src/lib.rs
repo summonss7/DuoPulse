@@ -353,6 +353,7 @@ fn mobile_run() {
             // Фавикон сайта для значков закладок (duopulse-235): паритет
             // десктопного history.favicon, фетч — favicon.rs мобильной либы.
             mobile_history::history_favicon,
+            mobile_history::history_favicon_hint,
             mobile_account::aila_status,
             mobile_account::aila_login,
             mobile_account::aila_logout,

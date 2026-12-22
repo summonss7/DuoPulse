@@ -1349,6 +1349,22 @@ object MobileWebHelper {
       "window.__duopulseOpenVideoDownload && window.__duopulseOpenVideoDownload('$id')", null)
   }
 
+  /** Текст пробы иконки (assets/duopulse/favicon-probe.js, duopulse-311);
+   *  пустая строка — ассет не прочитан. Читается один раз. */
+  private var faviconProbeCache: String = ""
+
+  /** duopulse-311: текст пробы <link rel=icon> — один файл с десктопом
+   *  (favicon::PROBE_JS включает его include_str!). */
+  private fun faviconProbeJs(ctx: android.content.Context): String {
+    if (faviconProbeCache.isEmpty()) {
+      faviconProbeCache = try {
+        ctx.assets.open("duopulse/favicon-probe.js")
+          .use { it.readBytes().toString(Charsets.UTF_8) }
+      } catch (e: Exception) { "" }
+    }
+    return faviconProbeCache
+  }
+
   /** JSON-строка для evaluateJavascript (duopulse-156: визит в историю —
    *  URL/заголовок с кавычками и переводами строк не ломают JS-литерал). */
   private fun jsonStr(s: String): String {
@@ -2249,6 +2265,33 @@ object MobileWebHelper {
         MainActivity.tauriWebView?.evaluateJavascript(
           "window.__duopulseVisit && window.__duopulseVisit(" +
             jsonStr(url) + "," + jsonStr(view.title ?: "") + ")", null)
+      }
+      // duopulse-311: паритет десктопа (duopulse-310) — адрес <link rel=icon>
+      // живой страницы в Core: кэш фавиконов сверяется с источником (сайт
+      // сменил адрес иконки — значки закладок/чипов обновляются сразу, не
+      // через 30 дней TTL; тот же адрес старше 6 ч — условный GET).
+      // Инкогнито — БЕЗ пробы (как визит): хосты не попадают в профиль
+      // (гейт по privateMode здесь — хук UI этот оверлей не читает).
+      if (url.startsWith("http") && !privateMode) probeFavicon(view, url)
+    }
+
+    // duopulse-311: проба иконки страницы — текст ассета
+    // duopulse/favicon-probe.js (тот же, что ExecuteScript десктопа:
+    // favicon::PROBE_JS включает файл include_str!). Результат evaluate —
+    // JSON: строка абсолютного адреса либо null (иконок не объявляет);
+    // подсказку несёт хук __duopulseFaviconHint UI-webview (как визит).
+    fun probeFavicon(wv: WebView, url: String) {
+      val js = faviconProbeJs(wv.context)
+      if (js.isEmpty()) return
+      wv.evaluateJavascript(js) { r ->
+        if (r == null || r == "null" || r.isEmpty()) return@evaluateJavascript
+        val hint = try {
+          org.json.JSONTokener(r).nextValue() as? String
+        } catch (e: Exception) { null }
+        if (hint.isNullOrEmpty()) return@evaluateJavascript
+        MainActivity.tauriWebView?.evaluateJavascript(
+          "window.__duopulseFaviconHint && window.__duopulseFaviconHint(" +
+            jsonStr(url) + "," + jsonStr(hint) + ")", null)
       }
     }
 

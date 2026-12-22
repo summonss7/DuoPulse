@@ -35,6 +35,8 @@ import {
 import { MobileDuo, type DuoStatus } from "./duo";
 import { asrModelProgressText, subscribeAsrModelProgress, subscribeAsrProgress } from "./duo/asr";
 import { MobileBookmarks, bmBarEnabled } from "./bookmarks";
+import type { HistoryFaviconChanged } from "../bridge";
+import { applyFaviconChanged } from "../chrome/bmbar";
 import { MobileTabs, parseSavedTabs, parseWebTabs, TABS_KEY, type MobileTab } from "./tabs";
 import { MobileHistory } from "./history";
 import { MobileDiagnostics } from "./diagnostics";
@@ -676,6 +678,18 @@ void listen(bridge.events.historyChanged, () => {
   void bookmarks.refreshIfOpen();
 });
 
+// duopulse-311 (паритет duopulse-310): кэш фавиконов хоста обновлён в Core —
+// web-оверлей загрузил страницу, Core сверил кэш с <link rel=icon> живого
+// документа (сайт сменил иконку — значки обновляются сразу, не через 30
+// дней TTL). Сеансную копию заменяем (bmbar.faviconCached — её читают чипы
+// строки и нативная шапка оверлея), строку/экран закладок и шапку
+// оверлея перерисовываем (ping переопросит __duopulseBookmarkBar).
+void listen<HistoryFaviconChanged>(bridge.events.historyFaviconChanged, (ev) => {
+  applyFaviconChanged(ev.payload.host, ev.payload.icon);
+  void bookmarks.refreshIfOpen();
+  void invoke<string>("mobile_web_header_ping").catch(() => {});
+});
+
 // ── Бар «Сохранить пароль?» (duopulse-165, паритет 2/8): сабмит формы
 // логина в web-оверлее → кандидат в памяти Core (пароль наружу не выходит)
 // → событие passwords:save_prompt → нижний лист. Кнопки решают командой
@@ -1105,6 +1119,18 @@ async function navigate(input: string, newTab = false): Promise<void> {
   url: string,
   title: string,
 ) => history.record(String(url).slice(0, 2000), String(title ?? "").slice(0, 300));
+
+/** Подсказка фавикона web-оверлея (duopulse-311, паритет duopulse-310):
+ *  Kotlin onPageFinished прочёл адрес <link rel=icon> живой страницы
+ *  (assets/duopulse/favicon-probe.js — тот же текст, что ExecuteScript
+ *  десктопа) — Core сверяет кэш хоста с источником: смена адреса — новая
+ *  иконка сразу (событие history:favicon_changed), тот же адрес старше 6 ч —
+ *  условный GET. Инкогнито молчит: хосты не попадают в профиль (как визиты). */
+(window as { __duopulseFaviconHint?: (url: string, hint: string) => void })
+  .__duopulseFaviconHint = (url, hint) => {
+  if (incognito) return;
+  void bridge.history.faviconHint({ url, hint });
+};
 
 /** Оверлей веб-поиска вернулся на экран (Kotlin show() после системного
  *  «назад» из встроенного плеера, duopulse-139): активное видео под ним —

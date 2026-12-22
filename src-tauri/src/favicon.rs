@@ -242,25 +242,14 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
 /// sizes N › без sizes 32), чтобы подсказка сравнивалась с тем кандидатом,
 /// который фетчер взял бы первым; `href` браузер разворачивает в абсолютный
 /// адрес. Итог — JSON-строка либо null (страница иконок не объявляет —
-/// остались корневые фолбэки, сверка не о чём).
+/// остались корневые фолбэки, сверка не о чём). Источник — один файл
+/// gen/android/app/src/main/assets/duopulse/favicon-probe.js: мобильная
+/// ветка читает его ассетом (MobileWebHelper.probeFavicon, duopulse-311),
+/// юнит-тесты — src/mobile/favicon-probe.test.ts.
 #[allow(dead_code)]
-pub(crate) const PROBE_JS: &str = r#"(()=>{
-const score=(l)=>{
-  const rel=l.relList;
-  if([...rel].some(r=>r==='apple-touch-icon'))return 180;
-  if(!rel.contains('icon'))return 0;
-  const s=(l.getAttribute('sizes')||'').trim().toLowerCase();
-  if(!s)return 32;
-  if(s==='any')return 512;
-  return Math.max(0,...s.split(/\s+/).map(x=>parseInt(x,10)||0));
-}
-let best=null,bs=0;
-for(const l of document.querySelectorAll('link[rel][href]')){
-  const sc=score(l);
-  if(sc>bs){bs=sc;best=l;}
-}
-return best?best.href:null;
-})()"#;
+pub(crate) const PROBE_JS: &str = include_str!(
+    "../gen/android/app/src/main/assets/duopulse/favicon-probe.js"
+);
 
 /// Как часто перепроверять НЕИЗМЕННУЮ иконку (duopulse-310): адрес тот же, а
 /// запись старше — условный GET с валидаторами прошлого ответа (сайт, не

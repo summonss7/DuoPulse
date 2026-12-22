@@ -351,3 +351,25 @@ pub struct HistoryFaviconResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
+
+/// history.favicon_hint (duopulse-311): web-оверлей мобильной ветки сообщил
+/// адрес `<link rel=icon>` ЖИВОЙ страницы (Kotlin onPageFinished → хук
+/// __duopulseFaviconHint UI-webview) — Core сверяет кэш фавиконов хоста с
+/// источником: смена адреса иконки сайтом обновляет значки сразу (событие
+/// history:favicon_changed), тот же адрес старше 6 ч — условный GET.
+/// Паритет десктопа duopulse-310 (там подсказку собирает ExecuteScript из
+/// Core — команда не зовётся).
+/// (бин десктопа структуру не читает — команда мобильная: allow(dead_code)
+/// на полях, иначе линтер бина ругается «never read», ср. HistoryVisitParams,
+/// у которого десктопный хендлер есть).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFaviconHintParams {
+    /// Адрес страницы (ключ кэша — http/https хост С ПОРТОМ; прочее — без сверки).
+    #[allow(dead_code)]
+    pub url: String,
+    /// Абсолютный адрес иконки документа (инлайн `data:image/…` — как есть);
+    /// пустой — страница иконок не объявляет.
+    #[allow(dead_code)]
+    pub hint: String,
+}
