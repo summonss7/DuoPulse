@@ -1322,6 +1322,8 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
       // вшивание в видео (duopulse-289): снимок ЖИВОГО набора плашки
       getDuoTracks: () => engine.displayTracks(),
       getOffsetMs: () => engine.getOffset(),
+      // duopulse-316: вид вшитых субтитров — как при просмотре
+      getStyle: () => overlay.styleInfo(),
     },
   );
 

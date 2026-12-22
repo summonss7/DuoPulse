@@ -244,8 +244,8 @@ describe("подложка и кегль", () => {
   });
 
   it("базовый кегль = clamp от ширины видео × масштаб пользователя", () => {
-    expect(plateFontSizeCss(100)).toBe("calc(clamp(14px, 2.6cqw, 34px) * 1.00)");
-    expect(plateFontSizeCss(175)).toBe("calc(clamp(14px, 2.6cqw, 34px) * 1.75)");
+    expect(plateFontSizeCss(100)).toBe("calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * 1.00)");
+    expect(plateFontSizeCss(175)).toBe("calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * 1.75)");
   });
 });
 
@@ -344,19 +344,20 @@ describe("plateFrame — замкнутая рамка вокруг строк (
 
   it("рамка: сплошной цвет подложки без растворения к краю, обводка им же по кругу, тень наружу, поля в em", () => {
     const look = plateCss({ plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: true }, LEGACY);
-    expect(look.background).toBe("rgba(10,14,23,0.780)");
+    // duopulse-316: фон рамки на 15% прозрачнее градиента (0.78×0.85=0.663), поля уже
+    expect(look.background).toBe("rgba(10,14,23,0.663)");
     // кольцо обводки — box-shadow без сдвига (0.1em кегля), затем мягкая тень
     expect(look.boxShadow).toBe(
       "0 0 0 0.1em rgba(10,14,23,1.000), 0 0.12em 0.45em rgba(10,14,23,0.550)",
     );
-    expect(look.padding).toBe("0.45em 1.1em");
+    expect(look.padding).toBe("0.28em 0.65em");
     expect(look.borderRadius).toBe("0.6em");
     expect(look.backdropFilter).toBe("blur(6px)");
   });
 
   it("рамка следует цвету и прозрачности подложки (чёрный пресет, 100%)", () => {
     const look = plateCss({ plateOpacity: 1, plateColor: "#000000", plateFrame: true }, LEGACY);
-    expect(look.background).toBe("rgba(0,0,0,1.000)");
+    expect(look.background).toBe("rgba(0,0,0,0.850)");
     expect(look.boxShadow).toBe(
       "0 0 0 0.1em rgba(0,0,0,1.000), 0 0.12em 0.45em rgba(0,0,0,0.550)",
     );

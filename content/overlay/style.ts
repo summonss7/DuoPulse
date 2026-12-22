@@ -242,6 +242,13 @@ export interface PlateCss {
   backdropFilter: string;
 }
 
+/** Прозрачность рамки (duopulse-316, жалоба «перекрывает много
+ * пространства»): сплошной фон рамки на 15% прозрачнее градиента при том
+ * же значении plateOpacity — сплошная заливка без растворения к краю
+ * визуально плотнее градиента, «чуть больше прозрачности +15%» держим
+ * здесь одним коэффициентом (вшивание в видео повторяет его в ass.rs). */
+export const FRAME_OPACITY_FACTOR = 0.85;
+
 export function plateCss(
   style: Pick<SubtitleStyle, "plateOpacity" | "plateColor" | "plateFrame">,
   legacy: PlateLegacyLook,
@@ -257,19 +264,23 @@ export function plateCss(
     };
   }
   return {
-    background: hexToRgba(color, style.plateOpacity),
-    padding: "0.45em 1.1em",
+    background: hexToRgba(color, style.plateOpacity * FRAME_OPACITY_FACTOR),
+    padding: "0.28em 0.65em",
     borderRadius: "0.6em",
     boxShadow: `0 0 0 0.1em ${hexToRgba(color, 1)}, 0 0.12em 0.45em ${hexToRgba(color, 0.55)}`,
     backdropFilter: legacy.frameBackdropFilter,
   };
 }
 
-/** Базовый кегль плашки: от ширины видео (container query units — плашка
- * масштабируется вместе с плеером) × эффективный масштаб (ручной колесо/
- * панель, при переполнении — авто-уменьшенный, карточка 046; docs/03 §5:
- * относительные размеры строк сохраняются, кегль общий). */
+/** Базовый кегль плашки: от ширины И высоты видео (container query units —
+ * плашка масштабируется вместе с плеером) × эффективный масштаб (ручной
+ * колесо/панель, при переполнении — авто-уменьшенный, карточка 046;
+ * docs/03 §5: относительные размеры строк сохраняются, кегль общий).
+ * duopulse-316 (жалоба «в маленьком окне субтитры на пол экрана»): кегль
+ * следует и высоте кадра — прежний clamp брался только от ширины и не
+ * ужимался ниже 14px, в свёрнутом окне плашка съедала пол экрана; пол 9px
+ * даёт плашке ужаться вместе с окном. */
 export function plateFontSizeCss(fontScalePct: number): string {
   const scale = (clamp(fontScalePct, SCALE_MIN_PCT, SCALE_MAX_PCT) / 100).toFixed(2);
-  return `calc(clamp(14px, 2.6cqw, 34px) * ${scale})`;
+  return `calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * ${scale})`;
 }

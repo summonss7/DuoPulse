@@ -355,6 +355,52 @@ pub fn parse_probe_duration(out: &str) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
+/// Одна строка вывода, разделённая `\r` ИЛИ `\n` (duopulse-316): прогресс
+/// ffmpeg `-stats` пишется В ОДНУ строку с `\r` на конце (курсор в начало),
+/// `BufRead::lines` режет только по `\n` — проценты вшивания не доходили
+/// до панели, хотя Core их уже считал. Читает до первого разделителя (EOF
+/// с начатой строкой — отдаёт её; пустой буфер на EOF — None).
+pub fn next_crlf_line<R: std::io::BufRead>(r: &mut R) -> Option<String> {
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let buf = match r.fill_buf() {
+            Ok(b) => b,
+            Err(_) => return (!out.is_empty()).then(|| lossy_line(&mut out)),
+        };
+        if buf.is_empty() {
+            return (!out.is_empty()).then(|| lossy_line(&mut out));
+        }
+        match buf.iter().position(|&b| b == b'\r' || b == b'\n') {
+            Some(i) => {
+                out.extend_from_slice(&buf[..i]);
+                let hit_cr = buf[i] == b'\r';
+                r.consume(i + 1);
+                // `\r\n` — ОДИН разделитель (обычные лог-строки Windows-ffmpeg
+                // заканчиваются CRLF; одиночный `\r` — только прогресс -stats)
+                if hit_cr {
+                    let peek = r.fill_buf().ok().and_then(|b| b.first().copied());
+                    if peek == Some(b'\n') {
+                        r.consume(1);
+                    }
+                }
+                return Some(lossy_line(&mut out));
+            }
+            None => {
+                let n = buf.len();
+                out.extend_from_slice(buf);
+                r.consume(n);
+            }
+        }
+    }
+}
+
+/// Буфер → строка (некорректный UTF-8 — lossy, вывод ffmpeg не паникует).
+fn lossy_line(buf: &mut Vec<u8>) -> String {
+    let s = String::from_utf8_lossy(buf).into_owned();
+    buf.clear();
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,5 +600,27 @@ mod tests {
         // ffprobe csv: одно число
         assert_eq!(parse_probe_duration("123.456\n"), Some(123.456));
         assert_eq!(parse_probe_duration("N/A"), None);
+    }
+
+    #[test]
+    fn next_crlf_line_splits_carriage_returns() {
+        // duopulse-316: -stats ffmpeg пишет прогресс `\r`, не `\n` — reader
+        // обязан резать по обоим, иначе проценты вшивания не доходят до UI
+        use std::io::Cursor;
+        let mut c = Cursor::new(
+            b"frame=  10 fps=2.0 time=00:00:01.00\rframe=  20 fps=2.0 time=00:00:02.00\r\n[log] line\n".to_vec(),
+        );
+        assert_eq!(next_crlf_line(&mut c).unwrap(), "frame=  10 fps=2.0 time=00:00:01.00");
+        assert_eq!(next_crlf_line(&mut c).unwrap(), "frame=  20 fps=2.0 time=00:00:02.00");
+        assert_eq!(next_crlf_line(&mut c).unwrap(), "[log] line");
+        assert!(next_crlf_line(&mut c).is_none());
+        // строка без хвостового разделителя — отдаётся на EOF
+        let mut tail = Cursor::new(b"eof-line".to_vec());
+        assert_eq!(next_crlf_line(&mut tail).unwrap(), "eof-line");
+        assert!(next_crlf_line(&mut tail).is_none());
+        // каждая stats-строка разбирается в секунды (процент вшивания)
+        let mut st = Cursor::new(b"frame= 123 fps= 45 q=28.0 size= 1234kB time=00:01:05.12 bitrate=154.3kbits/s speed=1.2x   \r".to_vec());
+        let line = next_crlf_line(&mut st).unwrap();
+        assert_eq!(parse_ffmpeg_time(&line), Some(65.12));
     }
 }

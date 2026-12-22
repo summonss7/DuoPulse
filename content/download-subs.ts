@@ -11,6 +11,7 @@ import type { YouTubeAdapter } from "./adapters/youtube";
 import type { AdapterTrackList, SubtitlesParser, TrackRef } from "./adapters/types";
 import { collectPageMedia, type PageMediaInfo } from "./page-media";
 import type { Track } from "./types";
+import type { SubtitleStyle } from "./overlay/style";
 
 /** Минимальный транспорт WebMessage (content/messaging). */
 export interface SubsDownloadPorts {
@@ -31,6 +32,9 @@ export interface SubsDownloadDeps {
   getDuoTracks(): Track[];
   /** Сдвиг показа пользователя, мс (вшить с тем же сдвигом, что плашка). */
   getOffsetMs(): number;
+  /** Настройки отображения ЖИВОЙ плашки (duopulse-316: вшитые субтитры —
+   *  тот же вид, что при просмотре: рамка/цвета/позиция/масштаб). */
+  getStyle(): SubtitleStyle;
 }
 
 /** Ответ в Core (duopulse:download-subs). */
@@ -46,6 +50,9 @@ export interface SubsDownloadReply {
   /** Ответ набора плашки (duoSet): дорожки живого набора со сдвигом показа. */
   duo?: { role: "original" | "translation"; cues: { startMs: number; endMs: number; text: string }[]; topStarts: number[] }[];
   offsetMs?: number;
+  /** Настройки отображения плашки (duopulse-316): вид вшитых субтитров —
+   *  как при просмотре (рамка, цвета строк, позиция, отступ, масштаб). */
+  style?: SubtitleStyle;
   /** Медиа страницы для прямого пути (duopulse-297): запрос {reqId, media: true}. */
   media?: PageMediaInfo;
 }
@@ -75,6 +82,8 @@ export function duoSetReply(deps: SubsDownloadDeps, reqId: number): SubsDownload
       topStarts: t.topStarts ?? [],
     })),
     offsetMs: deps.getOffsetMs(),
+    // duopulse-316: вшивание повторяет вид просмотра — стиль живой плашки
+    style: deps.getStyle(),
   };
 }
 

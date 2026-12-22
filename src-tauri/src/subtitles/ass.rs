@@ -192,12 +192,19 @@ fn clean_text(raw: &str) -> (String, bool) {
 
 // ---------------------------------------------------------------------------
 // Генерация .ass (duopulse-289): вшивание дуо-строк в видео (ffmpeg -vf ass).
-// Пишется ДИАМЕТРАЛЬНО упрощённый, но честный файл: заголовок с одним стилем
+// Пишется ДИАМЕТРАЛЬНО упрощённый, но честный файл: заголовок со стилем
 // «как плашка» (гайд 06 §6: оригинал — белый 100% кегля, перевод — фирменный
 // лайм #bdfe4f 85%, третья и далее — 75% с прозрачностью), строки набора
 // мержатся в реплики сегментами — активные cue всех дорожек на склейке их
 // границ, порядок показа — перевод сверху (rowDisplayOrder плашки). Реплики
 // верхнего расположения (top_starts, duopulse-178) идут событиями {\an8}.
+//
+// duopulse-316 (жалоба «при скачивании видео с вшитыми субтитрами они без
+// рамки — настройки отображения не смотрит»): вид в кадре повторяет НАСТРОЙКИ
+// ПЛАШКИ — их присылает контент-слой с ответом duoSet (живой styleInfo
+// вкладки): рамка (BorderStyle=3 — коробка цветом подложки, сплошная, без
+// растворения к краю, прозрачность как у plateCss — на 15% прозрачнее
+// градиента), цвета строк, позиция низ/верх, отступ края и масштаб кегля.
 // ---------------------------------------------------------------------------
 
 /// Потолок ОДНОЙ строки набора (duopulse-200, тот же смысл, что в плашке
@@ -205,6 +212,144 @@ fn clean_text(raw: &str) -> (String, bool) {
 /// приходят cue по много строк — в кадре показываем хвост, обрезка помечается.
 pub const MAX_ROW_LINES: usize = 3;
 pub const MAX_ROW_CHARS: usize = 240;
+
+/// Настройки отображения плашки для вшивания (duopulse-316): снимок живого
+/// styleInfo вкладки — вид в кадре тот же, что при просмотре. Дефолты —
+/// DEFAULT_SUBTITLE_STYLE content-слоя; мусор в JSON — поле за полем.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssStyle {
+    /// Замкнутая рамка вокруг строк (BorderStyle=3 — коробка цветом подложки).
+    pub plate_frame: bool,
+    /// Цвет подложки, "#rrggbb" (база рамки/коробки).
+    pub plate_color: String,
+    /// Непрозрачность подложки 0–1 (в рамке — на 15% прозрачнее, как плашка).
+    pub plate_opacity: f64,
+    /// Цвет строки оригинала, "#rrggbb".
+    pub original_color: String,
+    /// Цвет строки перевода, "#rrggbb".
+    pub translation_color: String,
+    /// Цвет третьей и далее строк, "#rrggbb".
+    pub muted_color: String,
+    /// Позиция: "bottom" | "top" (Alignment 2/8 канвы).
+    pub position: String,
+    /// Отступ от края видео, % его высоты (MarginV канвы PlayResY).
+    pub margin_pct: f64,
+    /// Тёмная обводка строк (без рамки — Outline; в рамке коробка заменяет).
+    pub text_stroke: bool,
+    /// Масштаб кегля, % (75–300, колесо/панель плашки).
+    pub font_scale_pct: f64,
+}
+
+impl Default for AssStyle {
+    fn default() -> Self {
+        Self {
+            plate_frame: true,
+            plate_color: "#0a0e17".into(),
+            plate_opacity: 0.78,
+            original_color: "#ffffff".into(),
+            translation_color: "#bdfe4f".into(),
+            muted_color: "#ffffff".into(),
+            position: "bottom".into(),
+            margin_pct: 6.0,
+            text_stroke: true,
+            font_scale_pct: 100.0,
+        }
+    }
+}
+
+impl AssStyle {
+    /// Стиль из ответа контент-слоя (duopulse-316): поля живой плашки,
+    /// отсутствующие/битые — дефолты по-полевого. None — стиль не прислан
+    /// (старый контент) — вызывающий берёт AssStyle::default().
+    pub fn from_reply(v: Option<&serde_json::Value>) -> Self {
+        let Some(v) = v.filter(|v| v.is_object()) else {
+            return Self::default();
+        };
+        let d = Self::default();
+        let str_field = |name: &str, fallback: &str| -> String {
+            v.get(name).and_then(|x| x.as_str()).and_then(parse_hex).map(|(r, g, b)| rgb_hex(r, g, b)).unwrap_or_else(|| fallback.to_string())
+        };
+        Self {
+            plate_frame: v.get("plateFrame").and_then(|x| x.as_bool()).unwrap_or(d.plate_frame),
+            plate_color: str_field("plateColor", &d.plate_color),
+            plate_opacity: v
+                .get("plateOpacity")
+                .and_then(|x| x.as_f64())
+                .filter(|x| (0.0..=1.0).contains(x))
+                .unwrap_or(d.plate_opacity),
+            original_color: str_field("originalColor", &d.original_color),
+            translation_color: str_field("translationColor", &d.translation_color),
+            muted_color: str_field("mutedColor", &d.muted_color),
+            position: match v.get("position").and_then(|x| x.as_str()) {
+                Some("top") => "top".into(),
+                Some("bottom") => "bottom".into(),
+                _ => d.position,
+            },
+            margin_pct: v
+                .get("marginPct")
+                .and_then(|x| x.as_f64())
+                .filter(|x| (0.0..=25.0).contains(x))
+                .unwrap_or(d.margin_pct),
+            text_stroke: v.get("textStroke").and_then(|x| x.as_bool()).unwrap_or(d.text_stroke),
+            font_scale_pct: v
+                .get("fontScalePct")
+                .and_then(|x| x.as_f64())
+                .filter(|x| (75.0..=300.0).contains(x))
+                .unwrap_or(d.font_scale_pct),
+        }
+    }
+}
+
+/// "#rgb"/"#rrggbb" → (r, g, b); прочее — None (канонизация как clampColor).
+fn parse_hex(s: &str) -> Option<(u8, u8, u8)> {
+    let s = s.trim();
+    let h = s.strip_prefix('#')?;
+    if h.len() == 3 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        let a = h.as_bytes();
+        let v = |i: usize| digit(a[i]) * 17;
+        return Some((v(0), v(1), v(2)));
+    }
+    if h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        let a = h.as_bytes();
+        return Some((digit(a[0]) * 16 + digit(a[1]), digit(a[2]) * 16 + digit(a[3]), digit(a[4]) * 16 + digit(a[5])));
+    }
+    None
+}
+
+/// hex-цифра ASCII → значение; вызывающий уже проверил is_ascii_hexdigit.
+fn digit(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        _ => c - b'A' + 10,
+    }
+}
+
+/// (r, g, b) → "#rrggbb" (канонический вид, как в json-ответе плашки).
+fn rgb_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Цвет ASS `&HAABBGGRR` из hex + прозрачностью alpha (0 — непрозрачный).
+fn ass_color(hex: &str, alpha: f64) -> String {
+    let (r, g, b) = parse_hex(hex).unwrap_or((255, 255, 255));
+    let a = ((alpha.clamp(0.0, 1.0)) * 255.0).round() as u8;
+    format!("&H{a:02X}{b:02X}{g:02X}{r:02X}")
+}
+
+/// Прозрачность сплошного фона рамки (duopulse-316): та же поправка, что у
+/// plateCss плашки (content/overlay/style.ts FRAME_OPACITY_FACTOR) —
+/// сплошная коробка на 15% прозрачнее градиента при том же plateOpacity.
+const FRAME_OPACITY_FACTOR: f64 = 0.85;
+
+/// Кегли строк канвы PlayResY=1080 (гайд 06 §6: оригинал 100%, перевод 85%,
+/// далее 75%): 54 px ≈ кегль плашки в полный кадр, дальше — пропорции.
+const FS_ORIGINAL: f64 = 54.0;
+const FS_TRANSLATION: f64 = 46.0;
+const FS_MUTED: f64 = 41.0;
+/// Поля коробки рамки (BorderStyle=3, duopulse-316): Outline стиля — в
+/// единицах кегля канвы, масштабируется ScaledBorderAndShadow.
+const FRAME_BOX_PAD: f64 = 14.0;
 
 /// Дорожка набора для рендера: индекс в наборе задаёт стиль строки (как
 /// rowStyleFor плашки — индекс дорожки, а не позиция показа).
@@ -269,22 +414,51 @@ fn escape_ass_text(text: &str) -> String {
 }
 
 /// Стиль строки по индексу дорожки в наборе (rowStyleFor плашки): 0 —
-/// оригинал (белый, 100% кегля), 1 — перевод (лайм #bdfe4f, 85%), далее —
-/// 75% кегля с прозрачностью 25%. Возвращает override-блок строки.
-fn row_override(index: usize) -> String {
+/// оригинал (цвет стиля, 100% кегля), 1 — перевод (свой цвет, 85%), далее —
+/// 75% кегля с прозрачностью 25%. Цвета и масштаб — настройки плашки
+/// (duopulse-316: в кадре то же, что при просмотре). Override-блок строки.
+fn row_override(index: usize, style: &AssStyle) -> String {
+    let scale = style.font_scale_pct.clamp(75.0, 300.0) / 100.0;
+    let fs = |base: f64| (base * scale).round() as i64;
     // ASS-цвета &HAABBGGRR: лайм #bdfe4f → B=4f G=fe R=bd → &H004FFEBD;
-    // прозрачность 25% → альфа 0x40.
+    // прозрачность 25% (приглушённые строки) → альфа 0x40.
     match index {
-        0 => "{\\fs54\\c&H00FFFFFF&}".into(),
-        1 => "{\\fs46\\c&H004FFEBD&}".into(),
-        _ => "{\\fs41\\c&H40FFFFFF&}".into(),
+        // ass_color уже несёт префикс &HAABBGGRR — не дублируем
+        0 => format!("{{\\fs{}\\c{}&}}", fs(FS_ORIGINAL), ass_color(&style.original_color, 0.0)),
+        1 => format!("{{\\fs{}\\c{}&}}", fs(FS_TRANSLATION), ass_color(&style.translation_color, 0.0)),
+        _ => format!("{{\\fs{}\\c{}&}}", fs(FS_MUTED), ass_color(&style.muted_color, 0.25)),
     }
 }
 
-/// Собрать .ass набора дорожек со сдвигом показа offset_ms (сдвиг
+/// Строка Style: заголовок канвы по настройкам плашки (duopulse-316). Рамка
+/// — BorderStyle=3: коробка цветом подложки (OutlineColour с прозрачностью
+/// plateOpacity×0.85 — как plateCss), поля коробки — Outline; выкл — прежняя
+/// обводка строк Outline=2 (textStroke плашки). Позиция — Alignment 2/8,
+/// отступ края — MarginV = marginPct % высоты канвы.
+fn style_line(style: &AssStyle) -> String {
+    let scale = style.font_scale_pct.clamp(75.0, 300.0) / 100.0;
+    let fs = (FS_ORIGINAL * scale).round() as i64;
+    let margin_v = (style.margin_pct.clamp(0.0, 25.0) / 100.0 * 1080.0).round() as i64;
+    let alignment = if style.position == "top" { 8 } else { 2 };
+    let (border, outline, outline_color, back) = if style.plate_frame {
+        let box_color = ass_color(&style.plate_color, 1.0 - style.plate_opacity * FRAME_OPACITY_FACTOR);
+        (3, FRAME_BOX_PAD as i64, box_color.clone(), box_color)
+    } else {
+        let stroke = if style.text_stroke { 2 } else { 0 };
+        (1, stroke, ass_color("#000000", 0.0).clone(), "&H96000000".into())
+    };
+    let primary = ass_color(&style.original_color, 0.0);
+    format!(
+        "Style: DP,Arial,{fs},{primary},&H00FFFFFF,{outline_color},{back},0,0,0,0,100,100,0,0,{border},{outline},0,{alignment},120,120,{margin_v},1"
+    )
+}
+
+/// Собрать .ass набора дорожек со сдвигом показа offset_ms и стилем плашки
+/// (duopulse-316 — вид в кадре как при просмотре: рамка/цвета/позиция/
+/// масштаб; AssStyle::default() — прежний вид гайда 06 §6). Сдвиг
 /// пользователя — в кадре то же, что видит плашка; уехавшие до нуля реплики
-/// обрезаются/выбрасываются). Пустой набор — файл с заголовком без реплик.
-pub fn write_ass(tracks: &[AssTrack], offset_ms: i64) -> String {
+/// обрезаются/выбрасываются. Пустой набор — файл с заголовком без реплик.
+pub fn write_ass(tracks: &[AssTrack], offset_ms: i64, style: &AssStyle) -> String {
     // (start, end, text, top) со сдвигом; выброшенные cue сдвигом не участвуют
     let shifted: Vec<Vec<(i64, i64, String, bool)>> = tracks
         .iter()
@@ -328,12 +502,10 @@ pub fn write_ass(tracks: &[AssTrack], offset_ms: i64) -> String {
          ScaledBorderAndShadow: yes\n\
          \n\
          [V4+ Styles]\n\
-         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-         Style: DP,Arial,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,2,0,2,120,120,40,1\n\
-         \n\
-         [Events]\n\
-         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
     );
+    out.push_str(&style_line(style));
+    out.push_str("\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
     for w in points.windows(2) {
         let (t0, t1) = (w[0], w[1]);
         // порядок показа — как rowDisplayOrder плашки: переводы сверху,
@@ -351,7 +523,7 @@ pub fn write_ass(tracks: &[AssTrack], offset_ms: i64) -> String {
                 .filter(|(s, e, _, _)| *s <= t0 && *e > t0)
                 .max_by_key(|(s, _, _, _)| *s);
             let Some((_, _, text, top)) = cue else { continue };
-            let line = format!("{}{}", row_override(i), escape_ass_text(text));
+            let line = format!("{}{}", row_override(i, style), escape_ass_text(text));
             if *top {
                 top_lines.push(line);
             } else {
@@ -621,7 +793,7 @@ mod tests {
             AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
             AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[] },
         ];
-        let out = write_ass(&tracks, 0);
+        let out = write_ass(&tracks, 0, &AssStyle::default());
         let d = dialogues(&out);
         assert_eq!(d.len(), 1, "одна склейка на общее окно: {out}");
         assert!(
@@ -648,7 +820,7 @@ mod tests {
             AssTrack { translation: true, cues: &[cue(4_000, 5_000, "А")], top_starts: &[] },
             AssTrack { translation: true, cues: &[cue(4_000, 5_000, "А2")], top_starts: &[] },
         ];
-        let out = write_ass(&tracks, 0);
+        let out = write_ass(&tracks, 0, &AssStyle::default());
         let d = dialogues(&out);
         assert_eq!(d.len(), 2, "{out}");
         assert_eq!(
@@ -665,11 +837,11 @@ mod tests {
     fn write_ass_offset_shifts_and_clamps() {
         let tracks = [AssTrack { translation: false, cues: &[cue(1_000, 3_000, "x"), cue(500, 900, "y")], top_starts: &[] }];
         // сдвиг пользователя +2 с: оба живы, времена уехали
-        let out = write_ass(&tracks, 2_000);
+        let out = write_ass(&tracks, 2_000, &AssStyle::default());
         assert!(out.contains("0:00:02.50,0:00:02.90"), "{out}");
         assert!(out.contains("0:00:03.00,0:00:05.00"), "{out}");
         // сдвиг −1,1 с: «y» уехал до нуля и выброшен, «x» подрезан стартом
-        let out = write_ass(&tracks, -1_100);
+        let out = write_ass(&tracks, -1_100, &AssStyle::default());
         let d = dialogues(&out);
         assert_eq!(d.len(), 1);
         assert!(d[0].contains("0:00:00.00,0:00:01.90"), "{d:?}");
@@ -680,11 +852,11 @@ mod tests {
         // ASR-окно гигантом (duopulse-200): хвост 3 строк, метка «…»
         let long = "l1\nl2\nl3\nl4\nl5";
         let tracks = [AssTrack { translation: false, cues: &[cue(0, 1_000, long)], top_starts: &[] }];
-        let out = write_ass(&tracks, 0);
+        let out = write_ass(&tracks, 0, &AssStyle::default());
         assert!(out.contains("…l3\\Nl4\\Nl5"), "{out}");
         // обычные двухстрочные реплики — без изменений
         let ok = [AssTrack { translation: false, cues: &[cue(0, 1_000, "a\nb")], top_starts: &[] }];
-        assert!(write_ass(&ok, 0).contains("a\\Nb"));
+        assert!(write_ass(&ok, 0, &AssStyle::default()).contains("a\\Nb"));
     }
 
     #[test]
@@ -695,7 +867,7 @@ mod tests {
             cues: &[cue(0, 1_000, "{шутка}")],
             top_starts: &[0],
         }];
-        let out = write_ass(&tracks, 0);
+        let out = write_ass(&tracks, 0, &AssStyle::default());
         let d = dialogues(&out);
         assert_eq!(d.len(), 1);
         assert!(d[0].contains("{\\an8}{\\fs54\\c&H00FFFFFF&}｛шутка｝"), "{d:?}");
@@ -703,12 +875,105 @@ mod tests {
 
     #[test]
     fn write_ass_empty_set_is_header_only() {
-        let out = write_ass(&[], 0);
+        let out = write_ass(&[], 0, &AssStyle::default());
         assert!(out.contains("[Events]"));
         assert!(dialogues(&out).is_empty());
         // пустой текст реплики — реплики нет
         let tracks = [AssTrack { translation: false, cues: &[cue(0, 1_000, "  ")], top_starts: &[] }];
-        assert!(dialogues(&write_ass(&tracks, 0)).is_empty());
+        assert!(dialogues(&write_ass(&tracks, 0, &AssStyle::default())).is_empty());
+    }
+
+    // --- duopulse-316: вшитые субтитры — настройки отображения плашки ------
+
+    #[test]
+    fn ass_style_from_reply_fields_defaults_and_garbage() {
+        // стиль не прислан/не объект — дефолты плашки
+        assert_eq!(AssStyle::from_reply(None), AssStyle::default());
+        assert_eq!(
+            AssStyle::from_reply(Some(&serde_json::json!("мусор"))),
+            AssStyle::default()
+        );
+        assert_eq!(AssStyle::from_reply(Some(&serde_json::json!({}))), AssStyle::default());
+        // живые поля контент-слоя — по-полевое чтение
+        let s = AssStyle::from_reply(Some(&serde_json::json!({
+            "plateFrame": false, "plateColor": "#ABC", "plateOpacity": 0.5,
+            "originalColor": "#ff0000", "translationColor": "#00ff00", "mutedColor": "#0000ff",
+            "position": "top", "marginPct": 12, "textStroke": false, "fontScalePct": 200,
+        })));
+        assert_eq!(s.plate_frame, false);
+        assert_eq!(s.plate_color, "#aabbcc"); // #RGB → канонический #rrggbb
+        assert_eq!(s.plate_opacity, 0.5);
+        assert_eq!(s.original_color, "#ff0000");
+        assert_eq!(s.translation_color, "#00ff00");
+        assert_eq!(s.muted_color, "#0000ff");
+        assert_eq!(s.position, "top");
+        assert_eq!(s.margin_pct, 12.0);
+        assert_eq!(s.text_stroke, false);
+        assert_eq!(s.font_scale_pct, 200.0);
+        // мусор в полях — дефолты по-полевого (не весь стиль целиком)
+        let g = AssStyle::from_reply(Some(&serde_json::json!({
+            "plateColor": "не цвет", "plateOpacity": 5.0, "position": "middle",
+            "marginPct": -3.0, "fontScalePct": 1000.0,
+        })));
+        assert_eq!(g.plate_color, "#0a0e17");
+        assert_eq!(g.plate_opacity, 0.78);
+        assert_eq!(g.position, "bottom");
+        assert_eq!(g.margin_pct, 6.0);
+        assert_eq!(g.font_scale_pct, 100.0);
+    }
+
+    #[test]
+    fn write_ass_frame_style_matches_plaque() {
+        // дефолт (рамка вкл): коробка цветом подложки (BorderStyle=3) с
+        // прозрачностью plateOpacity×0.85 — как plateCss плашки (0.78×0.85=
+        // 0.663 → альфа (1−0.663)·255 = 86 = 0x56), поля 14, Alignment 2,
+        // отступ MarginV = 6% канвы 1080 = 65
+        let out = write_ass(&[], 0, &AssStyle::default());
+        assert!(
+            out.contains("Style: DP,Arial,54,&H00FFFFFF,&H00FFFFFF,&H56170E0A,&H56170E0A,0,0,0,0,100,100,0,0,3,14,0,2,120,120,65,1"),
+            "{out}"
+        );
+        // позиция верх — Alignment 8
+        let top = write_ass(&[], 0, &AssStyle { position: "top".into(), ..AssStyle::default() });
+        assert!(top.contains(",0,8,120,120,65,1"), "{top}");
+        // рамка выкл + обводка выкл: прежний BorderStyle=1 без Outline
+        let plain = write_ass(
+            &[],
+            0,
+            &AssStyle { plate_frame: false, text_stroke: false, ..AssStyle::default() },
+        );
+        assert!(
+            plain.contains("Style: DP,Arial,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,0,0,2,120,120,65,1"),
+            "{plain}"
+        );
+        // рамка выкл + обводка вкл — Outline=2 (прежний вид до 316)
+        let stroke = write_ass(&[], 0, &AssStyle { plate_frame: false, ..AssStyle::default() });
+        assert!(stroke.contains("0,0,1,2,0,2,120,120,65,1"), "{stroke}");
+        // полная непрозрачность подложки — коробка с поправкой рамки (×0.85):
+        // альфа (1−0.85)=0.15 → 0x26, как plateCss при plateOpacity=1
+        let solid = write_ass(&[], 0, &AssStyle { plate_opacity: 1.0, ..AssStyle::default() });
+        assert!(solid.contains("&H26170E0A,"), "{solid}");
+    }
+
+    #[test]
+    fn write_ass_row_colors_scale_and_margin_follow_style() {
+        // цвета строк — настройки плашки (перевод красный, кегль 200%),
+        // отступ края 12% канвы = 130
+        let style = AssStyle {
+            translation_color: "#ff0000".into(),
+            margin_pct: 12.0,
+            font_scale_pct: 200.0,
+            ..AssStyle::default()
+        };
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(0, 1_000, "orig")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(0, 1_000, "перев")], top_starts: &[] },
+        ];
+        let out = write_ass(&tracks, 0, &style);
+        // оригинал 54×2=108 белый; перевод 46×2=92 красный #ff0000 → &H000000FF
+        assert!(out.contains("{\\fs108\\c&H00FFFFFF&}orig"), "{out}");
+        assert!(out.contains("{\\fs92\\c&H000000FF&}перев"), "{out}");
+        assert!(out.contains(",120,120,130,1"), "{out}");
     }
 
     #[test]
@@ -719,7 +984,7 @@ mod tests {
             AssTrack { translation: false, cues: &[cue(500, 3_500, "Hello, DuoPulse friends")], top_starts: &[] },
             AssTrack { translation: true, cues: &[cue(500, 3_500, "Привет, друзья DuoPulse")], top_starts: &[] },
         ];
-        std::fs::write(&out_path, write_ass(&tracks, 0)).unwrap();
+        std::fs::write(&out_path, write_ass(&tracks, 0, &AssStyle::default())).unwrap();
     }
 
     #[test]
@@ -730,7 +995,7 @@ mod tests {
             AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
             AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[1_000] },
         ];
-        let out = write_ass(&tracks, -500);
+        let out = write_ass(&tracks, -500, &AssStyle::default());
         let parsed = parse(&out);
         assert_eq!(parsed.cues.len(), 2, "{out}"); // плашка-низ + плашка-верх
         // override-блоки вырезаны парсером — тексты строк на месте

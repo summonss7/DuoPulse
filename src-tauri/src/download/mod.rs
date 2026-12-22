@@ -614,6 +614,10 @@ fn run_media_job(
                         return fail(msg.to_string());
                     }
                     let offset = v.get("offsetMs").and_then(|x| x.as_i64()).unwrap_or(0);
+                    // duopulse-316: стиль ЖИВОЙ плашки (styleInfo вкладки) —
+                    // вшитые субтитры тем же видом, что при просмотре:
+                    // рамка/цвета/позиция/отступ/масштаб; нет поля — дефолты
+                    let ass_style = crate::subtitles::ass::AssStyle::from_reply(v.get("style"));
                     // duo: [{role, cues:[{startMs,endMs,text}], topStarts}]
                     let mut tracks: Vec<(bool, Vec<crate::subtitles::Cue>, Vec<i64>)> = Vec::new();
                     if let Some(arr) = v.get("duo").and_then(|x| x.as_array()) {
@@ -659,7 +663,7 @@ fn run_media_job(
                             top_starts: top,
                         })
                         .collect();
-                    ass_content = Some(crate::subtitles::ass::write_ass(&ass_tracks, offset));
+                    ass_content = Some(crate::subtitles::ass::write_ass(&ass_tracks, offset, &ass_style));
                 }
             }
         }
@@ -1019,9 +1023,12 @@ fn run_burn(
         let app2 = app.clone();
         let diag2 = Arc::clone(&diag);
         readers.push(std::thread::spawn(move || {
-            use std::io::BufRead;
+            let mut err = std::io::BufReader::new(err);
             let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(2);
-            for line in std::io::BufReader::new(err).lines().map_while(|l| l.ok()) {
+            // duopulse-316: -stats ffmpeg завершается `\r` — строки режем
+            // и по нему (next_crlf_line), иначе прогресс живёт одним куском
+            // до конца перекодирования и панель не видит проценты вшивания
+            while let Some(line) = runner::next_crlf_line(&mut err) {
                 if let Some(t) = runner::parse_ffmpeg_time(&line) {
                     if last_emit.elapsed() >= std::time::Duration::from_millis(400) {
                         last_emit = std::time::Instant::now();

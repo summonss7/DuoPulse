@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { duoSetReply, installSubsDownload, type SubsDownloadDeps } from "./download-subs";
 import type { Track } from "./types";
+import { DEFAULT_SUBTITLE_STYLE, type SubtitleStyle } from "./overlay/style";
 
 const track = (role: "original" | "translation", cues: [number, number, string][]): Track => ({
   id: `yt:en${role === "translation" ? "+ru" : ""}`,
@@ -14,7 +15,7 @@ const track = (role: "original" | "translation", cues: [number, number, string][
   topStarts: role === "original" ? [100] : undefined,
 });
 
-const deps = (duo: Track[], offsetMs = 0): SubsDownloadDeps => ({
+const deps = (duo: Track[], offsetMs = 0, style: SubtitleStyle = DEFAULT_SUBTITLE_STYLE): SubsDownloadDeps => ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   adapter: {} as any,
   getTrackList: () => null,
@@ -23,6 +24,7 @@ const deps = (duo: Track[], offsetMs = 0): SubsDownloadDeps => ({
   title: () => "Песня - YouTube",
   getDuoTracks: () => duo,
   getOffsetMs: () => offsetMs,
+  getStyle: () => style,
 });
 
 describe("duoSetReply — снимок набора для вшивания (duopulse-289)", () => {
@@ -62,6 +64,14 @@ describe("duoSetReply — снимок набора для вшивания (duo
     const r = duoSetReply(deps([track("original", []), track("translation", [[0, 1, "x"]])]), 1);
     expect(r.duo).toHaveLength(1);
     expect(r.duo?.[0]?.role).toBe("translation");
+  });
+
+  it("duopulse-316: стиль живой плашки уезжает с ответом — вшитые субтитры тем же видом", () => {
+    const style: SubtitleStyle = { ...DEFAULT_SUBTITLE_STYLE, plateFrame: true, position: "top", marginPct: 12 };
+    const r = duoSetReply(deps([track("translation", [[0, 1_000, "x"]])], 0, style), 3);
+    expect(r.style).toEqual(style);
+    // ошибки/пустая плашка — поля стиля нет
+    expect(duoSetReply(deps([]), 3).style).toBeUndefined();
   });
 });
 

@@ -76,9 +76,9 @@ describe("SubtitlesOverlay — рамка вокруг строк (duopulse-312)
     const css = plateCssText();
     expect(css).toHaveLength(2);
     for (const c of css) {
-      expect(c).toContain("background:rgba(10,14,23,0.780)");
+      expect(c).toContain("background:rgba(10,14,23,0.663)");
       expect(c).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),00.12em0.45emrgba(10,14,23,0.550)");
-      expect(c).toContain("padding:0.45em1.1em");
+      expect(c).toContain("padding:0.28em0.65em");
       expect(c).toContain("border-radius:0.6em");
       expect(c).toContain("blur(6px)");
       expect(c).not.toContain("linear-gradient");

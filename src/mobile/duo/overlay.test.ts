@@ -20,9 +20,9 @@ const frameCss = (): string => {
 describe("DuoOverlay — рамка вокруг строк (duopulse-312)", () => {
   it("плашка в рамке: сплошной фон подложки, обводка по кругу, поля в em, без blur", () => {
     const css = frameCss();
-    expect(css).toContain("background:rgba(10,14,23,0.780)");
+    expect(css).toContain("background:rgba(10,14,23,0.663)");
     expect(css).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),00.12em0.45emrgba(10,14,23,0.550)");
-    expect(css).toContain("padding:0.45em1.1em");
+    expect(css).toContain("padding:0.28em0.65em");
     expect(css).toContain("border-radius:0.6em");
     expect(css).not.toContain("blur(");
     expect(css).not.toContain("linear-gradient");

@@ -8,6 +8,7 @@ import { collectPageMedia, mediaTitle } from "./page-media";
 import { directMediaSources, parsePlayerjsStreams } from "./adapters/embed";
 import { installSubsDownload, type SubsDownloadDeps } from "./download-subs";
 import type { Track } from "./types";
+import { DEFAULT_SUBTITLE_STYLE } from "./overlay/style";
 
 function fakeDoc(html: string): Document {
   const doc = document.implementation.createHTMLDocument("page-media");
@@ -133,6 +134,7 @@ describe("collectPageMedia — ответ страницы на {media:true}", (
       title: () => "title запасной",
       getDuoTracks: () => [track("original")],
       getOffsetMs: () => 0,
+      getStyle: () => DEFAULT_SUBTITLE_STYLE,
     };
     const realDoc = fakeDoc(`${HDREZKA_HTML}<video src="https://cdn.example/trailer.mp4"></video>`);
     installSubsDownload(
