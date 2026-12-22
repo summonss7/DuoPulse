@@ -10,8 +10,10 @@
 // (паритет с чипом строки 268) — исполнение tabs.open / webapps.openEphemeral.
 import { describe, expect, it, vi } from "vitest";
 
-const { invokes, menuCbs } = vi.hoisted(() => ({
+const { invokes, menuCbs, emits } = vi.hoisted(() => ({
   invokes: [] as { cmd: string; args: Record<string, unknown> }[],
+  // duopulse-313: доклады вылета (bm-sub-hover/bm-sub-enter) — event.emit
+  emits: [] as { event: string; payload: unknown }[],
   // слушатели по событию: menu-action — наши, chrome-panel-closed — чужой
   menuCbs: [] as { event: string; fire: (payload: unknown) => void }[],
 }));
@@ -22,7 +24,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  emit: () => Promise.resolve(),
+  emit: (event: string, payload: unknown) => {
+    emits.push({ event, payload });
+    return Promise.resolve();
+  },
   listen: (event: string, cb: (ev: { payload: unknown }) => void) => {
     menuCbs.push({ event, fire: (p) => cb({ payload: p }) });
     return Promise.resolve(() => {});
@@ -48,6 +53,8 @@ const tw = vi.hoisted(() => ({
   tabsOpen: vi.fn(),
   webappsEphemeral: vi.fn(),
 }));
+// duopulse-313: клик по закладке вылета — nav.navigate
+const nv = vi.hoisted(() => ({ navNavigate: vi.fn() }));
 // events — карта контракта (duopulse-258: панель слушает history:changed)
 vi.mock("../bridge", () => ({
   bridge: {
@@ -55,6 +62,7 @@ vi.mock("../bridge", () => ({
     events: { historyChanged: "history:changed" },
     tabs: { open: tw.tabsOpen },
     webapps: { openEphemeral: tw.webappsEphemeral },
+    nav: { navigate: nv.navNavigate },
   },
 }));
 import { canNestSections, openBmFolderPanel, panelReorder } from "./bm-folder-panel";
@@ -366,5 +374,223 @@ describe("duopulse-273: закладка в папке — «Открыть в �
         title: "Документация",
       }),
     );
+  });
+});
+
+
+describe("duopulse-313: вылет подпапки по наведению (панель)", () => {
+  type G = {
+    id: number; name: string; parentId: number | null; depth: number;
+    position: number; sortBy: string; count: number; isDefault: boolean;
+  };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Панель «music» (7): подпапки «Румыния» (19, 2 закладки + подпапка 3-го
+   *  уровня «Manele» 30) и «Диско» (20, 1 закладка). */
+  const openMusic = async (): Promise<G[]> => {
+    const groups: G[] = [
+      { id: 7, name: "music", parentId: null, depth: 1, position: 0, sortBy: "manual", count: 1, isDefault: false },
+      { id: 19, name: "Румыния", parentId: 7, depth: 2, position: 0, sortBy: "manual", count: 2, isDefault: false },
+      { id: 20, name: "Диско", parentId: 7, depth: 2, position: 1, sortBy: "manual", count: 1, isDefault: false },
+      { id: 30, name: "Manele", parentId: 19, depth: 3, position: 0, sortBy: "manual", count: 1, isDefault: false },
+    ];
+    bm.groupList.mockImplementation(() => Promise.resolve({ groups }));
+    bm.bookmarkList.mockImplementation((p: { groupId?: number | null }) => {
+      const marks: Record<number, { url: string; title: string; addedAt: number }[]> = {
+        7: [{ url: "https://m.example/", title: "Микс", addedAt: 1 }],
+        19: [
+          { url: "https://r1.example/", title: "Хит 1", addedAt: 1 },
+          { url: "https://r2.example/", title: "Хит 2", addedAt: 2 },
+        ],
+        20: [{ url: "https://d1.example/", title: "Диско 1", addedAt: 1 }],
+        30: [{ url: "https://n1.example/", title: "Manele 1", addedAt: 1 }],
+      };
+      const list = marks[p.groupId ?? 0] ?? [];
+      return Promise.resolve({ bookmarks: list, total: list.length });
+    });
+    bm.favicon.mockResolvedValue({ icon: null });
+    window.history.replaceState(null, "", "/?panel=bmfolder&group=7");
+    document.getElementById("bmFolder")!.replaceChildren();
+    openBmFolderPanel();
+    await vi.waitFor(() => expect(document.querySelectorAll("#bmFolder .bm-sub").length).toBe(2));
+    invokes.length = 0;
+    return groups;
+  };
+  /** Курсор пришёл на строку панели (делегированный pointerover). */
+  const over = (sel: string) =>
+    document.querySelector<HTMLElement>(`#bmFolder ${sel}`)!.dispatchEvent(
+      new MouseEvent("pointerover", { bubbles: true }),
+    );
+  const subShows = () => invokes.filter((i) => i.cmd === "ui_panel_sub_show");
+  const subHides = () => invokes.filter((i) => i.cmd === "ui_panel_sub_hide");
+  /** Доклад вылета (отдельный webview): курсор на нём / покинул его. */
+  const flyReports = (over: boolean) =>
+    menuCbs.filter((m) => m.event === "bm-sub-hover").forEach((m) => m.fire(over));
+
+  it("250 мс на строке подпапки — ui_panel_sub_show (группа, верх строки, высота содержимого); 150 мс — ещё нет", async () => {
+    await openMusic();
+    over('.bm-sub[data-sub="19"]');
+    await sleep(150);
+    expect(subShows()).toHaveLength(0); // пролёт не раскрывает
+    await vi.waitFor(() => expect(subShows()).toHaveLength(1), { timeout: 2000 });
+    // высота — bmFolderPanelHeight без крошки: подпапка Manele + 2 закладки
+    // + разделитель = 12 + 3·30 + 11 + 3
+    expect(subShows()[0]?.args).toEqual({ groupId: 19, rowTop: 0, height: 116 });
+  });
+
+  it("курсор ушёл в вылет (доклад bm-sub-hover) — вылет живёт; покинул его — закрылся; строка-закладка панели — закрылся", async () => {
+    await openMusic();
+    over('.bm-sub[data-sub="19"]');
+    await vi.waitFor(() => expect(subShows()).toHaveLength(1), { timeout: 2000 });
+    // панель — другой webview: её документ покинут, но вылет докладывает
+    // «курсор на мне» — вылет держится
+    document.dispatchEvent(new MouseEvent("pointerleave"));
+    flyReports(true);
+    await sleep(600); // больше HOVER_CLOSE_MS (350)
+    expect(subHides()).toHaveLength(0);
+    flyReports(false);
+    await vi.waitFor(() => expect(subHides()).toHaveLength(1), { timeout: 2000 });
+
+    over('.bm-sub[data-sub="20"]');
+    await vi.waitFor(() => expect(subShows()).toHaveLength(2), { timeout: 2000 });
+    expect(subShows()[1]?.args).toMatchObject({ groupId: 20 });
+    over(".bm-row[data-url]");
+    await vi.waitFor(() => expect(subHides()).toHaveLength(2), { timeout: 2000 });
+  });
+
+  it("клик по строке подпапки — как прежде спуск внутрь (крошка + содержимое), вылет погашен", async () => {
+    await openMusic();
+    over('.bm-sub[data-sub="19"]');
+    await vi.waitFor(() => expect(subShows()).toHaveLength(1), { timeout: 2000 });
+    document.querySelector<HTMLElement>('.bm-sub[data-sub="19"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector("#bmFolder .bm-back")).toBeTruthy());
+    expect(
+      document.querySelector('#bmFolder .bm-row[data-url="https://r1.example/"]'),
+    ).toBeTruthy();
+    expect(document.querySelector('#bmFolder .bm-sub[data-sub="30"]')).toBeTruthy();
+    expect(bm.bookmarkList).toHaveBeenLastCalledWith({ query: null, groupId: 19, offset: 0, limit: 500 });
+    expect(subHides()).toHaveLength(1);
+  });
+
+  it("перерисовка панели (history:changed) гасит открытый вылет", async () => {
+    await openMusic();
+    over('.bm-sub[data-sub="20"]');
+    await vi.waitFor(() => expect(subShows()).toHaveLength(1), { timeout: 2000 });
+    menuCbs.filter((m) => m.event === "history:changed").forEach((m) => m.fire({ applied: 0, removed: 0 }));
+    await vi.waitFor(() => expect(subHides()).toHaveLength(1));
+  });
+
+  it("клик по подпапке ВНУТРИ вылета (bm-sub-enter) — спуск в основной панели двумя уровнями", async () => {
+    await openMusic();
+    menuCbs
+      .filter((m) => m.event === "bm-sub-enter")
+      .forEach((m) => m.fire({ groupId: 999, parentId: 7 })); // чужая — тишина
+    expect(bm.bookmarkList).toHaveBeenLastCalledWith({ query: null, groupId: 7, offset: 0, limit: 500 });
+    menuCbs
+      .filter((m) => m.event === "bm-sub-enter")
+      .forEach((m) => m.fire({ groupId: 30, parentId: 19 }));
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('#bmFolder .bm-row[data-url="https://n1.example/"]'),
+      ).toBeTruthy(),
+    );
+    // крошка ведёт на «Румынию» — панель стоит на два уровня глубже
+    expect(document.querySelector("#bmFolder .bm-back .bm-label")?.textContent).toBe("Румыния");
+    expect(bm.bookmarkList).toHaveBeenLastCalledWith({ query: null, groupId: 30, offset: 0, limit: 500 });
+  });
+});
+
+describe("duopulse-313: режим вылета (?panel=bmsub) — та же панель рядом", () => {
+  type G = {
+    id: number; name: string; parentId: number | null; depth: number;
+    position: number; sortBy: string; count: number; isDefault: boolean;
+  };
+  /** Свежий экземпляр модуля в режиме вылета: группа 19 — закладка и
+   *  подпапка 3-го уровня «Manele» (30). */
+  const openFly = async (group = 19) => {
+    vi.resetModules();
+    invokes.length = 0;
+    emits.length = 0;
+    menuCbs.length = 0;
+    const groups: G[] = [
+      { id: 7, name: "music", parentId: null, depth: 1, position: 0, sortBy: "manual", count: 1, isDefault: false },
+      { id: 19, name: "Румыния", parentId: 7, depth: 2, position: 0, sortBy: "manual", count: 2, isDefault: false },
+      { id: 30, name: "Manele", parentId: 19, depth: 3, position: 0, sortBy: "manual", count: 1, isDefault: false },
+    ];
+    bm.groupList.mockImplementation(() => Promise.resolve({ groups }));
+    bm.bookmarkList.mockImplementation((p: { groupId?: number | null }) =>
+      Promise.resolve({
+        bookmarks: [
+          p.groupId === 7
+            ? { url: "https://m.example/", title: "Микс", addedAt: 1 }
+            : { url: "https://r1.example/", title: "Хит 1", addedAt: 1 },
+        ],
+        total: 1,
+      }),
+    );
+    bm.favicon.mockResolvedValue({ icon: null });
+    if (!document.getElementById("bmSubFly")) {
+      document.body.insertAdjacentHTML("beforeend", '<div id="bmSubFly"></div>');
+    }
+    document.getElementById("bmSubFly")!.replaceChildren();
+    window.history.replaceState(null, "", `/?panel=bmsub&group=${group}`);
+    const mod = await import("./bm-folder-panel");
+    mod.openBmFolderPanel();
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("#bmSubFly .bm-row[data-url]").length).toBe(1),
+    );
+    return { mod, groups };
+  };
+
+  it("вылет рисует содержимое подпапки без крошки; на старте не докладывает «покинут»", async () => {
+    await openFly();
+    expect(document.querySelector('#bmSubFly .bm-row[data-url="https://r1.example/"]')).toBeTruthy();
+    expect(document.querySelector('#bmSubFly .bm-sub[data-sub="30"]')).toBeTruthy(); // подпапка 3-го уровня
+    expect(document.querySelector("#bmSubFly .bm-back")).toBeNull();
+    // вылет рождается рядом со строкой панели (курсор не на нём): доклад
+    // «покинут» на старте гасил бы наведённое меню прежде, чем курсор дойдёт
+    expect(emits.filter((e) => e.event === "bm-sub-hover")).toHaveLength(0);
+    expect(emits.filter((e) => e.event === "bm-folder-hover")).toHaveLength(0);
+  });
+
+  it("bm-sub-show с другой группой — вылет перерисован под неё", async () => {
+    await openFly();
+    menuCbs.filter((m) => m.event === "bm-sub-show").forEach((m) => m.fire({ groupId: 7, side: "right" }));
+    await vi.waitFor(() =>
+      expect(document.querySelector('#bmSubFly .bm-row[data-url="https://m.example/"]')).toBeTruthy(),
+    );
+    expect(document.querySelector('#bmSubFly .bm-row[data-url="https://r1.example/"]')).toBeNull();
+  });
+
+  it("доклад наведения вылета — bm-folder-hover (строке) и bm-sub-hover (панели) вместе", async () => {
+    await openFly();
+    // экземпляры модуля прошлых тестов делят document (их слушатели молчат
+    // по делу) — смотрим ПОСЛЕДНИЙ доклад каждого события
+    const last = (name: string) => emits.filter((e) => e.event === name).map((e) => e.payload).at(-1);
+    document.dispatchEvent(new MouseEvent("pointerenter"));
+    expect(last("bm-folder-hover")).toBe(true);
+    expect(last("bm-sub-hover")).toBe(true);
+    document.dispatchEvent(new MouseEvent("pointerleave"));
+    expect(last("bm-folder-hover")).toBe(false);
+    expect(last("bm-sub-hover")).toBe(false);
+  });
+
+  it("клик по закладке вылета — переход и закрытие всей панели", async () => {
+    await openFly();
+    nv.navNavigate.mockResolvedValue(undefined);
+    document.querySelector<HTMLElement>('#bmSubFly .bm-row[data-url="https://r1.example/"]')!.click();
+    await vi.waitFor(() => expect(nv.navNavigate).toHaveBeenCalledWith({ url: "https://r1.example/" }));
+    await vi.waitFor(() =>
+      expect([...invokes].some((i) => i.cmd === "ui_panel_close")).toBe(true),
+    );
+  });
+
+  it("клик по подпапке внутри вылета — событие bm-sub-enter (спуск делает основная панель)", async () => {
+    await openFly();
+    document.querySelector<HTMLElement>('#bmSubFly .bm-sub[data-sub="30"]')!.click();
+    expect(emits.filter((e) => e.event === "bm-sub-enter").map((e) => e.payload)).toEqual([
+      { groupId: 30, parentId: 19 },
+    ]);
+    // сама панель со своего места не ушла
+    expect(document.querySelector('#bmSubFly .bm-row[data-url="https://r1.example/"]')).toBeTruthy();
   });
 });

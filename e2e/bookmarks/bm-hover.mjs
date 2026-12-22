@@ -30,6 +30,20 @@
 //   H) закреплённое меню наведением не переключается;
 //   I) drag&drop: во время тяги и до ухода курсора со строки меню наведением
 //      не открывается (ре-рендер после дропа даёт синтетический pointerover);
+//   K) duopulse-313 — ВЫЛЕТ ПОДПАПКИ по наведению (пожелание Артёма: «в
+//      закладке music есть подгруппы Румыния, хард, диско — при наведении пусть
+//      справа всплывают закладки, при нажатии — как сейчас»): в «Работе» сид
+//      подпапок с закладками; 150 мс на строке — вылета нет, 250 мс — второй
+//      панель-webview (…?panel=bmsub) раскрыл закладки подпапки без крошки;
+//      геометрия по screenX/screenY — вплотную справа от панели, верх на
+//      уровне строки; соседняя подпапка переключает и ПЕРЕСТАВЛЯЕТ вылет
+//      (set_position/set_size — та же механика, что раскладка вкладок; снимок
+//      окна %TEMP%/duopulse-313-flyout.png — живые пиксели нативных слоёв);
+//      курсор в вылете (настоящая мышь по цели вылета) держит и вылет, и меню;
+//      ушёл — вылет скрыт (visibilityState hidden); строка-закладка панели —
+//      вылет закрылся; клик по строке — как прежде спуск внутрь (крошка +
+//      закладки), вылет погашен; клик по закладке ВЫЛЕТА — переход, панель и
+//      вылет закрылись;
 //   J) консоль без ошибок.
 // Результат: e2e/bookmarks/bm-hover-last-run.json (gitignore, рантайм).
 //
@@ -52,6 +66,55 @@ const run = (cmd, args) =>
   new Promise((resolve, reject) =>
     execFile(cmd, args, (err, stdout) => (err ? reject(err) : resolve(String(stdout)))),
   );
+/** PS-скрипт снимка окна приложения (нативные слои — меню видно, в отличие
+ *  от CDP-кадра одного webview): DPI-aware, паттерн e2e/bookmarks/bmbar.mjs. */
+const shotScript = (file, foreground = true) => `
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class Win32 {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  public struct R { public int L, T, Rt, B; }
+}
+"@
+[Win32]::SetProcessDPIAware() | Out-Null
+$proc = Get-CimInstance Win32_Process -Filter "Name='duopulse.exe'" |
+  Where-Object { $_.ExecutablePath -eq '${EXE_PS}' } | Select-Object -First 1
+$p = Get-Process -Id $proc.ProcessId -ErrorAction Stop
+$r = New-Object Win32+R
+if (${foreground ? 1 : 0} -eq 1) {
+  [Win32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  [Win32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+  [Win32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 500
+}
+[Win32]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+$w = $r.Rt - $r.L; $h = $r.B - $r.T
+if ($w -le 0 -or $h -le 0) { throw "пустой прямоугольник окна" }
+$b = New-Object System.Drawing.Bitmap($w, $h)
+$g = [System.Drawing.Graphics]::FromImage($b)
+$g.CopyFromScreen($r.L, $r.T, 0, 0, $b.Size)
+$b.Save("${file.replaceAll("\\", "/")}", [System.Drawing.Imaging.ImageFormat]::Png)
+`;
+/** Снимок с одним повтором: первый PS-запрос изредка падает (прогрев
+ *  Add-Type), вторая попытка тем же скриптом проходит. */
+const shotWindow = async (file, foreground = true) => {
+  for (let i = 0; i < 2; i++) {
+    try {
+      await run("powershell", ["-NoProfile", "-Command", shotScript(file, foreground)]);
+      return true;
+    } catch (e) {
+      console.log(`shot: попытка ${i + 1} не вышла — `, String(e).slice(0, 120));
+      await sleep(700);
+    }
+  }
+  return false;
+};
+
 const killOurExes = async () => {
   try {
     await run("powershell", [
@@ -398,6 +461,243 @@ try {
   check("I) после ухода и возврата курсора наведение снова открывает", reopenedI === work.id, `panel=${await panelGroup()}`);
   await move(neutral);
   await waitNoPanel(4000);
+
+  // --- K (duopulse-313) ----------------------------------------------------------
+  step("K) duopulse-313: вылет подпапки по наведению — справа от панели; клик — как прежде");
+  // закладка «Хард» — ЛОКАЛЬНАЯ страница стенда: клик по ней в вылете
+  // проверяется по адресу активной вкладки (внешний хост не резолвится и
+  // вкладка в модели остаётся about:blank)
+  const hardUrl = `http://127.0.0.1:${HTTP_PORT}/hard-1`;
+  for (const [url, title] of [
+    ["https://s1.example/", "Румынский хит 1"],
+    ["https://s2.example/", "Румынский хит 2"],
+    [hardUrl, "Хард 1"],
+    ["https://s4.example/", "Диско 1"],
+  ]) {
+    await ui.evalIn(`${H}.bookmarkAdd(${JSON.stringify({ url, title, groupId: null })})`);
+  }
+  const subs = {};
+  for (const name of ["Румыния", "Хард", "Диско"]) {
+    subs[name] = await ui.evalIn(`${H}.groupAdd(${JSON.stringify({ name, parentId: work.id })})`);
+  }
+  for (const [url, name] of [
+    ["https://s1.example/", "Румыния"],
+    ["https://s2.example/", "Румыния"],
+    [hardUrl, "Хард"],
+    ["https://s4.example/", "Диско"],
+  ]) {
+    await ui.evalIn(`${H}.groupToggleBookmark(${JSON.stringify({ url, groupId: subs[name].id, on: true })})`);
+    await ui.evalIn(`${H}.groupToggleBookmark(${JSON.stringify({ url, groupId: def.id, on: false })})`);
+  }
+  // строка закладок перечитывает группы по tabs.updated (высоту панель берёт
+  // из её кэша): без обновления панель встала бы по СТАРОМУ составу — 73 px,
+  // и строки ниже оказались бы за пределами панель-webview (поймано первым
+  // прогоном: «Диско» не открывалась)
+  await ui.evalIn(`window.__duopulse.tabs.open({ url: "duopulse://start" }).then(() => 1)`);
+  await sleep(1500);
+  // меню панели открыто КЛИКОМ (закреплено): исходы внутри панели не зависят
+  // от машины наведения строки — её держат фазы A–I
+  await move(neutral);
+  await sleep(400);
+  await click(wc);
+  await waitPanel(work.id, 3000);
+  const ptK = await panelTarget();
+  const pw = ptK ? connect(ptK.webSocketDebuggerUrl) : null;
+  if (pw) await pw.send("Runtime.enable").catch(() => {});
+  const subsK = pw
+    ? await waitFor(
+        () =>
+          pw
+            .evalIn(`document.querySelectorAll('#bmFolder .bm-sub').length`, false)
+            .then((n) => (n === 3 ? n : null)),
+        10000,
+      )
+    : null;
+  check("K) панель «Работа» нарисовала 3 подпапки (сид music/Румыния-хард-диско)", subsK === 3, `subs=${subsK}`);
+  // высота панели — точная по содержимому (duopulse-155): 3 подпапки + 2
+  // закладки = 12 + 5·30 + 11 + 4 = 178; ±1 — округление физических пикселей
+  const panelH = pw
+    ? await waitFor(() => pw.evalIn(`innerHeight >= 177 ? innerHeight : 0`, false).then((v) => v || null), 10000)
+    : null;
+  check("K) панель встала в полный рост по содержимому (строка перечитала сид)", !!panelH, `h=${panelH}`);
+
+  /** Центр строки подпапки в координатах панель-webview. */
+  const rowCenter = (gid) =>
+    pw.evalIn(
+      `(() => { const r = document.querySelector('#bmFolder .bm-sub[data-sub="${gid}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top }; })()`,
+      false,
+    );
+  /** Цель вылета (панель-webview …?panel=bmsub). */
+  const flyTarget = async () => {
+    const list = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+    return list.find((x) => x.type === "page" && /panel=bmsub/.test(x.url)) ?? null;
+  };
+  /** Состояние вылета по живому соединению: видимость, адреса строк, геометрия. */
+  let fw = null;
+  let fwUrl = "";
+  const flyState = async () => {
+    const t = await flyTarget();
+    if (!t) return null;
+    if (!fw || fwUrl !== t.webSocketDebuggerUrl) {
+      try {
+        fw?.ws.close();
+      } catch {}
+      fwUrl = t.webSocketDebuggerUrl;
+      fw = connect(fwUrl);
+      await fw.send("Runtime.enable").catch(() => {});
+    }
+    try {
+      return await Promise.race([
+        fw.evalIn(
+          `({ vis: document.visibilityState, urls: [...document.querySelectorAll('#bmSubFly .bm-row[data-url]')].map((r) => r.dataset.url), back: !!document.querySelector('#bmSubFly .bm-back'), w: innerWidth, h: innerHeight, sx: Math.round(screenX), sy: Math.round(screenY) })`,
+          false,
+        ),
+        sleep(4000).then(() => "TIMEOUT"),
+      ]);
+    } catch {
+      return "ERR";
+    }
+  };
+  const waitFly = (pred, ms = 6000) =>
+    waitFor(async () => {
+      const s = await flyState();
+      return s && typeof s === "object" && pred(s) ? s : null;
+    }, ms, 150);
+  const hiddenFly = () => waitFly((s) => s.vis === "hidden", 4000);
+  /** Мышь в панель-webview (настоящие pointer-события Chromium). */
+  const movePanel = (p) => pw.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+  const clickPanel = async (p) => {
+    await pw.send("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", clickCount: 1 });
+    await pw.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", clickCount: 1 });
+  };
+  const clickFly = async (x, y) => {
+    await fw?.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await fw?.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  };
+
+  const rc = subsK === 3 ? await rowCenter(subs["Румыния"].id) : null;
+  if (rc) await movePanel(rc);
+  await sleep(150);
+  const earlyK = await flyTarget();
+  const flyK1 = rc
+    ? await waitFly((s) => s.vis === "visible" && s.urls.length === 2 && s.urls[0] === "https://s1.example/")
+    : null;
+  check("K) 150 мс на строке — вылета ещё нет (пролёт не раскрывает)", earlyK === null, earlyK ? "цель уже есть" : "");
+  check(
+    "K) наведение на «Румынию» — вылет раскрыл её закладки, без крошки",
+    !!flyK1 && flyK1.urls.join() === "https://s1.example/,https://s2.example/" && !flyK1.back,
+    flyK1 ? `urls=${flyK1.urls.join()} h=${flyK1.h}` : "не дождались",
+  );
+  const pg = pw
+    ? await pw.evalIn(`({ sx: Math.round(screenX), sy: Math.round(screenY), w: innerWidth })`, false)
+    : null;
+  check(
+    "K) геометрия: вплотную справа от панели, верх — на уровне строки",
+    !!flyK1 && !!pg && Math.abs(flyK1.sx - (pg.sx + pg.w)) <= 2 && Math.abs(flyK1.sy - (pg.sy + rc.top)) <= 2,
+    flyK1 && pg ? `fly=(${flyK1.sx},${flyK1.sy} ${flyK1.w}×${flyK1.h}) panel=(${pg.sx},${pg.sy} w${pg.w}) rowTop=${rc?.top}` : "нет данных",
+  );
+  // ±1 px — округление физических пикселей при масштабе окна (тот же довесок
+  // у самой панели: innerHeight на 1 больше логической высоты)
+  check("K) высота — по содержимому (2 строки закладок: 12 + 2·30 + 1)", !!flyK1 && Math.abs(flyK1.h - 73) <= 1, `h=${flyK1?.h}`);
+
+  const rh = subsK === 3 ? await rowCenter(subs["Хард"].id) : null;
+  if (rh) await movePanel(rh);
+  const flyK3 = rh
+    ? await waitFly((s) => s.vis === "visible" && s.urls.join() === hardUrl)
+    : null;
+  check(
+    "K) соседняя подпапка переключила вылет на «Хард» и переставила его на её строку",
+    !!flyK3 && !!pg && Math.abs(flyK3.sy - (pg.sy + rh.top)) <= 2 && Math.abs(flyK3.h - 42) <= 1,
+    flyK3 && pg ? `sy=${flyK3.sy} want=${pg.sy + rh.top} h=${flyK3.h}` : "не дождались",
+  );
+  check("K) снимок окна с вылетом (%TEMP%/duopulse-313-flyout.png)", await shotWindow(path.join(os.tmpdir(), "duopulse-313-flyout.png"), true), "");
+
+  // курсор уходит СО СТРОКИ В ВЫЛЕТ: панель — другой webview, её документ
+  // покидается (синтетический pointerleave — CDP-мышь webview не пересекает),
+  // настоящая мышь приходит в цель вылета
+  await pw?.evalIn(`document.dispatchEvent(new PointerEvent('pointerleave'))`, false);
+  await fw?.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 60, y: 20 });
+  await sleep(1500); // больше HOVER_CLOSE_MS
+  const heldK = await flyState();
+  check(
+    "K) курсор ушёл в вылет — вылет и меню панели живы",
+    heldK?.vis === "visible" && (await panelGroup()) === work.id,
+    `vis=${heldK?.vis} panel=${await panelGroup()}`,
+  );
+  await fw?.evalIn(`document.dispatchEvent(new PointerEvent('pointerleave'))`, false);
+  const hidK5 = await hiddenFly();
+  check(
+    "K) курсор покинул вылет — закрылся, закреплённое меню панели живо",
+    !!hidK5 && (await panelGroup()) === work.id,
+    `vis=${(await flyState())?.vis}`,
+  );
+  const rd = subsK === 3 ? await rowCenter(subs["Диско"].id) : null;
+  if (rd) await movePanel(rd);
+  const flyK6 = rd ? await waitFly((s) => s.vis === "visible" && s.urls.join() === "https://s4.example/") : null;
+  const bmRow = await pw?.evalIn(
+    `(() => { const r = document.querySelector('#bmFolder .bm-row[data-url]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+    false,
+  );
+  if (bmRow && typeof bmRow === "object") await movePanel(bmRow);
+  const hidK6 = await hiddenFly();
+  check(
+    "K) наведение «Диско» раскрыло её закладку; уход на строку-закладку панели закрыл вылет",
+    !!flyK6 && !!hidK6,
+    `fly=${!!flyK6} hidden=${!!hidK6}`,
+  );
+
+  // клик по строке — как прежде: спуск внутрь
+  if (rc) await movePanel(rc);
+  await waitFly((s) => s.vis === "visible" && s.urls.length === 2);
+  if (rc) await clickPanel(rc);
+  const descendedK = await waitFor(
+    () =>
+      pw
+        ?.evalIn(
+          `document.querySelector('#bmFolder .bm-back') && document.querySelectorAll('#bmFolder .bm-row[data-url]').length === 2 ? 1 : 0`,
+          false,
+        )
+        .then((v) => (v === 1 ? 1 : null)),
+    4000,
+  );
+  const hidK7 = await hiddenFly();
+  check(
+    "K) клик по строке — как прежде: спуск внутрь (крошка + закладки), вылет погашен",
+    !!descendedK && !!hidK7,
+    `спуск=${!!descendedK} вылет скрыт=${!!hidK7}`,
+  );
+  // крошка «‹ родитель» — назад в «Работу»; вылет открывается и после спуска
+  const back = await pw?.evalIn(
+    `(() => { const r = document.querySelector('#bmFolder .bm-back').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+    false,
+  );
+  if (back && typeof back === "object") {
+    await movePanel(back);
+    await clickPanel(back);
+  }
+  await waitFor(
+    () =>
+      pw
+        ?.evalIn(`document.querySelectorAll('#bmFolder .bm-sub').length === 3 ? 1 : 0`, false)
+        .then((v) => (v === 1 ? 1 : null)),
+    4000,
+  );
+  if (rh) await movePanel(rh);
+  await waitFly((s) => s.vis === "visible" && s.urls.join() === hardUrl);
+  await pw?.evalIn(`document.dispatchEvent(new PointerEvent('pointerleave'))`, false);
+  await fw?.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 60, y: 20 });
+  await sleep(300);
+  await clickFly(60, 20);
+  const closedK8 = await waitNoPanel(6000);
+  const goneK8 = await waitFor(async () => ((await flyTarget()) === null ? 1 : null), 6000);
+  const activeK8 = await ui.evalIn(
+    `window.__duopulse.tabs.list().then((l) => l.tabs.find((t) => t.active)?.url ?? "")`,
+  );
+  check(
+    "K) клик по закладке ВЫЛЕТА — переход, панель и вылет закрылись",
+    !!closedK8 && !!goneK8 && activeK8 === hardUrl,
+    `панель закрыта=${!!closedK8} цель вылета ушла=${!!goneK8} url=${activeK8}`,
+  );
 
   // --- J -------------------------------------------------------------------------
   check("J) консоль UI без ошибок", consoleLog.length === 0, consoleLog.slice(0, 3).join(" | "));

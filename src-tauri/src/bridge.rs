@@ -4346,6 +4346,8 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         crate::chrome_menu::ui_menu_open,
         crate::chrome_panel::ui_panel_open,
         crate::chrome_panel::ui_panel_close,
+        crate::chrome_panel::ui_panel_sub_show,
+        crate::chrome_panel::ui_panel_sub_hide,
         crate::auth::auth_pending,
         crate::auth::auth_respond
     ])

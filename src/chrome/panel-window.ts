@@ -28,6 +28,7 @@ export type PanelKind =
   | "pwsave"
   | "auth"
   | "bmfolder"
+  | "bmsub"
   | "webapp";
 
 /** Хост-элемент панели в разметке index.html (панельный режим показывает его). */
@@ -42,6 +43,7 @@ export const PANEL_HOST: Record<PanelKind, string> = {
   pwsave: "pwSaveBar",
   auth: "authDialog",
   bmfolder: "bmFolder",
+  bmsub: "bmSubFly",
 };
 
 const PANEL_KINDS: readonly PanelKind[] = [
@@ -55,6 +57,7 @@ const PANEL_KINDS: readonly PanelKind[] = [
   "pwsave",
   "auth",
   "bmfolder",
+  "bmsub",
 ];
 
 /** Этот webview — панель? (панельный режим UI-бандла, ?panel=<kind>). */
@@ -101,6 +104,24 @@ export function openPanel(
 export function closePanel(): void {
   openKind = null;
   void invoke("ui_panel_close").catch((e) => console.error("panel-window:", e));
+}
+
+/** Показать ВЫЛЕТ подпапки панели папки закладок (duopulse-313): второй
+ *  child-webview точного размера рядом с панелью — HTML внутри панель-webview
+ *  обрезается его границей. rowTop — верх строки подпапки от верха панели,
+ *  height — высота её содержимого (bmbar.bmFolderPanelHeight); сторону и кламп
+ *  решает Core. Webview один на жизнь панели — повторные наведения лишь
+ *  переставляют его. */
+export function showSubPanel(groupId: number, rowTop: number, height: number): void {
+  void invoke("ui_panel_sub_show", { groupId, rowTop, height }).catch((e) =>
+    console.error("panel-window:", e),
+  );
+}
+
+/** Спрятать вылет подпапки (курсор ушёл и со строки, и с вылета; клик по
+ *  строке — спуск внутрь; перерисовка или прокрутка панели). */
+export function hideSubPanel(): void {
+  void invoke("ui_panel_sub_hide").catch((e) => console.error("panel-window:", e));
 }
 
 /** Высота полосы хрома (панели открываются под ней; синхронизирована с

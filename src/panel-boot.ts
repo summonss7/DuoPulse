@@ -122,4 +122,13 @@ export function bootPanel(kind: PanelKind): void {
       () => import("./chrome/bm-folder-panel"),
       "/src/chrome/bm-folder-panel.ts",
     ).then((m) => m?.openBmFolderPanel());
+  if (kind === "bmsub")
+    // Вылет подпапки по наведению (duopulse-313): тот же модуль в режиме
+    // вылета — содержимое подпапки, группа из ?group=, дальше — событие
+    // bm-sub-show (навели другую подпапку)
+    void importPanel(
+      "вылет подпапки закладок",
+      () => import("./chrome/bm-folder-panel"),
+      "/src/chrome/bm-folder-panel.ts",
+    ).then((m) => m?.openBmFolderPanel());
 }

@@ -645,6 +645,9 @@ export function initBmBar(): void {
     }
   });
   void listen<boolean>("bm-folder-hover", (ev) => folderHover.panel(!!ev.payload));
+  // вылет подпапки панели (duopulse-313) — тоже часть меню: курсор на нём
+  // держит наведённое меню папки (как курсор на самой панели)
+  void listen<boolean>("bm-sub-hover", (ev) => folderHover.panel(!!ev.payload));
   // панель-меню закрылась (Escape, клик мимо) — тумблер папки сбрасывается
   void listen("chrome-panel-closed", () => {
     openFolderPanelId = null;

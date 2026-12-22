@@ -734,6 +734,10 @@ fn build_duo_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, 
     Ok(menu)
 }
 
+/// Панельный webview, открывший последнее меню папки (панель bmfolder или её
+/// вылет подпапки — duopulse-313): выбор пункта уходит туда же (emit_action).
+static MENU_CALLER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Показать popup-меню у точки (x/y — клиентские логические координаты
 /// UI-webview). Модально: команда ждёт закрытия в отдельном потоке.
 /// Вызов из панель-webview (bmfolder, duopulse-189): x/y приходят ЛОКАЛЬНЫМИ
@@ -777,7 +781,12 @@ pub async fn ui_menu_open(
     };
     let window = app.get_window("main").ok_or("окно main не найдено")?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let (x, y) = if webview.label() == crate::chrome_panel::PANEL_WEBVIEW {
+    // панель-webview bmfolder И её вылет подпапки (duopulse-313): локальные
+    // координаты + позиция самого вызывающего webview
+    let from_panel = webview.label() == crate::chrome_panel::PANEL_WEBVIEW
+        || webview.label() == crate::chrome_panel::SUB_WEBVIEW;
+    let (x, y) = if from_panel {
+        *MENU_CALLER.lock().unwrap() = Some(webview.label().to_string());
         let pos = webview.position().map_err(|e| e.to_string())?;
         (x + pos.x as f64 / scale, y + pos.y as f64 / scale)
     } else {
@@ -898,10 +907,14 @@ pub fn emit_action(app: &AppHandle, id: &str) {
         action.get("menu").and_then(Value::as_str),
         Some("bmrow") | Some("bmsection") | Some("bmsub")
     ) {
+        // меню открыли из панели или из её вылета (duopulse-313) — туда и выбор
+        let label = MENU_CALLER
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::chrome_panel::PANEL_WEBVIEW.to_string());
         let _ = app.emit_to(
-            tauri::EventTarget::Webview {
-                label: crate::chrome_panel::PANEL_WEBVIEW.into(),
-            },
+            tauri::EventTarget::Webview { label },
             "menu-action",
             &action,
         );

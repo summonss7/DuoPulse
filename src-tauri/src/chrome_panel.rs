@@ -31,6 +31,20 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 /// capability default.json пускает её к IPC как окно хрома).
 pub const PANEL_WEBVIEW: &str = "chrome-panel";
 
+/// Метка ВЫЛЕТА подпапки панели папки закладок (duopulse-313): второй
+/// child-webview точного размера рядом с панелью — справа, а у правого края
+/// окна слева; тот же UI-бандл в режиме ?panel=bmsub (bm-folder-panel.ts),
+/// живёт, пока жива панель, повторные наведения лишь переставляют его.
+pub const SUB_WEBVIEW: &str = "chrome-panel-sub";
+
+/// Ширина вылета — как у панели папки (bmbar.ts: panelRect.w).
+pub const SUB_WIDTH: f64 = 340.0;
+
+/// Фактический прямоугольник открытой панели (логические координаты окна
+/// после клампа): вылет подпапки ставится относительно него.
+static PANEL_RECT: std::sync::Mutex<Option<(f64, f64, f64, f64)>> =
+    std::sync::Mutex::new(None);
+
 /// Поколение панели: растёт на каждое закрытие/открытие — отложенное
 /// разрушение срабатывает, только если за окно ожидания НЕ открыли новую.
 /// Рост ДО разрушения/создания + сериализация главного потока дают
@@ -66,8 +80,17 @@ pub fn close(app: &AppHandle) {
     if closing_kind.as_deref() == Some("auth") {
         crate::auth::cancel_pending(app);
     }
-    if let Some(wv) = app.get_webview(PANEL_WEBVIEW) {
-        let _ = wv.hide();
+    // панель и её вылет подпапки (duopulse-313) уходят вместе
+    let labels: Vec<&'static str> = [PANEL_WEBVIEW, SUB_WEBVIEW]
+        .into_iter()
+        .filter(|label| app.get_webview(label).is_some())
+        .collect();
+    if !labels.is_empty() {
+        for label in &labels {
+            if let Some(wv) = app.get_webview(label) {
+                let _ = wv.hide();
+            }
+        }
         let app2 = app.clone();
         PANEL_PENDING.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
@@ -76,8 +99,10 @@ pub fn close(app: &AppHandle) {
             let _ = app2.run_on_main_thread(move || {
                 // поколение сменилось — открыли/закрыли ещё раз: не трогаем
                 if PANEL_GEN.load(Ordering::SeqCst) == gen + 1 {
-                    if let Some(wv) = app3.get_webview(PANEL_WEBVIEW) {
-                        let _ = wv.close();
+                    for label in &labels {
+                        if let Some(wv) = app3.get_webview(label) {
+                            let _ = wv.close();
+                        }
                     }
                 }
                 PANEL_PENDING.fetch_sub(1, Ordering::SeqCst);
@@ -121,6 +146,10 @@ pub async fn ui_panel_open(
     if let Some(old) = app.get_webview(PANEL_WEBVIEW) {
         let _ = old.close();
     }
+    // вылет подпапки прошлой панели (duopulse-313) уходит вместе с ней
+    if let Some(old) = app.get_webview(SUB_WEBVIEW) {
+        let _ = old.close();
+    }
     // старый диалог авторизации заместили другой панелью — его запрос
     // (если ждёт) гасим; новый челлендж → снова «auth» — не трогаем
     if old_kind.as_deref() == Some("auth") && kind != "auth" {
@@ -137,6 +166,7 @@ pub async fn ui_panel_open(
     let h = h.min(win_h - y);
     let x = x.clamp(0.0, (win_w - w).max(0.0));
     let y = y.clamp(0.0, (win_h - h).max(0.0));
+    *PANEL_RECT.lock().unwrap() = Some((x, y, w, h));
     // query — доп. параметры панели после ?panel=<kind> (bmfolder: &group=<id>,
     // duopulse-147); панели без параметров передают None
     let url = tauri::WebviewUrl::App(
@@ -182,6 +212,101 @@ pub async fn ui_panel_open(
 #[tauri::command]
 pub async fn ui_panel_close(app: AppHandle) -> Result<(), String> {
     close(&app);
+    Ok(())
+}
+
+/// Показать ВЫЛЕТ подпапки панели папки закладок (duopulse-313: пожелание
+/// Артёма — «при наведении на подпапку пусть справа всплывают её закладки, а
+/// при нажатии — как сейчас»). HTML внутри панель-webview обрезается его
+/// границей (duopulse-189), потому вылет — отдельный child-webview точного
+/// размера. Зовёт панель (bm-folder-panel.ts, машина bm-hover.ts):
+/// group_id — подпапка, row_top — верх её строки от верха панели, height —
+/// высота содержимого (та же формула, что меряет саму панель). Сторону и кламп
+/// решает Core по фактическому прямоугольнику панели: справа; у правого края
+/// окна — слева; узкое окно, места нет ни там, ни там — вылета нет (клик по
+/// строке работает как прежде). Webview один на жизнь панели: повторные
+/// наведения переставляют его (тот же приём, что раскладка вкладок —
+/// tabs/mod.rs) и шлют «bm-sub-show» с новой группой.
+#[tauri::command]
+pub async fn ui_panel_sub_show(
+    app: AppHandle,
+    group_id: i64,
+    row_top: f64,
+    height: f64,
+) -> Result<bool, String> {
+    if OPEN_KIND.lock().unwrap().as_deref() != Some("bmfolder") {
+        return Ok(false);
+    }
+    let Some((px, py, pw, _ph)) = *PANEL_RECT.lock().unwrap() else {
+        return Ok(false);
+    };
+    let window = app.get_window("main").ok_or("окно main не найдено")?;
+    let (win_w, win_h) = {
+        let s = window.inner_size().map_err(|e| e.to_string())?;
+        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+        (s.width as f64 / scale, s.height as f64 / scale)
+    };
+    let x = if win_w - (px + pw) >= SUB_WIDTH {
+        px + pw
+    } else if px >= SUB_WIDTH {
+        px - SUB_WIDTH
+    } else {
+        return Ok(false); // вылету некуда
+    };
+    // высота — по содержимому, но не ниже низа окна; под строкой не влезает —
+    // поднимаем (как подменю Chrome), не выше верха панели
+    let margin = 8.0;
+    let h = height.max(1.0).min((win_h - py - margin).max(1.0));
+    let mut y = py + row_top.max(0.0);
+    if y + h > win_h - margin {
+        y = (win_h - margin - h).max(py);
+    }
+    let side = if x > px { "right" } else { "left" };
+    let shown = serde_json::json!({ "groupId": group_id, "side": side });
+    if let Some(wv) = app.get_webview(SUB_WEBVIEW) {
+        wv.set_position(LogicalPosition::new(x, y))
+            .map_err(|e| format!("вылет подпапки: {e}"))?;
+        wv.set_size(LogicalSize::new(SUB_WIDTH, h.max(1.0)))
+            .map_err(|e| format!("вылет подпапки: {e}"))?;
+        let _ = wv.show();
+        let _ = tauri::Emitter::emit_to(&app, SUB_WEBVIEW, "bm-sub-show", shown);
+        return Ok(true);
+    }
+    wait_pending_destroy();
+    // первый вылет этой панели: группа — в адресе (тот же путь, что у панели)
+    let url = tauri::WebviewUrl::App(
+        format!("index.html?panel=bmsub&group={group_id}").into(),
+    );
+    let builder = WebviewBuilder::new(SUB_WEBVIEW, url)
+        .disable_drag_drop_handler()
+        // Язык интерфейса (duopulse-136): до скриптов панели — src/i18n.
+        .initialization_script(crate::settings::ui_lang_script(
+            &crate::proxy::profile_dir(),
+        ))
+        .additional_browser_args(crate::startup_proxy_args());
+    window
+        .add_child(
+            builder,
+            LogicalPosition::new(x, y),
+            LogicalSize::new(SUB_WIDTH, h.max(1.0)),
+        )
+        .map_err(|e| format!("вылет подпапки: {e}"))?;
+    // создание child-webview перехватывает фокус ОС (duopulse-097); меню папки
+    // открывается без фокуса — возвращаем его UI-webview
+    if let Some(ui) = app.get_webview("main") {
+        let _ = ui.set_focus();
+    }
+    Ok(true)
+}
+
+/// Спрятать вылет подпапки (курсор ушёл и со строки, и с вылета; клик по
+/// строке — спуск внутрь; перерисовка или прокрутка панели). Webview живёт до
+/// закрытия панели — следующее наведение лишь переставляет его.
+#[tauri::command]
+pub async fn ui_panel_sub_hide(app: AppHandle) -> Result<(), String> {
+    if let Some(wv) = app.get_webview(SUB_WEBVIEW) {
+        let _ = wv.hide();
+    }
     Ok(())
 }
 

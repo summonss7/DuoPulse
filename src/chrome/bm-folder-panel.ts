@@ -38,6 +38,19 @@
 // что сверху, — есть, в папочках — нету»); исполнение то же, что средний
 // клик (вкладка) и webapps.open_ephemeral (окно без хрома), панель закрывается.
 // Группа — из ?group=<id> (передал открывший, ui_panel_open query).
+// duopulse-313 (пожелание Артёма: «в закладке music есть подгруппы Румыния,
+// хард, диско — при наведении пусть справа всплывают закладки этих групп, а
+// при нажатии — как сейчас»): курсор на строке подпапки — рядом с панелью
+// раскрывается ВЫЛЕТ с содержимым подпапки: отдельный child-webview
+// «chrome-panel-sub» (ui_panel_sub_show: панель-webview обрезает свой HTML —
+// duopulse-189) точного размера, тем же модулем в режиме ?panel=bmsub.
+// Наведением правит та же машина, что у строки (bm-hover.ts): 250 мс на строке
+// — открылось, курсор ушёл и со строки, и с вылета — закрылось через 350 мс,
+// соседняя подпапка переключает сразу; во время drag&drop наведения нет.
+// Клик по строке остался спуском внутрь (вылет гаснет). Вылет — та же панель:
+// клик по закладке — переход, средний — новая вкладка, правый — нативное
+// меню строки (ui_menu_open знает его позицию), drag&drop строк — как в
+// панели; крошки нет, клик по подпапке внутри вылета — спуск в ОСНОВНОЙ панели.
 import { emit, listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark, HistoryFaviconChanged } from "../bridge";
@@ -48,6 +61,7 @@ import {
   badgeHue,
   badgeLetter,
   chipView,
+  bmFolderPanelHeight,
   uniqueGroupName,
   BM_DRAG_MIME,
   BM_FOLDER_MIME,
@@ -60,14 +74,22 @@ import {
 } from "./bmbar";
 import { canGroupMoveTo } from "./groups-tree";
 import { beginInlineRename, bmSaveError } from "./bm-rename";
-import { closePanel } from "./panel-window";
+import { closePanel, hideSubPanel, panelKind, showSubPanel } from "./panel-window";
+import { FolderHoverMenu, type HoverOutcome } from "./bm-hover";
 import { onOverlayMenuAction, openOverlayMenu } from "./overlay-menu";
 import { t } from "../i18n";
 
 const err = (e: unknown): void => console.error("bm-folder-panel:", e);
 
-/** Хост-панель в разметке (панельный режим index.html?panel=bmfolder). */
-const panel = (): HTMLElement => document.getElementById("bmFolder") as HTMLElement;
+/** Режим ВЫЛЕТА подпапки (index.html?panel=bmsub, duopulse-313): тот же модуль
+ *  в отдельном child-webview рядом с панелью — без крошки, с докладом наведения
+ *  строке и панели; следующая группа приходит событием bm-sub-show. */
+let fly = false;
+
+/** Хост-панель в разметке (панельный режим index.html?panel=bmfolder или
+ *  ?panel=bmsub — вылет подпапки). */
+const panel = (): HTMLElement =>
+  document.getElementById(fly ? "bmSubFly" : "bmFolder") as HTMLElement;
 
 /** Путь спуска: группы от открытой до текущей (последняя — на экране). */
 let stack: number[] = [];
@@ -94,6 +116,7 @@ export function panelReorder(urls: string[], dragged: string, at: number): strin
 export function openBmFolderPanel(): void {
   const g = Number(new URLSearchParams(location.search).get("group"));
   if (!Number.isFinite(g)) return;
+  fly = panelKind() === "bmsub";
   stack = [g];
   initBmFolderPanel();
   void renderPanel();
@@ -102,6 +125,7 @@ export function openBmFolderPanel(): void {
 /** Рендер содержимого текущей группы стека. */
 async function renderPanel(): Promise<void> {
   const cur = stack[stack.length - 1];
+  closeSubFlyout(); // duopulse-313: вылет живёт, пока жива строка под курсором
   try {
     const { groups } = await bridge.history.groupList();
     const curGroup = groups.find((g) => g.id === cur);
@@ -145,7 +169,8 @@ function renderRows(
   bmTitleByUrl = new Map(bookmarks.map((b) => [b.url, b.title.trim()]));
   subNameById = new Map(kids.map((k) => [k.id, k.name]));
   const parent = cur.parentId != null ? groups.find((g) => g.id === cur.parentId) : undefined;
-  if (parent) {
+  if (parent && !fly) {
+    // вылет (duopulse-313) без крошки: он и так — содержимое строки панели
     const back = document.createElement("button");
     back.type = "button";
     back.className = "bm-row bm-back";
@@ -186,7 +211,12 @@ function renderRows(
     chev.innerHTML = '<path d="M6 3.5 10.5 8 6 12.5"/>';
     row.append(label, chev);
     row.addEventListener("click", () => {
-      stack.push(k.id);
+      if (fly) {
+        // duopulse-313: подпапка внутри вылета — спуск в ОСНОВНОЙ панели
+        void emit("bm-sub-enter", { groupId: k.id, parentId: k.parentId }).catch(err);
+        return;
+      }
+      stack.push(k.id); // клик по строке — как прежде: спуск внутрь
       void renderPanel();
     });
     el.append(row);
@@ -305,6 +335,72 @@ async function createSection(): Promise<void> {
   }
 }
 
+/** duopulse-313: машина наведения ВЫЛЕТА подпапки (без DOM — bm-hover.ts, та
+ *  же, что открывает меню папок строки): курсор на строке подпапки — вылет
+ *  содержимого рядом с панелью; курсор ушёл и со строки, и с вылета — закрылся;
+ *  соседняя подпапка переключает сразу. */
+let subHover: FolderHoverMenu | null = null;
+/** Строка подпапки под курсором (делегированный hover). */
+let hoverSub: HTMLElement | null = null;
+
+function initSubHover(): void {
+  subHover = new FolderHoverMenu(
+    {
+      set: (fn, ms) => window.setTimeout(fn, ms),
+      clear: (id) => window.clearTimeout(id),
+    },
+    (o: HoverOutcome) => {
+      if (o.act === "open") showSubFlyout(o.id);
+      else if (o.act === "close") hideSubFlyout();
+    },
+  );
+  panel().addEventListener("pointerover", (e) => {
+    const sub = (e.target as HTMLElement).closest<HTMLElement>(".bm-sub");
+    if (sub === hoverSub) return;
+    hoverSub = sub;
+    subHover?.enter(sub ? Number(sub.dataset.sub) : null);
+  });
+  // прокрутка панели уводит строки из-под вылета — гасим (вернётся по новому
+  // наведению); перерисовка гасит в renderPanel
+  panel().addEventListener("scroll", closeSubFlyout, { passive: true });
+  // вылет — отдельный webview: докладывает «курсор на мне» событием bm-sub-hover
+  void listen<boolean>("bm-sub-hover", (ev) => subHover?.panel(!!ev.payload));
+  // клик по подпапке ВНУТРИ вылета — спуск в основной панели (двумя уровнями:
+  // сама подпапка + выбранная), строка панели под ней уже не та — вылет гаснет
+  void listen<{ groupId?: unknown; parentId?: unknown }>("bm-sub-enter", (ev) => {
+    const gid = Number(ev.payload?.groupId);
+    const pid = Number(ev.payload?.parentId);
+    const sub = allGroups.find((x) => x.id === pid);
+    if (!Number.isFinite(gid) || !sub || sub.parentId !== stack[stack.length - 1]) return;
+    stack.push(pid, gid);
+    void renderPanel();
+  });
+}
+
+/** Показать вылет подпапки: уровень её строки, высота по содержимому (та же
+ *  формула, что меряет панель, — duopulse-155); сторону и кламп решает Core. */
+function showSubFlyout(id: number): void {
+  const row = panel().querySelector<HTMLElement>(`.bm-sub[data-sub="${id}"]`);
+  const g = allGroups.find((x) => x.id === id);
+  if (!row || !g) return;
+  const kids = allGroups.filter((x) => x.parentId === id).length;
+  showSubPanel(id, Math.round(row.getBoundingClientRect().top), bmFolderPanelHeight(false, kids, g.count));
+}
+
+/** Исход «close» самой машины (курсор ушёл и со строки, и с вылета). */
+function hideSubFlyout(): void {
+  hideSubPanel();
+}
+
+/** Закрыть вылет извне (клик по строке — спуск, перерисовка, прокрутка, тяга):
+ *  машина сбрасывается — строка под курсором откроет его заново лишь после
+ *  нового наведения. */
+function closeSubFlyout(): void {
+  if (!subHover?.opened) return;
+  subHover.closed();
+  hideSubFlyout();
+}
+
 /** Обработчики панели: клики/средний клик, drag&drop (вешаются один раз —
  *  панель перерисовывает только детей). */
 let inited = false;
@@ -323,16 +419,37 @@ export function initBmFolderPanel(): void {
   // бандл загрузился
   const reportHover = (over: boolean): void => {
     void emit("bm-folder-hover", over).catch(err);
+    // duopulse-313: вылет — часть меню (строке: курсор на панели) и сам
+    // докладывает панели, что курсор на нём (держит наведённый вылет)
+    if (fly) void emit("bm-sub-hover", over).catch(err);
   };
   document.addEventListener("pointerenter", () => reportHover(true));
-  document.addEventListener("pointerleave", () => reportHover(false));
+  document.addEventListener("pointerleave", () => {
+    reportHover(false);
+    hoverSub = null;
+    subHover?.leave();
+  });
   let under = false;
   try {
     under = document.documentElement.matches(":hover");
   } catch {
     under = false;
   }
-  reportHover(under);
+  // вылет под курсором не рождается (он рядом со строкой панели): доклад
+  // «покинут» на старте гасил бы наведённое меню прежде, чем курсор дойдёт
+  if (under || !fly) reportHover(under);
+  if (fly) {
+    // навели другую подпапку — Core переставил вылет и прислал её группу
+    void listen<{ groupId?: unknown }>("bm-sub-show", (ev) => {
+      const g = Number(ev.payload?.groupId);
+      if (!Number.isFinite(g) || g === stack[0]) return;
+      stack = [g];
+      panel().replaceChildren();
+      void renderPanel();
+    });
+  } else {
+    initSubHover();
+  }
   // сайт сменил иконку (duopulse-310): сеансный кэш значков — новый, строки
   // перерисовываются с ней
   void listen<HistoryFaviconChanged>(bridge.events.historyFaviconChanged, (ev) => {
@@ -488,6 +605,9 @@ export function initBmFolderPanel(): void {
     showSectionMenu(e.clientX, e.clientY);
   });
   panel().addEventListener("dragstart", (e) => {
+    // duopulse-313: во время тяги вылет по наведению молчит (до ухода курсора)
+    subHover?.dragging(true);
+    closeSubFlyout();
     const sub = (e.target as HTMLElement).closest<HTMLElement>(".bm-sub");
     if (sub) {
       dragSubId = Number(sub.dataset.sub);
@@ -636,6 +756,7 @@ export function initBmFolderPanel(): void {
     dragUrl = "";
     dragSubId = null;
     clearMarks();
+    subHover?.dragging(false); // duopulse-313: снова лишь после ухода курсора
     // дроп мог упасть в ДРУГОЙ webview (строка закладок) и переложить папку
     // — панель перерисуется по факту (duopulse-242, раньше устаревала)
     void renderPanel();
