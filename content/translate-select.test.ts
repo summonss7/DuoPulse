@@ -390,3 +390,50 @@ describe("якорь бабла", () => {
     expect(top).toBeGreaterThan(150); // под точкой клика
   });
 });
+
+describe("duopulse-320: тёмная нативная выпадашка селектов", () => {
+  function openBubble(): HTMLSelectElement[] {
+    makeHarness();
+    postFromCore({ duopulse: "translate-selection-begin", reqId: 7, targets: ["ru"] });
+    return Array.from(document.querySelectorAll<HTMLSelectElement>("[data-duopulse-translate] select"));
+  }
+
+  it("оба селекта объявляют color-scheme: dark — иначе Chromium открывает список светлым", () => {
+    const selects = openBubble();
+    expect(selects.length).toBe(2);
+    expect(selects[0].style.colorScheme).toBe("dark");
+    expect(selects[1].style.colorScheme).toBe("dark");
+  });
+
+  it("у каждого пункта — явный тёмный фон и текст цвета своего селекта", () => {
+    openBubble();
+    const target = document.querySelector<HTMLSelectElement>('select[aria-label="Язык перевода"]');
+    const source = document.querySelector<HTMLSelectElement>('select[aria-label="Язык оригинала"]');
+    expect(target).not.toBeNull();
+    expect(source).not.toBeNull();
+    const targetOpts = Array.from(target!.options);
+    const sourceOpts = Array.from(source!.options);
+    expect(targetOpts.length).toBe(SELECTION_LANGS.length);
+    expect(sourceOpts.length).toBe(SELECTION_LANGS.length + 1); // + «Авто»
+    for (const opt of [...targetOpts, ...sourceOpts]) {
+      expect(opt.style.backgroundColor).toMatch(/^(#0a0e17|rgb\(10, 14, 23\))$/i);
+    }
+    for (const opt of targetOpts) {
+      expect(opt.style.color).toMatch(/^(#bdfe4f|rgb\(189, 254, 79\))$/i);
+    }
+    for (const opt of sourceOpts) {
+      expect(opt.style.color).toMatch(/^(#e8edf2|rgb\(232, 237, 242\))$/i);
+    }
+  });
+
+  it("правила страницы про option не перекрашивают список бабла", () => {
+    const site = document.createElement("style");
+    site.textContent = "option { color: rgb(1, 2, 3); background-color: rgb(250, 250, 250); }";
+    document.head.append(site);
+    const [target] = openBubble();
+    const opt = target!.options[2];
+    const cs = getComputedStyle(opt);
+    expect(cs.color).toMatch(/^(#bdfe4f|rgb\(189, 254, 79\))$/i);
+    expect(cs.backgroundColor).toMatch(/^(#0a0e17|rgb\(10, 14, 23\))$/i);
+  });
+});

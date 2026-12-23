@@ -14,6 +14,10 @@
 // цели ДОБАВЛЯЕТ язык (переводы рядом для сравнения), «×» на чипе убирает.
 // Результат — по строке на целевой язык.
 //
+// Оба селекта — с тёмной нативной выпадашкой (content/dark-select.ts, duopulse-320):
+// список Chromium рисует по цветовой схеме страницы, без color-scheme: dark он
+// светлый — светлые подписи пунктов сливались с фоном (жалоба Артёма).
+//
 // Стиль — гайд 06 §6 (тёмная плашка, скругление, фирменный лайм #BDFE4F);
 // DOM — только CSSOM (element.style), сетевых/шрифтовых запросов нет —
 // CSP любой страницы не нарушаем (паттерн overlay/hud.ts). Вне WebView2
@@ -21,6 +25,7 @@
 // канала переиспользует мобильная ветка (src/mobile/selection-translate.ts).
 
 import { onCoreMessage } from "./messaging";
+import { styleDarkOption, styleDarkSelect } from "./dark-select";
 
 /** Языки селектов бабла; зеркалит LAST_LANGS-совместимые коды gtx —
  * список пункта меню/подписи держит Core (translate_menu.rs). */
@@ -430,11 +435,13 @@ export class TranslateBubble {
     ts.fontFamily = "inherit";
     ts.fontSize = "12px";
     ts.maxWidth = "140px";
+styleDarkSelect(targetSelect); // тёмная нативная выпадашка (duopulse-320)
     targetSelect.setAttribute("aria-label", "Язык перевода");
     for (const l of SELECTION_LANGS) {
       const opt = this.doc.createElement("option");
       opt.value = l.code;
       opt.textContent = l.name;
+      styleDarkOption(opt, ts.color);
       targetSelect.append(opt);
     }
     targetSelect.addEventListener("change", () => {
@@ -489,11 +496,13 @@ export class TranslateBubble {
     ss.fontFamily = "inherit";
     ss.fontSize = "11px";
     ss.maxWidth = "140px";
+    styleDarkSelect(sourceSelect); // тёмная нативная выпадашка (duopulse-320)
     sourceSelect.setAttribute("aria-label", "Язык оригинала");
     for (const l of [{ code: SOURCE_AUTO, name: "Авто" }, ...SELECTION_LANGS]) {
       const opt = this.doc.createElement("option");
       opt.value = l.code;
       opt.textContent = l.name;
+      styleDarkOption(opt, ss.color);
       sourceSelect.append(opt);
     }
     sourceSelect.addEventListener("change", () => {

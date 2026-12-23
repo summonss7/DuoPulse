@@ -14,6 +14,13 @@ input,
 select {
   font: inherit; /* контролы наследуют Inter/моно по месту, не UA-шрифт */
 }
+/* Пункты раскрывающихся списков — явные тёмный фон/светлый текст (duopulse-320):
+   color-scheme на :root делает список тёмным, а явные цвета пунктов не дают
+   системной теме и режиму высокой контрастности перекрасить подписи. */
+select option {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
 html,
 body {
   margin: 0;
@@ -27,6 +34,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 :root {
+  /* color-scheme: тёмный интерфейс (duopulse-320). Нативные части контролов
+     Chromium рисует по схеме документа: раскрывающиеся списки <select> без
+     этого открывались светлыми, светлый текст пунктов сливался с фоном. Теперь
+     список, стрелка селекта, полосы прокрутки и автозаполнение — тёмные. */
+  color-scheme: dark;
   /* метрики хрома (не дизайн-токены): синхронизированы с CHROME_HEIGHT.
      --chrome-h — базовая высота (строка закладок duopulse-143 добавляет
      --bmbar-h: bmbar.ts актуализирует переменную фактической высотой #app). */
@@ -823,7 +835,7 @@ body {
   max-width: min(92vw, 560px);
   padding: 8px 12px;
   border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--err) 14%, var(--bg-elevated));
+  background: color-mix(in srgb, var(--err) 10%, var(--bg-base)); /* темнее: красный текст на 14%-й подложке терялся (4,1:1, duopulse-320) */
   border: 1px solid var(--err);
   color: var(--err);
   font-size: 12px;
@@ -1938,6 +1950,7 @@ body.internal-page {
   color: var(--accent-neon);
 }
 .mgr-entry .act-del:hover {
+  background: var(--bg-base); /* тёмная подложка под красным (duopulse-320) */
   color: var(--err); /* удаление — деструктивное действие */
 }
 .entry-edit {
@@ -2065,6 +2078,7 @@ body.internal-page {
   cursor: default;
 }
 .mgr-groupbar .act-del:not(:disabled):hover {
+  background: var(--bg-base); /* тёмная подложка под красным (duopulse-320) */
   color: var(--err); /* удаление группы — деструктивное, §2 */
 }
 .mgr-groupbar-note {
@@ -3028,7 +3042,7 @@ body.internal-page {
   cursor: pointer;
 }
 .duo-x:hover {
-  background: var(--bg-warm-2);
+  background: var(--bg-base); /* тёмная подложка: красный на тёплом ховере терялся (2,7:1, duopulse-320) */
   color: var(--err);
 }
 .duo-empty {

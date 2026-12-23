@@ -1014,7 +1014,7 @@ body.m-private .m-bar input {
   padding: 0 7px;
   border-radius: 999px;
   background: var(--bg-warm-2);
-  color: var(--text-muted);
+  color: var(--text-primary); /* на тёплом приглушённый терялся (3,0:1, duopulse-320) */
   font-size: 11px;
   font-weight: 600;
   display: inline-flex;
@@ -2188,7 +2188,7 @@ body.m-bm-dragging {
 }
 
 .m-vpn-profile-del:active {
-  background: var(--hover-neutral);
+  background: var(--bg-base); /* тёмная подложка под красным (duopulse-320) */
   color: var(--err);
 }
 

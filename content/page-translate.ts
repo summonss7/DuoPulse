@@ -21,6 +21,7 @@
 import { onCoreMessage } from "./messaging";
 import { requestGtxTranslate } from "./adapters/core-bridge";
 import { SELECTION_LANGS, selectionLangName } from "./translate-select";
+import { styleDarkOption, styleDarkSelect } from "./dark-select";
 
 /** Строк в одной пачке gtx (лимит Core — GTX_BATCH_MAX_LINES=60, yt_fallback;
  * запас — на случай будущих правок и построчного фолбэка). */
@@ -424,11 +425,13 @@ export class PageTranslate {
     ts.padding = "2px 4px";
     ts.fontFamily = "inherit";
     ts.fontSize = "12px";
+    styleDarkSelect(targetSelect); // тёмная нативная выпадашка (duopulse-320)
     targetSelect.setAttribute("aria-label", "Язык перевода страницы");
     for (const l of SELECTION_LANGS) {
       const opt = doc.createElement("option");
       opt.value = l.code;
       opt.textContent = l.name;
+      styleDarkOption(opt, ts.color);
       targetSelect.append(opt);
     }
     targetSelect.value = this.target || "ru";

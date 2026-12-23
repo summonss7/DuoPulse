@@ -15,6 +15,7 @@ import {
   splitEdges,
   type GtxRequest,
 } from "./page-translate";
+import { SELECTION_LANGS } from "./translate-select";
 
 /** Перехват onCoreMessage: happy-dom без канала — слушатель не ставится;
  * дергаем сами (тот же контракт, что у Core). */
@@ -288,5 +289,25 @@ describe("пустые страницы", () => {
     await vi.waitFor(() => expect(ctrl.state().phase).toBe("translated"));
     expect((gtx as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(0);
     expect(document.querySelector("[data-duopulse-page-bar]")).not.toBeNull();
+  });
+});
+
+describe("duopulse-320: тёмная нативная выпадашка селекта бара", () => {
+  it("color-scheme: dark на селекте, у каждого пункта — явный тёмный фон и светлый текст", async () => {
+    const p = document.createElement("p");
+    p.textContent = "hello";
+    document.body.append(p);
+    const { ctrl } = makeHarness();
+    postFromCore({ duopulse: "translate-page", reqId: 1, target: "ru" });
+    await vi.waitFor(() => expect(ctrl.state().phase).toBe("translated"));
+    const select = document.querySelector<HTMLSelectElement>("[data-duopulse-page-bar] select");
+    expect(select).not.toBeNull();
+    expect(select!.style.colorScheme).toBe("dark");
+    const options = Array.from(select!.options);
+    expect(options.length).toBe(SELECTION_LANGS.length);
+    for (const opt of options) {
+      expect(opt.style.backgroundColor).toMatch(/^(#0a0e17|rgb\(10, 14, 23\))$/i);
+      expect(opt.style.color).toMatch(/^(#bdfe4f|rgb\(189, 254, 79\))$/i);
+    }
   });
 });
