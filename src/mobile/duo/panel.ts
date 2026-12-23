@@ -12,6 +12,7 @@
 
 import { t } from "../../i18n";
 import { AUTO_TRANSLATION, GTX_TARGET_LANGS, parseTranslationChoice, type DuoMobileSettings } from "./state";
+import { SCALE_MAX_PCT, SCALE_MIN_PCT } from "../../../content/overlay/style";
 import type { MobileTrackList } from "./session";
 import { LOCAL_MODELS, type LocalModelSizeId, type MobileAsrSettings, type MobileAsrSettingsPatch } from "./asr";
 import type { DuoStatus } from "./index";
@@ -458,10 +459,11 @@ export class DuoPanel {
   }
 }
 
-/** Шаг кегля — как колесо десктопа (style.ts stepScale). */
+/** Шаг кегля — как колесо десктопа (style.ts stepScale: шаг 10, границы
+ * 10–300 — duopulse-318 расширил вниз с 75). */
 export function stepScale(current: number, direction: number): number {
   const stepped = Math.round((current + direction * 10) / 10) * 10;
-  return Math.min(300, Math.max(75, stepped));
+  return Math.min(SCALE_MAX_PCT, Math.max(SCALE_MIN_PCT, stepped));
 }
 
 export function fmtOffset(ms: number): string {

@@ -624,7 +624,7 @@ try {
   );
   await evalIn(tab, `document.dispatchEvent(new CustomEvent("duopulse-test-style", { detail: { position: "bottom" } }))`);
 
-  // (13) колесо мыши над плашкой: кегль ±10% (75–300), Shift — сдвиг (docs/03 §8)
+  // (13) колесо мыши над плашкой: кегль ±10% (10–300 — duopulse-318 расширил вниз с 75), Shift — сдвиг (docs/03 §8)
   const baseSize = styles.sizes[0];
   const wheeled = await evalIn(
     tab,
@@ -645,8 +645,8 @@ try {
      })()`,
   );
   check(
-    "колесо над плашкой: масштаб 100→110%, кегль вырос ~на 10%",
-    wheeled === true && afterWheel.scale === 110 && afterWheel.size > baseSize * 1.08,
+    "колесо над плашкой: масштаб 75→90% (дефолт 75, шаг 10 — duopulse-318), кегль вырос ~на 20%",
+    wheeled === true && afterWheel.scale === 90 && afterWheel.size > baseSize * 1.15,
     `scale=${afterWheel.scale}, ${baseSize.toFixed(1)}→${afterWheel.size.toFixed(1)}px`,
   );
   await evalIn(
@@ -2032,7 +2032,7 @@ const duoClosed = async () => {
     "(59b) клик «Фирменный»: полный возврат вида (белый/лайм, обводка 2px, сине-чёрный градиент)",
     brandBack.color === "rgb(255, 255, 255)" &&
       brandBack.stroke === "2px" &&
-      brandBack.bg.includes("rgba(10, 14, 23, 0.78)"),
+      brandBack.bg.includes("rgba(10, 14, 23, 0.55)"),
     `цвет ${brandBack.color}, stroke=${brandBack.stroke}`,
   );
 

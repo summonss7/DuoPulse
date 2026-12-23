@@ -4,7 +4,12 @@
 // «Платформы»). Значения стиля — та же модель, что у десктопа
 // (content/overlay/style.ts): клампы там, здесь — только переносимый набор.
 
-import { DEFAULT_SUBTITLE_STYLE, type SubtitleStyle } from "../../../content/overlay/style";
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  SCALE_MAX_PCT,
+  SCALE_MIN_PCT,
+  type SubtitleStyle,
+} from "../../../content/overlay/style";
 import { OFFSET_LIMIT_MS } from "../../../content/engine/subtitles-engine";
 import { defaultTranslationTarget } from "../../../content/set-defaults";
 
@@ -42,7 +47,8 @@ export interface DuoMobileSettings {
   originalId: string | null;
   /** Выбор перевода (см. TranslationChoice). */
   translation: TranslationChoice;
-  /** Масштаб кегля плашки, % (75–300, шаг 10 — как десктоп). */
+  /** Масштаб кегля плашки, % (10–300, шаг 10 — как десктоп; duopulse-318
+   * расширил вниз с 75, дефолт 75 — DEFAULT_SUBTITLE_STYLE). */
   fontScalePct: number;
   /** Позиция плашки. */
   position: "bottom" | "top";
@@ -85,7 +91,7 @@ export function normalizeSettings(raw: unknown): DuoMobileSettings {
     enabled: typeof v.enabled === "boolean" ? v.enabled : d.enabled,
     originalId: typeof v.originalId === "string" && v.originalId ? v.originalId : null,
     translation: canonTranslation(v.translation),
-    fontScalePct: Math.min(300, Math.max(75, Math.round(num(v.fontScalePct, d.fontScalePct)))),
+    fontScalePct: Math.min(SCALE_MAX_PCT, Math.max(SCALE_MIN_PCT, Math.round(num(v.fontScalePct, d.fontScalePct)))),
     position: v.position === "top" ? "top" : "bottom",
     offsetMs: Math.min(OFFSET_LIMIT_MS, Math.max(-OFFSET_LIMIT_MS, Math.round(num(v.offsetMs, 0)))),
   };

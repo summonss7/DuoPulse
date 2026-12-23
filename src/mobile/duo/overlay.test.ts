@@ -1,8 +1,9 @@
-// duopulse-312: рамка мобильной плашки (паритет десктопа). Вид мобильной
+// duopulse-312/318: вид мобильной плашки (паритет десктопа). Вид мобильной
 // ветки фиксирован дефолтом стиля (своих настроек вида нет): applySettings
-// обязан применить сплошной фон и обводку по кругу; размытие кадра над
-// embed-iframe с видео не включаем. Инлайн-стиль читаем атрибутом без
-// пробелов — так он и был записан.
+// обязан применить дефолт стиля — градиент подложки 0,55 с полями 50% (рамка
+// по умолчанию выкл — duopulse-318, прежде с 312 была рамка с обводкой);
+// размытие кадра над embed-iframe с видео не включаем. Инлайн-стиль читаем
+// атрибутом без пробелов — так он и был записан.
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import type { ActiveRow } from "../../../content/engine/subtitles-engine";
@@ -17,15 +18,14 @@ const frameCss = (): string => {
   return css.split(" ").join("");
 };
 
-describe("DuoOverlay — рамка вокруг строк (duopulse-312)", () => {
-  it("плашка в рамке: сплошной фон подложки, обводка по кругу, поля в em, без blur", () => {
+describe("DuoOverlay — вид подложки (duopulse-312; дефолт без рамки — duopulse-318)", () => {
+  it("плашка по умолчанию: градиент подложки 0,55, поля в два раза ближе к буквам, без обводки и blur", () => {
     const css = frameCss();
-    expect(css).toContain("background:rgba(10,14,23,0.663)");
-    expect(css).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),00.12em0.45emrgba(10,14,23,0.550)");
-    expect(css).toContain("padding:0.28em0.65em");
-    expect(css).toContain("border-radius:0.6em");
+    expect(css).toContain("background:linear-gradient(rgba(10,14,23,0.550),rgba(10,14,23,0.000))");
+    expect(css).toContain("padding:0.14em0.325em");
+    expect(css).toContain("border-radius:0.5em");
+    expect(css).not.toContain("box-shadow:");
     expect(css).not.toContain("blur(");
-    expect(css).not.toContain("linear-gradient");
   });
 
   it("строки набора — по-прежнему перевод над оригиналом поверх плашки", () => {

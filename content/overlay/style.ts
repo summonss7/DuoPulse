@@ -1,6 +1,6 @@
 // Стиль плашки субтитров (задача 3.4): настройки + чистые функции для тестов.
 // Фирменный вид — гайд 06 §6 (плашка-градиент, строки оригинал/перевод/
-// приглушённые), поведение (позиция, колесо-размер 75–300% шаг 10) — docs/03 §5.
+// приглушённые), поведение (позиция, колесо-размер 10–300% шаг 10 — duopulse-318 расширил вниз, прежде 75–300) — docs/03 §5.
 // Модель SubtitleStyle входит в SubtitlesState (docs/03 §6); панель настроек и
 // персистентность (subtitles.set_style IPC) — задачи 3.5–3.7, здесь — дефолты,
 // клампы и словарь стилей строк.
@@ -14,7 +14,9 @@
 /** Настройки отображения субтитров (docs/03 §6: размер, позиция, прозрачность,
  * цвета строк и подложки, обводка — duopulse-059; гарнитура — duopulse-068). */
 export interface SubtitleStyle {
-  /** Масштаб кегля, %: 75–300, шаг 10 (колесо мыши, docs/03 §5). */
+  /** Масштаб кегля, %: 10–300, шаг 10 (колесо мыши, docs/03 §5). Диапазон
+   * от 10% и дефолт 75% — duopulse-318 (пожелание «не только от 75 — сделай
+   * от 10 до 300, по умолчанию 75%»; прежде 75–300, дефолт 100). */
   fontScalePct: number;
   /** Гарнитура плашки: значение FONT_FAMILY_VALUES (карточка 068; сабсеты
    * доставляет Core по запросу fonts.ts — font-request/font-data). */
@@ -23,7 +25,8 @@ export interface SubtitleStyle {
   position: "bottom" | "top";
   /** Отступ от края видео, % его высоты (docs/03 §5 «отступ»). */
   marginPct: number;
-  /** Непрозрачность подложки-градиента, 0–1 (гайд 06 §6: 0,78). */
+  /** Непрозрачность подложки, 0–1: диапазон от нуля, дефолт 0,55
+   * (duopulse-318; гайд 06 §6: 0,78, прежде пол 0,2). */
   plateOpacity: number;
   /** Цвет строки оригинала, hex #rrggbb (гайд 06 §6: белый). */
   originalColor: string;
@@ -43,29 +46,43 @@ export interface SubtitleStyle {
    * сплошной плотный фон по всему периметру + обводка по кругу + сильнее
    * размытие кадра под плашкой — строки заметны на фоне титров и надписей
    * в самом видео. Выкл — прежний градиент подложки (гайд 06 §6),
-   * растворяющийся к нижнему краю. */
+   * растворяющийся к нижнему краю. Дефолт — выкл (duopulse-318: хозяин
+   * просил плотную рамку по умолчанию выключенной; с 312 по 317 была вкл). */
   plateFrame: boolean;
+  /** Подложка включена (duopulse-318, «возможность отключить подложку»):
+   * выкл — прозрачный фон без обводки, тени и размытия кадра, строки с
+   * их собственной обводкой textStroke. Дефолт — вкл. */
+  plateEnabled: boolean;
+  /** Поля подложки — насколько рамка выходит за буквы, % от прежних полей
+   * (duopulse-318): 0–200, дефолт 50 — «в два раза ближе к буквам, чем
+   * сейчас»; 100 — как было (0.28em 0.65em, duopulse-316). */
+  platePaddingPct: number;
 }
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
-  fontScalePct: 100,
+  fontScalePct: 75,
   fontFamily: "Inter",
   position: "bottom",
   marginPct: 6,
-  plateOpacity: 0.78,
+  plateOpacity: 0.55,
   originalColor: "#ffffff",
   translationColor: "#bdfe4f",
   mutedColor: "#ffffff",
   plateColor: "#0a0e17",
   textStroke: true,
   swapRows: false,
-  plateFrame: true,
+  plateFrame: false,
+  plateEnabled: true,
+  platePaddingPct: 50,
 };
 
-export const SCALE_MIN_PCT = 75;
+/** Нижняя граница кегля — 10% (duopulse-318: прежде 75 — «читаемость»; хозяин просил от 10). */
+export const SCALE_MIN_PCT = 10;
 export const SCALE_MAX_PCT = 300;
 export const SCALE_STEP_PCT = 10;
 export const MARGIN_MAX_PCT = 25;
+/** Потолок полей подложки, % от прежних (duopulse-318): 200 — вдвое шире бывшей. */
+export const PLATE_PADDING_MAX_PCT = 200;
 
 /** Гарнитуры плашки (карточка 068): только фирменные с кириллическими
  * сабсетами (src/theme/fonts: Inter, JetBrains Mono — cyrillic+latin,
@@ -117,7 +134,7 @@ export function mergeStyle(base: SubtitleStyle, patch: Partial<SubtitleStyle>): 
       : base.fontFamily,
     position: patch.position === "top" || patch.position === "bottom" ? patch.position : base.position,
     marginPct: clamp(Math.round(numOf(patch.marginPct, base.marginPct)), 0, MARGIN_MAX_PCT),
-    plateOpacity: clamp(numOf(patch.plateOpacity, base.plateOpacity), 0.2, 1),
+    plateOpacity: clamp(numOf(patch.plateOpacity, base.plateOpacity), 0, 1),
     originalColor: clampColor(patch.originalColor, base.originalColor),
     translationColor: clampColor(patch.translationColor, base.translationColor),
     mutedColor: clampColor(patch.mutedColor, base.mutedColor),
@@ -125,6 +142,12 @@ export function mergeStyle(base: SubtitleStyle, patch: Partial<SubtitleStyle>): 
     textStroke: typeof patch.textStroke === "boolean" ? patch.textStroke : base.textStroke,
     swapRows: typeof patch.swapRows === "boolean" ? patch.swapRows : base.swapRows,
     plateFrame: typeof patch.plateFrame === "boolean" ? patch.plateFrame : base.plateFrame,
+    plateEnabled: typeof patch.plateEnabled === "boolean" ? patch.plateEnabled : base.plateEnabled,
+    platePaddingPct: clamp(
+      Math.round(numOf(patch.platePaddingPct, base.platePaddingPct)),
+      0,
+      PLATE_PADDING_MAX_PCT,
+    ),
   };
 }
 
@@ -146,7 +169,8 @@ export function rowDisplayOrder(
   return swap ? ordered.reverse() : ordered;
 }
 
-/** Шаг масштаба колесом: direction > 0 — крупнее; границы 75–300 (docs/03 §5). */
+/** Шаг масштаба колесом: direction > 0 — крупнее; границы 10–300 (docs/03 §5;
+ * duopulse-318 расширил вниз с 75). */
 export function stepScale(currentPct: number, direction: number): number {
   const stepped = Math.round((currentPct + (direction > 0 ? SCALE_STEP_PCT : -SCALE_STEP_PCT)) / SCALE_STEP_PCT) * SCALE_STEP_PCT;
   return clamp(stepped, SCALE_MIN_PCT, SCALE_MAX_PCT);
@@ -183,10 +207,12 @@ export function visibleRowText(text: string): string {
 
 /** Шаг авто-подгона кегля под потолок плашки (карточка 046): текущий кегль
  * pct даёт высоту plateH при потолке maxH — вернуть кегль в пропорции
- * maxH/plateH. Геометрия плашки em-линейна (паддинг 16px — малая нелинейность),
- * поэтому итерации с замером сходятся за 2–3 шага; ниже клампа читаемости 75%
- * не идём — лучше выйти за долю, чем потерять читаемость. Без переполнения
- * кегль не меняется; некорректная геометрия (≤0) — тоже. */
+ * maxH/plateH. Геометрия плашки em-линейна (поля — в em, duopulse-318),
+ * поэтому итерации с замером сходятся за 2–3 шага; ниже клампа диапазона
+ * (SCALE_MIN_PCT) не идём — пол 10% не выше любого допустимого запрошенного
+ * кегля, подгон никогда не укрупняет плашку (duopulse-318 расширил диапазон
+ * вниз: прежний пол 75% мог оказаться ВЫШЕ запрошенного кегля). Без
+ * переполнения кегль не меняется; некорректная геометрия (≤0) — тоже. */
 export function fitStepPct(plateH: number, maxH: number, pct: number): number {
   if (!(plateH > 0) || !(maxH > 0) || plateH <= maxH) return pct;
   return clamp((pct * maxH) / plateH, SCALE_MIN_PCT, SCALE_MAX_PCT);
@@ -215,11 +241,12 @@ export function plateBackground(opacity: number, plateColor: string): string {
 }
 
 /** Прежний вид подложки конкретной платформы (геометрия гайда 06 §6 и
- * размытие кадра под плашкой): десктоп — паддинг 8×16px, радиус 6px,
- * blur(2px); мобильная ветка — те же в em, без blur (над iframe с видео
- * это перерисовка каждого кадра). */
+ * размытие кадра под плашкой): десктоп — радиус 6px, blur(2px); мобильная
+ * ветка — радиус в em, без blur (над iframe с видео это перерисовка каждого
+ * кадра). Поля — не здесь: общие для платформ и режимов, platePaddingCss
+ * (duopulse-318; прежде десктоп держал в градиенте пиксельные 8×16px — они
+ * не следовали ни кеглю плашки, ни настройке полей). */
 export interface PlateLegacyLook {
-  padding: string;
   borderRadius: string;
   backdropFilter: string;
   /** Размытие в режиме рамки: сильнее прежнего — вшитые в видео титры под
@@ -231,9 +258,10 @@ export interface PlateLegacyLook {
  * вид рамки, одним объектом: plateFrame — сплошной цвет подложки без
  * растворения к краю, обводка им же по кругу (кольцо box-shadow без
  * сдвига: 0.1em кегля, растёт с плашкой, геометрию не меняет), мягкая
- * тень наружу, поля в em (текст не липнет к краю), размытие кадра
- * frameBackdropFilter; выкл — градиент гайда 06 §6 с геометрией legacy,
- * без обводки и тени. */
+ * тень наружу, размытие кадра frameBackdropFilter; выкл — градиент гайда
+ * 06 §6 с геометрией legacy, без обводки и тени; plateEnabled=false (duopulse-318)
+ * — подложки нет вовсе: прозрачный фон без обводки, тени и размытия.
+ * Поля — общие для режимов: platePaddingCss. */
 export interface PlateCss {
   background: string;
   padding: string;
@@ -249,25 +277,59 @@ export interface PlateCss {
  * здесь одним коэффициентом (вшивание в видео повторяет его в ass.rs). */
 export const FRAME_OPACITY_FACTOR = 0.85;
 
+/** Поля подложки «как было» до duopulse-318, em кегля плашки (рамка с
+ * duopulse-316: вертикаль 0.28em, горизонталь 0.65em): 100% настройки
+ * platePaddingPct. */
+const PLATE_PAD_V_EM = 0.28;
+const PLATE_PAD_H_EM = 0.65;
+
+/** Поля подложки (duopulse-318, «на сколько рамка выходит за буквы»):
+ * platePaddingPct — процент от прежних полей (50 — дефолт, «в два раза
+ * ближе к буквам»), в em кегля плашки — следуют размеру и в градиенте, и
+ * в рамке. Три знака после точки без хвостовых нулей (0.14em 0.325em);
+ * клампы и мусор — как mergeStyle (не число — дефолт 50). */
+export function platePaddingCss(platePaddingPct: number): string {
+  const factor =
+    clamp(numOf(platePaddingPct, DEFAULT_SUBTITLE_STYLE.platePaddingPct), 0, PLATE_PADDING_MAX_PCT) / 100;
+  const em = (base: number): string => String(Number((base * factor).toFixed(3)));
+  return `${em(PLATE_PAD_V_EM)}em ${em(PLATE_PAD_H_EM)}em`;
+}
+
 export function plateCss(
-  style: Pick<SubtitleStyle, "plateOpacity" | "plateColor" | "plateFrame">,
+  style: Pick<
+    SubtitleStyle,
+    "plateOpacity" | "plateColor" | "plateFrame" | "plateEnabled" | "platePaddingPct"
+  >,
   legacy: PlateLegacyLook,
 ): PlateCss {
   const color = clampColor(style.plateColor, "#0a0e17");
+  const padding = platePaddingCss(style.platePaddingPct);
+  const borderRadius = style.plateFrame ? "0.6em" : legacy.borderRadius;
+  // Подложка выкл (duopulse-318): нет ни фона, ни обводки с тенью, ни размытия
+  // кадра — в любом режиме; поля держим (текст не сдвигается при переключении).
+  // Нет поля (старый бандл) — как вкл.
+  if (style.plateEnabled === false) {
+    return { background: "none", padding, borderRadius, boxShadow: "", backdropFilter: "none" };
+  }
   if (!style.plateFrame) {
     return {
       background: plateBackground(style.plateOpacity, color),
-      padding: legacy.padding,
-      borderRadius: legacy.borderRadius,
+      padding,
+      borderRadius,
       boxShadow: "",
       backdropFilter: legacy.backdropFilter,
     };
   }
+  // Непрозрачность 0 (duopulse-318: диапазон от нуля) — подложки нет: кольцо
+  // обводки и тень гаснут вместе с фоном, иначе «0%» оставлял контур.
+  const ring = style.plateOpacity > 0;
   return {
     background: hexToRgba(color, style.plateOpacity * FRAME_OPACITY_FACTOR),
-    padding: "0.28em 0.65em",
-    borderRadius: "0.6em",
-    boxShadow: `0 0 0 0.1em ${hexToRgba(color, 1)}, 0 0.12em 0.45em ${hexToRgba(color, 0.55)}`,
+    padding,
+    borderRadius,
+    boxShadow: ring
+      ? `0 0 0 0.1em ${hexToRgba(color, 1)}, 0 0.12em 0.45em ${hexToRgba(color, 0.55)}`
+      : "",
     backdropFilter: legacy.frameBackdropFilter,
   };
 }

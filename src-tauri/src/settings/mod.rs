@@ -29,7 +29,10 @@ use std::path::Path;
 /// Версия схемы settings.json. Несовместимое изменение раздела (переименование
 /// поля без умолчания, смена типа) — шаг миграции + bump здесь.
 /// v3 (duopulse-085): поисковик по умолчанию YouTube → Google.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
+/// v4 (duopulse-318): новые дефолты вида плашки субтитров — кегль 100 → 75%,
+/// непрозрачность подложки 0,78 → 0,55, плотная рамка вкл → выкл (меняются
+/// только прежние дефолты — явно выбранные кегль/непрозрачность не трогаем).
+pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 // ---------------------------------------------------------------------------
 // Корень файла: каноническое чтение/запись ключей
@@ -130,6 +133,34 @@ pub fn migrate(dir: &Path) -> u32 {
                 }
                 version = 3;
             }
+            // v3 → v4 (duopulse-318): новые дефолты вида плашки субтитров.
+            // Как v2 → v3: смену делают только прежним дефолтам — значения,
+            // выбранные пользователем (кегль ≠ 100, непрозрачность ≠ 0,78),
+            // не трогаем. Рамка: «вкл» была дефолтом с 312 и от явного выбора
+            // неотличима — уходит в выкл у всех (хозяин просил рамку по
+            // умолчанию выключенной; кто хочет — включит в настройках).
+            3 => {
+                if let Some(style) = root.get_mut("subtitles").and_then(|s| s.get_mut("style")) {
+                    if style.get("fontScalePct").and_then(|v| v.as_u64()) == Some(100) {
+                        style["fontScalePct"] = serde_json::json!(75);
+                    }
+                    if style.get("plateOpacity").and_then(|v| v.as_f64()) == Some(0.78) {
+                        style["plateOpacity"] = serde_json::json!(0.55);
+                    }
+                    if style.get("plateFrame").and_then(|v| v.as_bool()) == Some(true) {
+                        style["plateFrame"] = serde_json::json!(false);
+                    }
+                    // новых полей в старом файле нет — записываем дефолты явно
+                    // (файл самодокументируем, как шаг v1 → v2 для разделов)
+                    if style.get("plateEnabled").is_none() {
+                        style["plateEnabled"] = serde_json::json!(true);
+                    }
+                    if style.get("platePaddingPct").is_none() {
+                        style["platePaddingPct"] = serde_json::json!(50);
+                    }
+                }
+                version = 4;
+            }
             // Новые миграции — дописывать шаги сюда, поднимая константу выше.
             _ => unreachable!("миграция v{version} не описана"),
         }
@@ -227,7 +258,7 @@ pub fn save_search(dir: &Path, cfg: &SearchConfig) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SubtitlesStyleDefaults {
-    /// Масштаб кегля, % (75–300).
+    /// Масштаб кегля, % (10–300; duopulse-318 — прежде 75–300, дефолт 100).
     pub font_scale_pct: u32,
     /// Гарнитура плашки: Inter | JetBrains Mono | system (карточка 068).
     pub font_family: String,
@@ -235,7 +266,8 @@ pub struct SubtitlesStyleDefaults {
     pub position: String,
     /// Отступ от края видео, % высоты (0–25).
     pub margin_pct: u32,
-    /// Непрозрачность подложки, 0.2–1.
+    /// Непрозрачность подложки, 0–1 (duopulse-318: от нуля, дефолт 0,55;
+    /// прежде 0.2–1, дефолт 0,78).
     pub plate_opacity: f64,
     /// Цвет строки оригинала, hex #rrggbb.
     pub original_color: String,
@@ -251,7 +283,14 @@ pub struct SubtitlesStyleDefaults {
     pub swap_rows: bool,
     /// Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и
     /// обводка по кругу — субтитры заметны на фоне титров в самом видео.
+    /// Дефолт — выкл (duopulse-318).
     pub plate_frame: bool,
+    /// Подложка включена (duopulse-318): выкл — строки без фона, обводки
+    /// плашки и размытия кадра. Дефолт — вкл.
+    pub plate_enabled: bool,
+    /// Поля подложки — насколько рамка выходит за буквы, % прежних полей
+    /// (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).
+    pub plate_padding_pct: u32,
 }
 
 /// hex #rgb/#rrggbb → канонический #rrggbb ( lowercase); прочее — None.
@@ -274,18 +313,20 @@ fn normalize_hex_color(value: &str) -> Option<String> {
 impl Default for SubtitlesStyleDefaults {
     fn default() -> Self {
         Self {
-            font_scale_pct: 100,
+            font_scale_pct: 75,
             font_family: "Inter".into(),
             position: "bottom".into(),
             margin_pct: 6,
-            plate_opacity: 0.78,
+            plate_opacity: 0.55,
             original_color: "#ffffff".into(),
             translation_color: "#bdfe4f".into(),
             muted_color: "#ffffff".into(),
             plate_color: "#0a0e17".into(),
             text_stroke: true,
             swap_rows: false,
-            plate_frame: true,
+            plate_frame: false,
+            plate_enabled: true,
+            plate_padding_pct: 50,
         }
     }
 }
@@ -325,9 +366,10 @@ impl SubtitlesConfig {
         if !crate::subtitles::fonts::is_valid_family(&self.style.font_family) {
             self.style.font_family = "Inter".into();
         }
-        self.style.font_scale_pct = self.style.font_scale_pct.clamp(75, 300);
+        self.style.font_scale_pct = self.style.font_scale_pct.clamp(10, 300);
         self.style.margin_pct = self.style.margin_pct.min(25);
-        self.style.plate_opacity = self.style.plate_opacity.clamp(0.2, 1.0);
+        self.style.plate_opacity = self.style.plate_opacity.clamp(0.0, 1.0);
+        self.style.plate_padding_pct = self.style.plate_padding_pct.min(200);
         let defaults = SubtitlesStyleDefaults::default();
         let fix = |v: String, fallback: &str| {
             normalize_hex_color(&v).unwrap_or_else(|| fallback.to_string())
@@ -511,6 +553,8 @@ pub fn content_defaults_script(dir: &Path) -> String {
                 "textStroke": subs.style.text_stroke,
                 "swapRows": subs.style.swap_rows,
                 "plateFrame": subs.style.plate_frame,
+                "plateEnabled": subs.style.plate_enabled,
+                "platePaddingPct": subs.style.plate_padding_pct,
             },
         },
     });
@@ -861,7 +905,7 @@ mod tests {
         let from = migrate(&dir);
         assert_eq!(from, 1);
         let root = load_root(&dir);
-        assert_eq!(root["settingsVersion"], serde_json::json!(3));
+        assert_eq!(root["settingsVersion"], serde_json::json!(4));
         assert_eq!(root["proxy"]["host"], serde_json::json!(""), "старое живо");
         for key in ["search", "subtitles", "appearance", "privacy"] {
             assert!(root.get(key).is_some(), "раздел {key} появился");
@@ -873,6 +917,10 @@ mod tests {
             "дефолт языка перевода"
         );
         assert!(!load_privacy(&dir).clear_history_on_exit);
+        // v1 → v4: раздел subtitles записан уже НОВЫМИ дефолтами (duopulse-318) —
+        // шаг v4 узнаёт их как чужие прежним дефолтам и не трогает
+        let subs = load_subtitles(&dir);
+        assert_eq!((subs.style.font_scale_pct, subs.style.plate_frame), (75, false));
         // идемпотентность: повторный запуск — no-op (версия не меняется, .bak не растёт)
         assert_eq!(migrate(&dir), SETTINGS_SCHEMA_VERSION);
         let _ = std::fs::remove_dir_all(&dir);
@@ -903,7 +951,7 @@ mod tests {
         assert_eq!(migrate(&dir), 2);
         assert_eq!(load_search(&dir).engine, SearchEngine::Google);
         // идемпотентность: повторный прогон уже мигрированного — no-op
-        assert_eq!(migrate(&dir), 3);
+        assert_eq!(migrate(&dir), SETTINGS_SCHEMA_VERSION);
         assert_eq!(load_search(&dir).engine, SearchEngine::Google);
         // …а явно выбранный движок не трогает
         std::fs::write(
@@ -913,6 +961,53 @@ mod tests {
         .unwrap();
         migrate(&dir);
         assert_eq!(load_search(&dir).engine, SearchEngine::Duckduckgo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_v3_old_plate_defaults_flip_to_new() {
+        // duopulse-318: новые дефолты вида плашки. Профиль эпохи v3 с
+        // материализованными прежними дефолтами (кегль 100, непрозрачность
+        // 0,78, рамка вкл) — миграция переводит их на новые дефолты (75,
+        // 0,55, рамка выкл)…
+        let dir = tmp_dir("migrate-v3");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"settingsVersion":3,"subtitles":{"defaultTranslationLang":"ru","style":{"fontScalePct":100,"fontFamily":"Inter","position":"bottom","marginPct":6,"plateOpacity":0.78,"plateFrame":true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(migrate(&dir), 3);
+        let subs = load_subtitles(&dir);
+        assert_eq!(subs.style.font_scale_pct, 75, "кегль: прежний дефолт → новый");
+        assert_eq!(subs.style.plate_opacity, 0.55, "непрозрачность: прежний дефолт → новый");
+        assert!(!subs.style.plate_frame, "рамка: была вкл → выкл");
+        assert!(subs.style.plate_enabled, "новое поле — дефолт (вкл)");
+        assert_eq!(subs.style.plate_padding_pct, 50, "новое поле — дефолт (50%)");
+        assert_eq!(load_root(&dir)["settingsVersion"], serde_json::json!(4));
+        // новые поля — в файле явно (дефолты), как разделы шага v1 → v2
+        let raw_style = &load_root(&dir)["subtitles"]["style"];
+        assert_eq!(raw_style["plateEnabled"], serde_json::json!(true));
+        assert_eq!(raw_style["platePaddingPct"], serde_json::json!(50));
+        // идемпотентность: повторный прогон уже мигрированного — no-op
+        assert_eq!(migrate(&dir), 4);
+        assert_eq!(load_subtitles(&dir).style.font_scale_pct, 75);
+        // …а явно выбранные кегль и непрозрачность не трогает (рамка — у всех в выкл)
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"settingsVersion":3,"subtitles":{"style":{"fontScalePct":120,"plateOpacity":0.9,"plateFrame":true}}}"#,
+        )
+        .unwrap();
+        migrate(&dir);
+        let style = load_subtitles(&dir).style;
+        assert_eq!((style.font_scale_pct, style.plate_opacity, style.plate_frame), (120, 0.9, false));
+        // профиль без раздела subtitles — шаг не падает, раздел не выдумывает
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"settingsVersion":3,"search":{"engine":"bing"}}"#,
+        )
+        .unwrap();
+        migrate(&dir);
+        assert!(load_root(&dir).get("subtitles").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -959,6 +1054,8 @@ mod tests {
                 text_stroke: false,
                 swap_rows: true,
                 plate_frame: false,
+                plate_enabled: false,
+                plate_padding_pct: 999,
             },
         }
         .normalized();
@@ -981,6 +1078,8 @@ mod tests {
         assert!(!cfg.style.text_stroke);
         assert!(cfg.style.swap_rows, "перестановка строк (duopulse-181) проходит");
         assert!(!cfg.style.plate_frame, "рамка плашки (duopulse-312) проходит");
+        assert!(!cfg.style.plate_enabled, "подложка (duopulse-318) проходит");
+        assert_eq!(cfg.style.plate_padding_pct, 200, "кламп полей подложки (duopulse-318)");
         // неизвестная позиция и пустой язык — к дефолтам
         let cfg = SubtitlesConfig {
             default_translation_lang: String::new(),
@@ -992,6 +1091,27 @@ mod tests {
         .normalized();
         assert_eq!(cfg.default_translation_lang, "ru");
         assert_eq!(cfg.style.position, "bottom");
+        // duopulse-318: нижние границы — кегль от 10%, непрозрачность от 0, поля от 0
+        let low = SubtitlesConfig {
+            style: SubtitlesStyleDefaults {
+                font_scale_pct: 3,
+                plate_opacity: -0.5,
+                plate_padding_pct: 0,
+                ..SubtitlesStyleDefaults::default()
+            },
+            ..SubtitlesConfig::default()
+        }
+        .normalized();
+        assert_eq!(low.style.font_scale_pct, 10, "кегль от 10% (прежде пол 75)");
+        assert_eq!(low.style.plate_opacity, 0.0, "непрозрачность от 0 (прежде пол 0,2)");
+        assert_eq!(low.style.plate_padding_pct, 0, "поля от 0");
+        // дефолт (duopulse-318): кегль 75%, непрозрачность 0,55, рамка выкл,
+        // подложка вкл, поля 50%
+        let d = SubtitlesStyleDefaults::default();
+        assert_eq!(
+            (d.font_scale_pct, d.plate_opacity, d.plate_frame, d.plate_enabled, d.plate_padding_pct),
+            (75, 0.55, false, true, 50)
+        );
 
         let dir = tmp_dir("subs");
         save_subtitles(&dir, &cfg).unwrap();
@@ -1018,6 +1138,10 @@ mod tests {
         assert_eq!(cfg.style.translation_color, "#bdfe4f");
         assert_eq!(cfg.style.plate_color, "#0a0e17");
         assert!(cfg.style.text_stroke);
+        // duopulse-318: файл без полей подложки/рамки — новые дефолты
+        assert!(cfg.style.plate_enabled, "подложка по умолчанию включена");
+        assert_eq!(cfg.style.plate_padding_pct, 50, "поля по умолчанию 50%");
+        assert!(!cfg.style.plate_frame, "рамка по умолчанию выключена");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1084,6 +1208,8 @@ mod tests {
                     text_stroke: false,
                     swap_rows: true,
                     plate_frame: false,
+                    plate_enabled: false,
+                    plate_padding_pct: 160,
                 },
             },
         )
@@ -1100,6 +1226,8 @@ mod tests {
         assert_eq!(parsed["audio"]["gains"]["backRight"], 100);
         assert_eq!(parsed["subtitles"]["style"]["swapRows"], true, "duopulse-181");
         assert_eq!(parsed["subtitles"]["style"]["plateFrame"], false, "duopulse-312");
+        assert_eq!(parsed["subtitles"]["style"]["plateEnabled"], false, "duopulse-318");
+        assert_eq!(parsed["subtitles"]["style"]["platePaddingPct"], 160, "duopulse-318");
         // duopulse-128: без переключений lastEnabled нет (null — прежнее
         // поведение новых окон); после сохранения — в литерале и чтении.
         assert!(parsed["subtitles"]["lastEnabled"].is_null());

@@ -533,6 +533,7 @@ fn build_duo_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, 
     )?)?;
     // duopulse-312: рамка вокруг строк — сплошной фон и обводка по кругу,
     // субтитры заметны на фоне титров в самом видео.
+    // Нет поля (старый бандл) — дефолт вида: выкл (duopulse-318).
     append(&check(
         app,
         "duo:frame",
@@ -540,7 +541,7 @@ fn build_duo_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, 
         style
             .get("plateFrame")
             .and_then(Value::as_bool)
-            .unwrap_or(true),
+            .unwrap_or(false),
     )?)?;
     let position = style
         .get("position")

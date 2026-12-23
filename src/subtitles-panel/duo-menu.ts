@@ -123,7 +123,7 @@ export function buildDuoMenuPayload(state: DuoMenuState, defaultTranslationLang:
       fontScalePct: state.style.fontScalePct,
       look: look?.id ?? null,
       swapRows: state.style.swapRows ?? false,
-      plateFrame: state.style.plateFrame ?? true,
+      plateFrame: state.style.plateFrame ?? false,
       fontFamily: state.style.fontFamily,
       originalColor: state.style.originalColor,
       translationColor: state.style.translationColor,

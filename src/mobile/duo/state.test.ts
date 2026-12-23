@@ -24,12 +24,12 @@ function memStorage(): Pick<Storage, "getItem" | "setItem"> & { map: Map<string,
 }
 
 describe("duo mobile settings", () => {
-  it("дефолты: включён по умолчанию (duo-196 «показ включён»), перевод — авто (правило дуо), кегль 100, низ, без сдвига", () => {
+  it("дефолты: включён по умолчанию (duo-196 «показ включён»), перевод — авто (правило дуо), кегль 75% (duopulse-318), низ, без сдвига", () => {
     const d = defaultDuoSettings();
     expect(d.enabled).toBe(true);
     expect(d.translation).toBe(AUTO_TRANSLATION);
     expect(d.originalId).toBeNull();
-    expect(d.fontScalePct).toBe(100);
+    expect(d.fontScalePct).toBe(75);
     expect(d.position).toBe("bottom");
     expect(d.offsetMs).toBe(0);
   });
@@ -49,7 +49,8 @@ describe("duo mobile settings", () => {
     expect(n.fontScalePct).toBe(300);
     expect(n.position).toBe("bottom");
     expect(n.offsetMs).toBe(-10000);
-    expect(normalizeSettings({ fontScalePct: 10 }).fontScalePct).toBe(75);
+    expect(normalizeSettings({ fontScalePct: 10 }).fontScalePct).toBe(10); // от 10% — duopulse-318
+    expect(normalizeSettings({ fontScalePct: 3 }).fontScalePct).toBe(10);
     expect(normalizeSettings(null)).toEqual(defaultDuoSettings());
   });
 

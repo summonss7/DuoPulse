@@ -889,6 +889,12 @@ pub struct SubtitlesStylePatch {
     /// Замкнутая рамка вокруг строк плашки (duopulse-312).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plate_frame: Option<bool>,
+    /// Подложка включена (duopulse-318).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plate_enabled: Option<bool>,
+    /// Поля подложки, % прежних полей (0–200; duopulse-318).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plate_padding_pct: Option<u32>,
 }
 
 /// subtitles.set_style: стиль плашки активной вкладки (размер/позиция
@@ -2612,6 +2618,8 @@ fn settings_apply(
                     "textStroke": s.text_stroke,
                     "swapRows": s.swap_rows,
                     "plateFrame": s.plate_frame,
+                    "plateEnabled": s.plate_enabled,
+                    "platePaddingPct": s.plate_padding_pct,
                 }
             }),
         );

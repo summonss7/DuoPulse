@@ -5,12 +5,14 @@
 // content/overlay/style.ts), сами пресеты живут в chrome-слое.
 //
 // Пресеты обязаны читаться на светлом видео (задача): у всех включена
-// обводка, заметная непрозрачность подложки и рамка вокруг строк
-// (duopulse-312); «фирменный» — дефолт DEFAULT_SUBTITLE_STYLE (градиент
-// гайда 06 §6 остаётся при выключенной рамке). Метки — через t() (i18n,
-// карточка duopulse-137): в ru исходник, тесты остаются зелёными.
+// обводка, заметная непрозрачность подложки и сама подложка; «Ч/б контраст»
+// и «Жёлтый TV» — с рамкой вокруг строк (duopulse-312), «фирменный» — дефолт
+// DEFAULT_SUBTITLE_STYLE: градиент гайда 06 §6, непрозрачность 0,55, рамка
+// выкл (duopulse-318). Метки — через t() (i18n, карточка duopulse-137): в ru
+// исходник, тесты остаются зелёными.
 
 import { t } from "../i18n";
+
 
 /** Поля стиля, задаваемые пресетом вида (геометрию — размер/позицию/отступ —
  *  пресет не трогает: это отдельные настройки). */
@@ -22,6 +24,9 @@ export interface LookPatch {
   textStroke: boolean;
   plateOpacity: number;
   plateFrame: boolean;
+  /** Подложка (duopulse-318): пресет всегда с подложкой; поля подложки
+   *  (platePaddingPct) пресет не задаёт — это отдельная настройка. */
+  plateEnabled: boolean;
 }
 
 export interface LookPreset {
@@ -40,8 +45,9 @@ export const LOOK_PRESETS: readonly LookPreset[] = [
       mutedColor: "#ffffff",
       plateColor: "#0a0e17",
       textStroke: true,
-      plateOpacity: 0.78,
-      plateFrame: true,
+      plateOpacity: 0.55,
+      plateFrame: false,
+      plateEnabled: true,
     },
   },
   {
@@ -55,6 +61,7 @@ export const LOOK_PRESETS: readonly LookPreset[] = [
       textStroke: true,
       plateOpacity: 0.9,
       plateFrame: true,
+      plateEnabled: true,
     },
   },
   {
@@ -68,6 +75,7 @@ export const LOOK_PRESETS: readonly LookPreset[] = [
       textStroke: true,
       plateOpacity: 0.85,
       plateFrame: true,
+      plateEnabled: true,
     },
   },
 ];
@@ -80,13 +88,17 @@ export interface LookSource {
   plateColor: string;
   textStroke: boolean;
   plateOpacity: number;
-  /** Рамка вокруг строк (duopulse-312); нет поля (старый бандл) — как вкл. */
+  /** Рамка вокруг строк (duopulse-312); нет поля (старый бандл) — как выкл
+   *  (дефолт duopulse-318). */
   plateFrame?: boolean;
+  /** Подложка (duopulse-318); нет поля (старый бандл) — как вкл. */
+  plateEnabled?: boolean;
 }
 
-/** Пресет, чьи значения вид совпадает со стилем (все 7 полей патча); null —
+/** Пресет, чьи значения вид совпадает со стилем (все 8 полей патча); null —
  *  пользовательские цвета («Свои»). Прозрачность входит в сравнение: крутили
- *  её отдельно — пресет честно слетает. */
+ *  её отдельно — пресет честно слетает. Поля подложки (platePaddingPct)
+ *  пресет не задаёт — в сравнении не участвуют. */
 export function matchLookPreset(style: LookSource): LookPreset | null {
   for (const p of LOOK_PRESETS) {
     const q = p.patch;
@@ -97,7 +109,8 @@ export function matchLookPreset(style: LookSource): LookPreset | null {
       style.plateColor === q.plateColor &&
       style.textStroke === q.textStroke &&
       Math.abs(style.plateOpacity - q.plateOpacity) < 0.001 &&
-      (style.plateFrame ?? true) === q.plateFrame
+      (style.plateFrame ?? false) === q.plateFrame &&
+      (style.plateEnabled ?? true) === q.plateEnabled
     ) {
       return p;
     }

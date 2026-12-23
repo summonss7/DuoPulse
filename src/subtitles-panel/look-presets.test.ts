@@ -9,7 +9,9 @@ const styleOf = (patch: Partial<LookSource>): LookSource => ({
   mutedColor: "#ffffff",
   plateColor: "#0a0e17",
   textStroke: true,
-  plateOpacity: 0.78,
+  plateOpacity: 0.55,
+  plateFrame: false,
+  plateEnabled: true,
   ...patch,
 });
 
@@ -19,10 +21,11 @@ describe("LOOK_PRESETS — пресеты вида (карточка 059)", () =
     expect(LOOK_PRESETS.map((p) => p.label)).toEqual(["Фирменный", "Ч/б контраст", "Жёлтый TV"]);
   });
 
-  it("все пресеты читаемы: обводка включена, подложка непрозрачнее 0,7", () => {
+  it("все пресеты читаемы: обводка включена, подложка включена; контрастные — непрозрачнее 0,7, фирменный — дефолт 0,55", () => {
     for (const p of LOOK_PRESETS) {
       expect(p.patch.textStroke, p.id).toBe(true);
-      expect(p.patch.plateOpacity, p.id).toBeGreaterThanOrEqual(0.7);
+      expect(p.patch.plateEnabled, p.id).toBe(true);
+      expect(p.patch.plateOpacity, p.id).toBeGreaterThanOrEqual(p.id === "brand" ? 0.5 : 0.7);
     }
   });
 
@@ -52,11 +55,15 @@ describe("matchLookPreset — активный пресет по текущем�
     expect(matchLookPreset(styleOf({ plateOpacity: 0.5 }))).toBeNull();
   });
 
-  it("рамка вокруг строк (duopulse-312): пресеты — с рамкой, снятая — «Свои»", () => {
-    for (const p of LOOK_PRESETS) expect(p.patch.plateFrame, p.id).toBe(true);
-    expect(matchLookPreset(styleOf({ plateFrame: false }))).toBeNull();
-    // стиль без поля (старый бандл) — как дефолт: рамка вкл, «фирменный» матчится
-    expect(matchLookPreset(styleOf({}))?.id).toBe("brand");
+  it("рамка вокруг строк (duopulse-312; дефолт выкл — duopulse-318): контрастные пресеты — с рамкой, фирменный — без", () => {
+    for (const p of LOOK_PRESETS) expect(p.patch.plateFrame, p.id).toBe(p.id !== "brand");
+    expect(matchLookPreset({ ...styleOf({}), plateFrame: true })).toBeNull();
+    // стиль без полей (старый бандл) — рамка как выкл (дефолт 318), подложка как
+    // вкл: «фирменный» матчится
+    const { plateFrame: _frame, plateEnabled: _plate, ...noFields } = styleOf({});
+    expect(matchLookPreset(noFields)?.id).toBe("brand");
+    // подложка выкл — не «фирменный» (пресет её включает)
+    expect(matchLookPreset(styleOf({ plateEnabled: false }))).toBeNull();
   });
 
   it("регистр hex — как приходит из панели (input.color всегда lowercase)", () => {

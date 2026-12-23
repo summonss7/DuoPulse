@@ -32,6 +32,7 @@ import type {
 } from "../bridge/gen/types";
 import { t, uiLang, setUiLang, UI_LANGS, type UiLang } from "../i18n";
 import { LOOK_PRESETS, matchLookPreset, type LookSource } from "../subtitles-panel/look-presets";
+import { CLOUD_LANGS } from "../subtitles-panel/cloud-langs";
 
 const err = (e: unknown): void => console.error("settings-page:", e);
 
@@ -50,6 +51,8 @@ interface SubtitlesForm {
   textStroke: boolean;
   swapRows: boolean;
   plateFrame: boolean;
+  plateEnabled: boolean;
+  platePaddingPct: number;
 }
 
 const el = (tag: string, cls?: string): HTMLElement => {
@@ -160,15 +163,35 @@ export function initSettingsPage(): void {
     t("Субтитры"),
     t("Применяются к новым вкладкам: Alt+D на свежем видео собирает «оригинал + выбранный язык», плашка — в заданном стиле."),
   );
-  const langInput = document.createElement("input");
-  langInput.type = "text";
-  langInput.placeholder = "ru";
-  langInput.spellcheck = false;
-  langInput.maxLength = 8;
-  langInput.className = "set-lang";
+  // Язык перевода по умолчанию — выпадающий список (duopulse-318, «не знаю,
+  // какие именно там есть доступные»): те же языки, что нативное меню
+  // «Перевод по умолчанию» (CLOUD_LANGS — общее подмножество пар
+  // DeepL/Google/Libre). Сохранённый код вне списка не теряется — он
+  // добавляется пунктом «свой код».
+  const defLangSel = document.createElement("select");
+  /** Пересобрать список: CLOUD_LANGS + сохранённый код вне списка. */
+  const fillDefLangSel = (current: string): void => {
+    defLangSel.textContent = "";
+    const codes = CLOUD_LANGS.map((l) => l.code);
+    for (const l of CLOUD_LANGS) {
+      const opt = document.createElement("option");
+      opt.value = l.code;
+      opt.textContent = `${l.name} (${l.code})`;
+      defLangSel.append(opt);
+    }
+    const own = current.trim().toLowerCase();
+    if (own && !codes.includes(own)) {
+      const opt = document.createElement("option");
+      opt.value = own;
+      opt.textContent = t("Свой код: {code}", { code: own });
+      defLangSel.append(opt);
+    }
+    defLangSel.value = own || "ru";
+  };
+  // Размер плашки: 10–300% (duopulse-318 расширил вниз с 75; дефолт 75).
   const scale = document.createElement("input");
   scale.type = "range";
-  scale.min = "75";
+  scale.min = "10";
   scale.max = "300";
   scale.step = "5";
   const scaleVal = el("span", "set-range-val");
@@ -195,11 +218,32 @@ export function initSettingsPage(): void {
   margin.addEventListener("input", () => (marginVal.textContent = pct(Number(margin.value))));
   const opacity = document.createElement("input");
   opacity.type = "range";
-  opacity.min = "0.2";
+  opacity.min = "0";
   opacity.max = "1";
   opacity.step = "0.05";
   const opacityVal = el("span", "set-range-val");
   opacity.addEventListener("input", () => (opacityVal.textContent = pct(Number(opacity.value) * 100)));
+  // Поля подложки (duopulse-318, «на сколько рамка выходит за буквы»): процент
+  // от прежних полей — 100% как было, дефолт 50 («в два раза ближе к буквам»).
+  const padding = document.createElement("input");
+  padding.type = "range";
+  padding.min = "0";
+  padding.max = "200";
+  padding.step = "5";
+  const paddingVal = el("span", "set-range-val");
+  padding.addEventListener("input", () => (paddingVal.textContent = pct(Number(padding.value))));
+  // Подложка (duopulse-318): выкл — строки без фона, обводки плашки и размытия
+  // кадра; непрозрачность и поля при этом недоступны (их не видно). Дефолт — вкл.
+  const plateCheck = document.createElement("input");
+  plateCheck.type = "checkbox";
+  plateCheck.checked = true;
+  const plateLabel = el("label", "set-check");
+  plateLabel.append(plateCheck, Object.assign(el("span"), { textContent: t(" Подложка за строками (фон и размытие кадра)") }));
+  const syncPlateControls = (): void => {
+    opacity.disabled = !plateCheck.checked;
+    padding.disabled = !plateCheck.checked;
+  };
+  plateCheck.addEventListener("change", syncPlateControls);
   const posSeg = el("div", "set-seg");
   const posBottom = document.createElement("button");
   posBottom.type = "button";
@@ -235,7 +279,7 @@ export function initSettingsPage(): void {
   // прежний градиент подложки.
   const frameCheck = document.createElement("input");
   frameCheck.type = "checkbox";
-  frameCheck.checked = true;
+  frameCheck.checked = false;
   const frameLabel = el("label", "set-check");
   frameLabel.append(frameCheck, Object.assign(el("span"), { textContent: t(" Плотная рамка вокруг субтитров (на фоне титров и надписей в кадре)") }));
   // Порядок строк (duopulse-181): перевод выше оригинала; быстрая кнопка —
@@ -252,6 +296,7 @@ export function initSettingsPage(): void {
     textStroke: strokeCheck.checked,
     plateOpacity: Number(opacity.value),
     plateFrame: frameCheck.checked,
+    plateEnabled: plateCheck.checked,
   });
   const lookSeg = el("div", "set-look-chips");
   const lookChips: Record<string, HTMLButtonElement> = {};
@@ -268,6 +313,8 @@ export function initSettingsPage(): void {
       opacity.value = String(p.patch.plateOpacity);
       opacityVal.textContent = pct(p.patch.plateOpacity * 100);
       frameCheck.checked = p.patch.plateFrame;
+      plateCheck.checked = p.patch.plateEnabled;
+      syncPlateControls();
       markLookChip();
     });
     lookSeg.append(chip);
@@ -281,6 +328,7 @@ export function initSettingsPage(): void {
   for (const input of Object.values(lookColors)) input.addEventListener("input", markLookChip);
   strokeCheck.addEventListener("change", markLookChip);
   frameCheck.addEventListener("change", markLookChip);
+  plateCheck.addEventListener("change", markLookChip);
   opacity.addEventListener("input", markLookChip);
 
   const subsStatus = el("div", "set-status");
@@ -289,12 +337,14 @@ export function initSettingsPage(): void {
   subsSave.className = "primary";
   subsSave.textContent = t("Сохранить");
   subs.body.append(
-    field(t("Язык перевода по умолчанию"), langInput, t("код из 2–3 букв (ru, es, pt-br)")),
+    field(t("Язык перевода по умолчанию"), defLangSel, t("язык второй строки набора по Alt+D")),
     field(t("Размер плашки"), scale),
     field(t("Гарнитура плашки"), fontSel, t("фирменные с кириллицей или системная")),
     field(t("Позиция плашки"), posSeg),
     field(t("Отступ от края видео"), margin),
+    plateLabel,
     field(t("Непрозрачность подложки"), opacity),
+    field(t("Поля подложки"), padding, t("насколько подложка выходит за буквы: 100% — прежние поля")),
     lookSeg,
     field(t("Цвет оригинала"), lookColors.originalColor),
     field(t("Цвет перевода"), lookColors.translationColor),
@@ -310,15 +360,18 @@ export function initSettingsPage(): void {
   scale.parentElement?.append(scaleVal);
   margin.parentElement?.append(marginVal);
   opacity.parentElement?.append(opacityVal);
+  padding.after(paddingVal); // значение — сразу за слайдером, до подсказки (flex-строка поля)
 
   const subsForm = (): SubtitlesForm => ({
-    lang: langInput.value.trim(),
+    lang: defLangSel.value,
     fontScalePct: Number(scale.value),
     fontFamily: fontSel.value,
     position: posTop.classList.contains("on") ? "top" : "bottom",
     marginPct: Number(margin.value),
     ...lookForm(),
     plateFrame: frameCheck.checked,
+    plateEnabled: plateCheck.checked,
+    platePaddingPct: Number(padding.value),
     swapRows: swapCheck.checked,
   });
   subsSave.addEventListener("click", () => {
@@ -344,6 +397,8 @@ export function initSettingsPage(): void {
             textStroke: form.textStroke,
             swapRows: form.swapRows,
             plateFrame: form.plateFrame,
+            plateEnabled: form.plateEnabled,
+            platePaddingPct: form.platePaddingPct,
           },
         },
       })
@@ -1692,21 +1747,25 @@ export function initSettingsPage(): void {
       engineSel.value = all.search.engine ?? "youtube";
       // serde-default поля опциональны в TS-схеме — дефолты разделов
       const st = all.subtitles.style ?? {};
-      langInput.value = all.subtitles.defaultTranslationLang ?? "ru";
-      scale.value = String(st.fontScalePct ?? 100);
-      scaleVal.textContent = pct(st.fontScalePct ?? 100);
+      fillDefLangSel(all.subtitles.defaultTranslationLang ?? "ru");
+      scale.value = String(st.fontScalePct ?? 75);
+      scaleVal.textContent = pct(st.fontScalePct ?? 75);
       fontSel.value = st.fontFamily ?? "Inter";
       segSet(st.position ?? "bottom");
       margin.value = String(st.marginPct ?? 6);
       marginVal.textContent = pct(st.marginPct ?? 6);
-      opacity.value = String(st.plateOpacity ?? 0.78);
-      opacityVal.textContent = pct((st.plateOpacity ?? 0.78) * 100);
+      opacity.value = String(st.plateOpacity ?? 0.55);
+      opacityVal.textContent = pct((st.plateOpacity ?? 0.55) * 100);
+      padding.value = String(st.platePaddingPct ?? 50);
+      paddingVal.textContent = pct(st.platePaddingPct ?? 50);
+      plateCheck.checked = st.plateEnabled ?? true;
+      syncPlateControls();
       lookColors.originalColor.value = st.originalColor ?? "#ffffff";
       lookColors.translationColor.value = st.translationColor ?? "#bdfe4f";
       lookColors.mutedColor.value = st.mutedColor ?? "#ffffff";
       lookColors.plateColor.value = st.plateColor ?? "#0a0e17";
       strokeCheck.checked = st.textStroke ?? true;
-      frameCheck.checked = st.plateFrame ?? true;
+      frameCheck.checked = st.plateFrame ?? false;
       swapCheck.checked = st.swapRows ?? false;
       markLookChip();
       clearHist.checked = all.privacy.clearHistoryOnExit ?? false;

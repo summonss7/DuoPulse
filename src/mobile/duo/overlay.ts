@@ -17,11 +17,11 @@ import {
   type PlateLegacyLook,
 } from "../../../content/overlay/style";
 
-/** Прежний вид мобильной плашки — как класс .m-duo-plate (поля/радиус в
- * em); размытие кадра не включаем: над embed-iframe с видео это
- * перерисовка каждого кадра на телефоне. */
+/** Прежний вид мобильной плашки — как класс .m-duo-plate (радиус в em);
+ * размытие кадра не включаем: над embed-iframe с видео это перерисовка
+ * каждого кадра на телефоне. Поля — platePaddingCss стиля (duopulse-318:
+ * прежде 0.5em 1em, теперь настройка platePaddingPct, дефолт 50%). */
 const PLATE_LOOK: PlateLegacyLook = {
-  padding: "0.5em 1em",
   borderRadius: "0.5em",
   backdropFilter: "none",
   frameBackdropFilter: "none",
@@ -49,7 +49,7 @@ export class DuoOverlay {
     this.style = mobilePlateStyle(s);
     this.root.dataset.position = this.style.position;
     // Вид подложки (duopulse-312, паритет десктопа): мобильный вид фиксирован
-    // дефолтом стиля — замкнутая рамка вокруг строк.
+    // дефолтом стиля — градиент подложки (рамка по умолчанию выкл, duopulse-318).
     const look = plateCss(this.style, PLATE_LOOK);
     const ps = this.plate.style;
     ps.background = look.background;

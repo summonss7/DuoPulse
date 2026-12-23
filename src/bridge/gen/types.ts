@@ -1346,7 +1346,7 @@ export interface SubtitlesStyleDefaults {
    */
   fontFamily?: string;
   /**
-   * Масштаб кегля, % (75–300).
+   * Масштаб кегля, % (10–300; duopulse-318 — прежде 75–300, дефолт 100).
    */
   fontScalePct?: number;
   /**
@@ -1366,13 +1366,21 @@ export interface SubtitlesStyleDefaults {
    */
   plateColor?: string;
   /**
-   * Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.
+   * Подложка включена (duopulse-318): выкл — строки без фона, обводки плашки и размытия кадра. Дефолт — вкл.
+   */
+  plateEnabled?: boolean;
+  /**
+   * Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео. Дефолт — выкл (duopulse-318).
    */
   plateFrame?: boolean;
   /**
-   * Непрозрачность подложки, 0.2–1.
+   * Непрозрачность подложки, 0–1 (duopulse-318: от нуля, дефолт 0,55; прежде 0.2–1, дефолт 0,78).
    */
   plateOpacity?: number;
+  /**
+   * Поля подложки — насколько рамка выходит за буквы, % прежних полей (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).
+   */
+  platePaddingPct?: number;
   /**
    * Позиция плашки: bottom|top.
    */
@@ -1658,7 +1666,7 @@ export interface SubtitlesStyleInfo {
    */
   fontFamily: string;
   /**
-   * Масштаб кегля, %: 75–300 (docs/03 §5).
+   * Масштаб кегля, %: 10–300 (docs/03 §5; duopulse-318 — прежде 75–300).
    */
   fontScalePct: number;
   /**
@@ -1678,13 +1686,21 @@ export interface SubtitlesStyleInfo {
    */
   plateColor: string;
   /**
-   * Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.
+   * Подложка включена (duopulse-318): выкл — строки без фона и размытия.
+   */
+  plateEnabled: boolean;
+  /**
+   * Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео. Дефолт — выкл (duopulse-318).
    */
   plateFrame: boolean;
   /**
-   * Непрозрачность подложки, 0–1 (гайд 06 §6).
+   * Непрозрачность подложки, 0–1 (duopulse-318: от 0, дефолт 0,55; гайд 06 §6: 0,78).
    */
   plateOpacity: number;
+  /**
+   * Поля подложки — насколько рамка выходит за буквы, % прежних полей (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).
+   */
+  platePaddingPct: number;
   /**
    * bottom | top.
    */
@@ -1789,10 +1805,18 @@ export interface SubtitlesStylePatch {
   originalColor?: string | null;
   plateColor?: string | null;
   /**
+   * Подложка включена (duopulse-318).
+   */
+  plateEnabled?: boolean | null;
+  /**
    * Замкнутая рамка вокруг строк плашки (duopulse-312).
    */
   plateFrame?: boolean | null;
   plateOpacity?: number | null;
+  /**
+   * Поля подложки, % прежних полей (0–200; duopulse-318).
+   */
+  platePaddingPct?: number | null;
   position?: string | null;
   /**
    * Перевернуть порядок строк: перевод выше оригинала (duopulse-181).

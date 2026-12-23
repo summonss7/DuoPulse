@@ -109,18 +109,20 @@ const state: DuoState = {
   translations: [],
   offsetMs: 0,
   style: {
-    fontScalePct: 100,
+    fontScalePct: 75,
     fontFamily: "Inter",
     position: "bottom",
     marginPct: 6,
-    plateOpacity: 0.78,
+    plateOpacity: 0.55,
     originalColor: "#ffffff",
     translationColor: "#bdfe4f",
     mutedColor: "#ffffff",
     plateColor: "#0a0e17",
     textStroke: true,
     swapRows: false,
-    plateFrame: true,
+    plateFrame: false,
+    plateEnabled: true,
+    platePaddingPct: 50,
   },
 };
 
@@ -429,7 +431,7 @@ function renderLook(): void {
   (document.getElementById("duoColorMuted") as HTMLInputElement).value = state.style.mutedColor;
   (document.getElementById("duoColorPlate") as HTMLInputElement).value = state.style.plateColor;
   (document.getElementById("duoStroke") as HTMLInputElement).checked = state.style.textStroke;
-  (document.getElementById("duoFrame") as HTMLInputElement).checked = state.style.plateFrame ?? true;
+  (document.getElementById("duoFrame") as HTMLInputElement).checked = state.style.plateFrame ?? false;
 }
 
 function render(): void {
@@ -608,7 +610,7 @@ const runMenuAction = (a: Record<string, unknown>): void => {
   }
   // duopulse-312: рамка вокруг строк — сплошной плотный фон и обводка по кругу.
   if (act === "frame") {
-    void bridge.subtitles.setStyle({ style: { plateFrame: !(state.style.plateFrame ?? true) } }).catch(err);
+    void bridge.subtitles.setStyle({ style: { plateFrame: !(state.style.plateFrame ?? false) } }).catch(err);
     return;
   }
   if (act === "font") {

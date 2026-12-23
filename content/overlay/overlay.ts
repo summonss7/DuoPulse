@@ -8,7 +8,7 @@
 // появление/исчезание плашки (docs/03 §5). Текст только через textContent.
 //
 // Размер колесом мыши (docs/03 §5, §8): колесо над плашкой — кегль ±10%
-// (75–300%, общий для всех строк), Shift+колесо — сдвиг синхронизации
+// (10–300%, общий для всех строк — duopulse-318 расширил вниз с 75), Shift+колесо — сдвиг синхронизации
 // (колбэк в движок). Плашка не перехватывает события мыши (pointer-events:
 // none): попадание колесом считается геометрически, клики по плееру проходят.
 //
@@ -43,9 +43,9 @@ const OVERLAY_ATTR = "data-duopulse-subtitles";
 const TEXT_STROKE = "2px rgba(5,8,12,0.85)";
 /** Прежний вид подложки десктопа (гайд 06 §6) и размытие кадра под плашкой:
  * градиент — blur(2px), рамка (duopulse-312) — blur(6px): вшитые в видео
- * титры и надписи под строками размываются в пятно. */
+ * титры и надписи под строками размываются в пятно. Поля — platePaddingCss
+ * стиля (duopulse-318; прежде пиксельные 8×16px — не следовали кеглю). */
 const PLATE_LOOK: PlateLegacyLook = {
-  padding: "8px 16px",
   borderRadius: "6px",
   backdropFilter: "blur(2px)",
   frameBackdropFilter: "blur(6px)",
@@ -299,8 +299,8 @@ export class SubtitlesOverlay {
 
   private applyPlateStyle(): void {
     if (!this.plate) return;
-    // Вид подложки по режиму фона (duopulse-312): рамка по умолчанию,
-    // градиент гайда 06 §6 — plateFrame=false.
+    // Вид подложки по режиму фона (duopulse-312) и включателю plateEnabled
+    // (duopulse-318): градиент гайда 06 §6 по умолчанию, рамка — plateFrame=true.
     const look = plateCss(this.style, PLATE_LOOK);
     for (const p of [this.plate, this.topPlate]) {
       if (!p) continue;

@@ -236,23 +236,31 @@ pub struct AssStyle {
     pub margin_pct: f64,
     /// Тёмная обводка строк (без рамки — Outline; в рамке коробка заменяет).
     pub text_stroke: bool,
-    /// Масштаб кегля, % (75–300, колесо/панель плашки).
+    /// Масштаб кегля, % (10–300, колесо/панель плашки; duopulse-318).
     pub font_scale_pct: f64,
+    /// Подложка включена (duopulse-318): выкл — без коробки рамки, только
+    /// обводка строк.
+    pub plate_enabled: bool,
+    /// Поля подложки, % прежних (0–200; duopulse-318, дефолт 50) —
+    /// масштабирует Outline коробки рамки.
+    pub plate_padding_pct: f64,
 }
 
 impl Default for AssStyle {
     fn default() -> Self {
         Self {
-            plate_frame: true,
+            plate_frame: false,
             plate_color: "#0a0e17".into(),
-            plate_opacity: 0.78,
+            plate_opacity: 0.55,
             original_color: "#ffffff".into(),
             translation_color: "#bdfe4f".into(),
             muted_color: "#ffffff".into(),
             position: "bottom".into(),
             margin_pct: 6.0,
             text_stroke: true,
-            font_scale_pct: 100.0,
+            font_scale_pct: 75.0,
+            plate_enabled: true,
+            plate_padding_pct: 50.0,
         }
     }
 }
@@ -294,8 +302,14 @@ impl AssStyle {
             font_scale_pct: v
                 .get("fontScalePct")
                 .and_then(|x| x.as_f64())
-                .filter(|x| (75.0..=300.0).contains(x))
+                .filter(|x| (SCALE_MIN_PCT..=SCALE_MAX_PCT).contains(x))
                 .unwrap_or(d.font_scale_pct),
+            plate_enabled: v.get("plateEnabled").and_then(|x| x.as_bool()).unwrap_or(d.plate_enabled),
+            plate_padding_pct: v
+                .get("platePaddingPct")
+                .and_then(|x| x.as_f64())
+                .filter(|x| (0.0..=PLATE_PADDING_MAX_PCT).contains(x))
+                .unwrap_or(d.plate_padding_pct),
         }
     }
 }
@@ -341,6 +355,13 @@ fn ass_color(hex: &str, alpha: f64) -> String {
 /// plateCss плашки (content/overlay/style.ts FRAME_OPACITY_FACTOR) —
 /// сплошная коробка на 15% прозрачнее градиента при том же plateOpacity.
 const FRAME_OPACITY_FACTOR: f64 = 0.85;
+
+/// Границы кегля и полей подложки — как в content/overlay/style.ts
+/// (SCALE_MIN_PCT/SCALE_MAX_PCT/PLATE_PADDING_MAX_PCT; duopulse-318: кегль
+/// от 10%, поля 0–200%).
+const SCALE_MIN_PCT: f64 = 10.0;
+const SCALE_MAX_PCT: f64 = 300.0;
+const PLATE_PADDING_MAX_PCT: f64 = 200.0;
 
 /// Кегли строк канвы PlayResY=1080 (гайд 06 §6: оригинал 100%, перевод 85%,
 /// далее 75%): 54 px ≈ кегль плашки в полный кадр, дальше — пропорции.
@@ -418,7 +439,7 @@ fn escape_ass_text(text: &str) -> String {
 /// 75% кегля с прозрачностью 25%. Цвета и масштаб — настройки плашки
 /// (duopulse-316: в кадре то же, что при просмотре). Override-блок строки.
 fn row_override(index: usize, style: &AssStyle) -> String {
-    let scale = style.font_scale_pct.clamp(75.0, 300.0) / 100.0;
+    let scale = style.font_scale_pct.clamp(SCALE_MIN_PCT, SCALE_MAX_PCT) / 100.0;
     let fs = |base: f64| (base * scale).round() as i64;
     // ASS-цвета &HAABBGGRR: лайм #bdfe4f → B=4f G=fe R=bd → &H004FFEBD;
     // прозрачность 25% (приглушённые строки) → альфа 0x40.
@@ -432,17 +453,24 @@ fn row_override(index: usize, style: &AssStyle) -> String {
 
 /// Строка Style: заголовок канвы по настройкам плашки (duopulse-316). Рамка
 /// — BorderStyle=3: коробка цветом подложки (OutlineColour с прозрачностью
-/// plateOpacity×0.85 — как plateCss), поля коробки — Outline; выкл — прежняя
-/// обводка строк Outline=2 (textStroke плашки). Позиция — Alignment 2/8,
+/// plateOpacity×0.85 — как plateCss), поля коробки — Outline =
+/// FRAME_BOX_PAD × platePaddingPct (duopulse-318); выкл — прежняя обводка
+/// строк Outline=2 (textStroke плашки). Позиция — Alignment 2/8,
 /// отступ края — MarginV = marginPct % высоты канвы.
 fn style_line(style: &AssStyle) -> String {
-    let scale = style.font_scale_pct.clamp(75.0, 300.0) / 100.0;
+    let scale = style.font_scale_pct.clamp(SCALE_MIN_PCT, SCALE_MAX_PCT) / 100.0;
     let fs = (FS_ORIGINAL * scale).round() as i64;
     let margin_v = (style.margin_pct.clamp(0.0, 25.0) / 100.0 * 1080.0).round() as i64;
     let alignment = if style.position == "top" { 8 } else { 2 };
-    let (border, outline, outline_color, back) = if style.plate_frame {
+    // duopulse-318: подложка выкл или непрозрачность 0 — без коробки (как
+    // plateCss плашки), только обводка строк; поля коробки масштабируются
+    // настройкой platePaddingPct (дефолт 50% — вдвое уже).
+    let plate_on = style.plate_enabled && style.plate_opacity > 0.0;
+    let (border, outline, outline_color, back) = if plate_on && style.plate_frame {
         let box_color = ass_color(&style.plate_color, 1.0 - style.plate_opacity * FRAME_OPACITY_FACTOR);
-        (3, FRAME_BOX_PAD as i64, box_color.clone(), box_color)
+        let pad =
+            (FRAME_BOX_PAD * style.plate_padding_pct.clamp(0.0, PLATE_PADDING_MAX_PCT) / 100.0).round() as i64;
+        (3, pad, box_color.clone(), box_color)
     } else {
         let stroke = if style.text_stroke { 2 } else { 0 };
         (1, stroke, ass_color("#000000", 0.0).clone(), "&H96000000".into())
@@ -787,13 +815,14 @@ mod tests {
 
     #[test]
     fn write_ass_duo_segment_translation_on_top() {
+        // кегль 100% задан явно: проверяем раскладку строк, а не дефолт масштаба (duopulse-318 — 75%)
         // оригинал + перевод на общем окне — ОДНА реплика двумя строками,
         // перевод сверху (rowDisplayOrder плашки), стили по индексу дорожки
         let tracks = [
             AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
             AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[] },
         ];
-        let out = write_ass(&tracks, 0, &AssStyle::default());
+        let out = write_ass(&tracks, 0, &AssStyle { font_scale_pct: 100.0, ..AssStyle::default() });
         let d = dialogues(&out);
         assert_eq!(d.len(), 1, "одна склейка на общее окно: {out}");
         assert!(
@@ -813,6 +842,7 @@ mod tests {
 
     #[test]
     fn write_ass_separate_windows_and_order_stable() {
+        // кегль 100% задан явно: проверяем раскладку строк, а не дефолт масштаба (duopulse-318 — 75%)
         // непересекающиеся окна — реплики раздельно; два перевода сверху в
         // порядке набора, оригинал снизу
         let tracks = [
@@ -820,7 +850,7 @@ mod tests {
             AssTrack { translation: true, cues: &[cue(4_000, 5_000, "А")], top_starts: &[] },
             AssTrack { translation: true, cues: &[cue(4_000, 5_000, "А2")], top_starts: &[] },
         ];
-        let out = write_ass(&tracks, 0, &AssStyle::default());
+        let out = write_ass(&tracks, 0, &AssStyle { font_scale_pct: 100.0, ..AssStyle::default() });
         let d = dialogues(&out);
         assert_eq!(d.len(), 2, "{out}");
         assert_eq!(
@@ -861,13 +891,14 @@ mod tests {
 
     #[test]
     fn write_ass_escapes_braces_and_top_cues() {
+        // кегль 100% задан явно: проверяем раскладку строк, а не дефолт масштаба (duopulse-318 — 75%)
         // литеральные { } — полноширинные (libass иначе съест текст как блок)
         let tracks = [AssTrack {
             translation: false,
             cues: &[cue(0, 1_000, "{шутка}")],
             top_starts: &[0],
         }];
-        let out = write_ass(&tracks, 0, &AssStyle::default());
+        let out = write_ass(&tracks, 0, &AssStyle { font_scale_pct: 100.0, ..AssStyle::default() });
         let d = dialogues(&out);
         assert_eq!(d.len(), 1);
         assert!(d[0].contains("{\\an8}{\\fs54\\c&H00FFFFFF&}｛шутка｝"), "{d:?}");
@@ -913,46 +944,92 @@ mod tests {
         // мусор в полях — дефолты по-полевого (не весь стиль целиком)
         let g = AssStyle::from_reply(Some(&serde_json::json!({
             "plateColor": "не цвет", "plateOpacity": 5.0, "position": "middle",
-            "marginPct": -3.0, "fontScalePct": 1000.0,
+            "marginPct": -3.0, "fontScalePct": 1000.0, "platePaddingPct": 9999.0,
         })));
         assert_eq!(g.plate_color, "#0a0e17");
-        assert_eq!(g.plate_opacity, 0.78);
+        assert_eq!(g.plate_opacity, 0.55);
         assert_eq!(g.position, "bottom");
         assert_eq!(g.margin_pct, 6.0);
-        assert_eq!(g.font_scale_pct, 100.0);
+        assert_eq!(g.font_scale_pct, 75.0);
+        assert_eq!(g.plate_padding_pct, 50.0);
+        // duopulse-318: подложка выкл и поля — читаются; кегль от 10% проходит
+        let p = AssStyle::from_reply(Some(&serde_json::json!({
+            "plateEnabled": false, "platePaddingPct": 120, "fontScalePct": 20,
+        })));
+        assert!(!p.plate_enabled);
+        assert_eq!(p.plate_padding_pct, 120.0);
+        assert_eq!(p.font_scale_pct, 20.0);
     }
 
     #[test]
     fn write_ass_frame_style_matches_plaque() {
-        // дефолт (рамка вкл): коробка цветом подложки (BorderStyle=3) с
-        // прозрачностью plateOpacity×0.85 — как plateCss плашки (0.78×0.85=
-        // 0.663 → альфа (1−0.663)·255 = 86 = 0x56), поля 14, Alignment 2,
-        // отступ MarginV = 6% канвы 1080 = 65
+        // дефолт (duopulse-318: рамка выкл, кегль 75%): BorderStyle=1 с обводкой
+        // строк Outline=2 (textStroke плашки), кегль 54×0,75 = 40,5 → 41,
+        // Alignment 2, отступ MarginV = 6% канвы 1080 = 65
         let out = write_ass(&[], 0, &AssStyle::default());
         assert!(
-            out.contains("Style: DP,Arial,54,&H00FFFFFF,&H00FFFFFF,&H56170E0A,&H56170E0A,0,0,0,0,100,100,0,0,3,14,0,2,120,120,65,1"),
+            out.contains("Style: DP,Arial,41,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,2,0,2,120,120,65,1"),
             "{out}"
+        );
+        // рамка вкл (непрозрачность 0,78, поля 100% — вид до 318): коробка цветом
+        // подложки (BorderStyle=3) с прозрачностью plateOpacity×0.85 — как
+        // plateCss плашки (0.78×0.85=0.663 → альфа (1−0.663)·255 = 86 = 0x56),
+        // поля 14, Alignment 2
+        let frame = write_ass(
+            &[],
+            0,
+            &AssStyle { plate_frame: true, plate_opacity: 0.78, plate_padding_pct: 100.0, ..AssStyle::default() },
+        );
+        assert!(
+            frame.contains("Style: DP,Arial,41,&H00FFFFFF,&H00FFFFFF,&H56170E0A,&H56170E0A,0,0,0,0,100,100,0,0,3,14,0,2,120,120,65,1"),
+            "{frame}"
         );
         // позиция верх — Alignment 8
         let top = write_ass(&[], 0, &AssStyle { position: "top".into(), ..AssStyle::default() });
         assert!(top.contains(",0,8,120,120,65,1"), "{top}");
-        // рамка выкл + обводка выкл: прежний BorderStyle=1 без Outline
-        let plain = write_ass(
-            &[],
-            0,
-            &AssStyle { plate_frame: false, text_stroke: false, ..AssStyle::default() },
-        );
+        // обводка выкл (без рамки): BorderStyle=1 без Outline
+        let plain = write_ass(&[], 0, &AssStyle { text_stroke: false, ..AssStyle::default() });
         assert!(
-            plain.contains("Style: DP,Arial,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,0,0,2,120,120,65,1"),
+            plain.contains("Style: DP,Arial,41,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,0,0,2,120,120,65,1"),
             "{plain}"
         );
-        // рамка выкл + обводка вкл — Outline=2 (прежний вид до 316)
-        let stroke = write_ass(&[], 0, &AssStyle { plate_frame: false, ..AssStyle::default() });
-        assert!(stroke.contains("0,0,1,2,0,2,120,120,65,1"), "{stroke}");
         // полная непрозрачность подложки — коробка с поправкой рамки (×0.85):
         // альфа (1−0.85)=0.15 → 0x26, как plateCss при plateOpacity=1
-        let solid = write_ass(&[], 0, &AssStyle { plate_opacity: 1.0, ..AssStyle::default() });
+        let solid = write_ass(
+            &[],
+            0,
+            &AssStyle { plate_frame: true, plate_opacity: 1.0, ..AssStyle::default() },
+        );
         assert!(solid.contains("&H26170E0A,"), "{solid}");
+    }
+
+    #[test]
+    fn write_ass_plate_enabled_and_padding_follow_style() {
+        // duopulse-318: поля коробки — FRAME_BOX_PAD × platePaddingPct:
+        // дефолт 50% → 7; 200% → 28
+        let half = write_ass(&[], 0, &AssStyle { plate_frame: true, ..AssStyle::default() });
+        assert!(half.contains(",0,0,3,7,0,2,120,120,65,1"), "{half}");
+        let wide = write_ass(
+            &[],
+            0,
+            &AssStyle { plate_frame: true, plate_padding_pct: 200.0, ..AssStyle::default() },
+        );
+        assert!(wide.contains(",0,0,3,28,0,2,120,120,65,1"), "{wide}");
+        // подложка выкл — рамка не рисуется даже при plateFrame: BorderStyle=1,
+        // обводка строк (как plateCss плашки — фон none)
+        let off = write_ass(
+            &[],
+            0,
+            &AssStyle { plate_frame: true, plate_enabled: false, ..AssStyle::default() },
+        );
+        assert!(off.contains(",&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,2,0,2,"), "{off}");
+        // непрозрачность 0 — тоже без коробки (как plateCss гасит кольцо)
+        let zero = write_ass(
+            &[],
+            0,
+            &AssStyle { plate_frame: true, plate_opacity: 0.0, ..AssStyle::default() },
+        );
+        assert!(zero.contains(",1,2,0,2,120,120,65,1"), "{zero}");
     }
 
     #[test]

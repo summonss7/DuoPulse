@@ -66,17 +66,32 @@ describe("baseStyle (задача 5.1)", () => {
       plateColor: "#000000",
       textStroke: false,
       swapRows: false,
-      plateFrame: true,
+      plateFrame: false, // рамка — дефолт выкл (duopulse-318)
+      plateEnabled: true, // подложка — дефолт вкл; поля — дефолт 50% (файл без новых полей)
+      platePaddingPct: 50,
     });
   });
 
   it("вышедшие за границы значения клампятся, мусор игнорируется", () => {
     const style = baseStyle(
-      win({ subtitles: { style: { fontScalePct: 9999, position: "side", marginPct: 90 } } }),
+      win({
+        subtitles: {
+          style: { fontScalePct: 9999, position: "side", marginPct: 90, plateOpacity: 2, platePaddingPct: 9999 },
+        },
+      }),
     );
     expect(style.fontScalePct).toBe(300);
     expect(style.position).toBe("bottom");
     expect(style.marginPct).toBe(25);
+    expect(style.plateOpacity).toBe(1);
+    expect(style.platePaddingPct).toBe(200);
+    // duopulse-318: нижние границы — кегль от 10% (прежде 75), непрозрачность от 0 (прежде 0,2)
+    const low = baseStyle(
+      win({ subtitles: { style: { fontScalePct: 5, plateOpacity: -1, platePaddingPct: -5 } } }),
+    );
+    expect(low.fontScalePct).toBe(10);
+    expect(low.plateOpacity).toBe(0);
+    expect(low.platePaddingPct).toBe(0);
   });
 
   it("старые settings.json без цветов — фирменные дефолты (карточка 059)", () => {

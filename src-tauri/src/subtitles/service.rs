@@ -65,7 +65,7 @@ pub struct AppliedTrackInfo {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitlesStyleInfo {
-    /// Масштаб кегля, %: 75–300 (docs/03 §5).
+    /// Масштаб кегля, %: 10–300 (docs/03 §5; duopulse-318 — прежде 75–300).
     pub font_scale_pct: u32,
     /// Гарнитура плашки: Inter | JetBrains Mono | system (карточка 068;
     /// список — subtitles::fonts::FONT_FAMILY_VALUES, дефолт Inter).
@@ -74,7 +74,7 @@ pub struct SubtitlesStyleInfo {
     pub position: String,
     /// Отступ от края видео, % высоты.
     pub margin_pct: u32,
-    /// Непрозрачность подложки, 0–1 (гайд 06 §6).
+    /// Непрозрачность подложки, 0–1 (duopulse-318: от 0, дефолт 0,55; гайд 06 §6: 0,78).
     pub plate_opacity: f64,
     /// Цвет строки оригинала, hex #rrggbb.
     pub original_color: String,
@@ -90,24 +90,32 @@ pub struct SubtitlesStyleInfo {
     pub swap_rows: bool,
     /// Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и
     /// обводка по кругу — субтитры заметны на фоне титров в самом видео.
+    /// Дефолт — выкл (duopulse-318).
     pub plate_frame: bool,
+    /// Подложка включена (duopulse-318): выкл — строки без фона и размытия.
+    pub plate_enabled: bool,
+    /// Поля подложки — насколько рамка выходит за буквы, % прежних полей
+    /// (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).
+    pub plate_padding_pct: u32,
 }
 
 impl Default for SubtitlesStyleInfo {
     fn default() -> Self {
         Self {
-            font_scale_pct: 100,
+            font_scale_pct: 75,
             font_family: "Inter".to_string(),
             position: "bottom".to_string(),
             margin_pct: 6,
-            plate_opacity: 0.78,
+            plate_opacity: 0.55,
             original_color: "#ffffff".to_string(),
             translation_color: "#bdfe4f".to_string(),
             muted_color: "#ffffff".to_string(),
             plate_color: "#0a0e17".to_string(),
             text_stroke: true,
             swap_rows: false,
-            plate_frame: true,
+            plate_frame: false,
+            plate_enabled: true,
+            plate_padding_pct: 50,
         }
     }
 }

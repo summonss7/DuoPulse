@@ -5,18 +5,20 @@ import { buildDuoMenuPayload, menuFromId, menuToValue, type DuoMenuState } from 
 import type { AppliedTrackInfo, BaseTrackInfo, SubtitlesStyleInfo } from "../bridge/gen/types";
 
 const style: SubtitlesStyleInfo = {
-  fontScalePct: 100,
+  fontScalePct: 75,
   fontFamily: "Inter",
   position: "bottom",
   marginPct: 6,
-  plateOpacity: 0.78,
+  plateOpacity: 0.55,
   originalColor: "#ffffff",
   translationColor: "#bdfe4f",
   mutedColor: "#ffffff",
   plateColor: "#0a0e17",
   textStroke: true,
   swapRows: false,
-  plateFrame: true,
+  plateFrame: false,
+  plateEnabled: true,
+  platePaddingPct: 50,
 };
 
 const base: BaseTrackInfo[] = [
@@ -78,7 +80,7 @@ describe("buildDuoMenuPayload", () => {
 
   it("стиль: позиция/размер и совпавший пресет вида", () => {
     const p = buildDuoMenuPayload(state, "ru");
-    expect(p.style).toMatchObject({ position: "bottom", fontScalePct: 100, look: "brand" });
+    expect(p.style).toMatchObject({ position: "bottom", fontScalePct: 75, look: "brand" });
     const custom = buildDuoMenuPayload(
       { ...state, style: { ...style, plateOpacity: 0.5 } },
       "ru",
@@ -99,10 +101,10 @@ describe("buildDuoMenuPayload", () => {
   });
 
   it("duopulse-312: рамка вокруг строк — в payload (чекбокс нативного меню)", () => {
-    expect(buildDuoMenuPayload(state, "ru").style.plateFrame).toBe(true);
+    expect(buildDuoMenuPayload(state, "ru").style.plateFrame).toBe(false);
     expect(
-      buildDuoMenuPayload({ ...state, style: { ...style, plateFrame: false } }, "ru").style.plateFrame,
-    ).toBe(false);
+      buildDuoMenuPayload({ ...state, style: { ...style, plateFrame: true } }, "ru").style.plateFrame,
+    ).toBe(true);
   });
 
   it("без видео — флаг hasVideo гасит пункты файла/ASR (сборка в rust)", () => {

@@ -3211,13 +3211,15 @@
                 ],
                 "default": {
                   "fontFamily": "Inter",
-                  "fontScalePct": 100,
+                  "fontScalePct": 75,
                   "marginPct": 6,
                   "mutedColor": "#ffffff",
                   "originalColor": "#ffffff",
                   "plateColor": "#0a0e17",
-                  "plateFrame": true,
-                  "plateOpacity": 0.78,
+                  "plateEnabled": true,
+                  "plateFrame": false,
+                  "plateOpacity": 0.55,
+                  "platePaddingPct": 50,
                   "position": "bottom",
                   "swapRows": false,
                   "textStroke": true,
@@ -3236,8 +3238,8 @@
                 "type": "string"
               },
               "fontScalePct": {
-                "default": 100,
-                "description": "Масштаб кегля, % (75–300).",
+                "default": 75,
+                "description": "Масштаб кегля, % (10–300; duopulse-318 — прежде 75–300, дефолт 100).",
                 "format": "uint32",
                 "minimum": 0.0,
                 "type": "integer"
@@ -3264,16 +3266,28 @@
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
               },
-              "plateFrame": {
+              "plateEnabled": {
                 "default": true,
-                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "description": "Подложка включена (duopulse-318): выкл — строки без фона, обводки плашки и размытия кадра. Дефолт — вкл.",
+                "type": "boolean"
+              },
+              "plateFrame": {
+                "default": false,
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео. Дефолт — выкл (duopulse-318).",
                 "type": "boolean"
               },
               "plateOpacity": {
-                "default": 0.78,
-                "description": "Непрозрачность подложки, 0.2–1.",
+                "default": 0.55,
+                "description": "Непрозрачность подложки, 0–1 (duopulse-318: от нуля, дефолт 0,55; прежде 0.2–1, дефолт 0,78).",
                 "format": "double",
                 "type": "number"
+              },
+              "platePaddingPct": {
+                "default": 50,
+                "description": "Поля подложки — насколько рамка выходит за буквы, % прежних полей (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
               },
               "position": {
                 "default": "bottom",
@@ -3960,13 +3974,15 @@
                 ],
                 "default": {
                   "fontFamily": "Inter",
-                  "fontScalePct": 100,
+                  "fontScalePct": 75,
                   "marginPct": 6,
                   "mutedColor": "#ffffff",
                   "originalColor": "#ffffff",
                   "plateColor": "#0a0e17",
-                  "plateFrame": true,
-                  "plateOpacity": 0.78,
+                  "plateEnabled": true,
+                  "plateFrame": false,
+                  "plateOpacity": 0.55,
+                  "platePaddingPct": 50,
                   "position": "bottom",
                   "swapRows": false,
                   "textStroke": true,
@@ -3985,8 +4001,8 @@
                 "type": "string"
               },
               "fontScalePct": {
-                "default": 100,
-                "description": "Масштаб кегля, % (75–300).",
+                "default": 75,
+                "description": "Масштаб кегля, % (10–300; duopulse-318 — прежде 75–300, дефолт 100).",
                 "format": "uint32",
                 "minimum": 0.0,
                 "type": "integer"
@@ -4013,16 +4029,28 @@
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
               },
-              "plateFrame": {
+              "plateEnabled": {
                 "default": true,
-                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "description": "Подложка включена (duopulse-318): выкл — строки без фона, обводки плашки и размытия кадра. Дефолт — вкл.",
+                "type": "boolean"
+              },
+              "plateFrame": {
+                "default": false,
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео. Дефолт — выкл (duopulse-318).",
                 "type": "boolean"
               },
               "plateOpacity": {
-                "default": 0.78,
-                "description": "Непрозрачность подложки, 0.2–1.",
+                "default": 0.55,
+                "description": "Непрозрачность подложки, 0–1 (duopulse-318: от нуля, дефолт 0,55; прежде 0.2–1, дефолт 0,78).",
                 "format": "double",
                 "type": "number"
+              },
+              "platePaddingPct": {
+                "default": 50,
+                "description": "Поля подложки — насколько рамка выходит за буквы, % прежних полей (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
               },
               "position": {
                 "default": "bottom",
@@ -4537,7 +4565,7 @@
                 "type": "string"
               },
               "fontScalePct": {
-                "description": "Масштаб кегля, %: 75–300 (docs/03 §5).",
+                "description": "Масштаб кегля, %: 10–300 (docs/03 §5; duopulse-318 — прежде 75–300).",
                 "format": "uint32",
                 "minimum": 0.0,
                 "type": "integer"
@@ -4560,14 +4588,24 @@
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
               },
+              "plateEnabled": {
+                "description": "Подложка включена (duopulse-318): выкл — строки без фона и размытия.",
+                "type": "boolean"
+              },
               "plateFrame": {
-                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео. Дефолт — выкл (duopulse-318).",
                 "type": "boolean"
               },
               "plateOpacity": {
-                "description": "Непрозрачность подложки, 0–1 (гайд 06 §6).",
+                "description": "Непрозрачность подложки, 0–1 (duopulse-318: от 0, дефолт 0,55; гайд 06 §6: 0,78).",
                 "format": "double",
                 "type": "number"
+              },
+              "platePaddingPct": {
+                "description": "Поля подложки — насколько рамка выходит за буквы, % прежних полей (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
               },
               "position": {
                 "description": "bottom | top.",
@@ -4593,8 +4631,10 @@
               "mutedColor",
               "originalColor",
               "plateColor",
+              "plateEnabled",
               "plateFrame",
               "plateOpacity",
+              "platePaddingPct",
               "position",
               "swapRows",
               "textStroke",
@@ -4839,6 +4879,13 @@
                   "null"
                 ]
               },
+              "plateEnabled": {
+                "description": "Подложка включена (duopulse-318).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "plateFrame": {
                 "description": "Замкнутая рамка вокруг строк плашки (duopulse-312).",
                 "type": [
@@ -4850,6 +4897,15 @@
                 "format": "double",
                 "type": [
                   "number",
+                  "null"
+                ]
+              },
+              "platePaddingPct": {
+                "description": "Поля подложки, % прежних полей (0–200; duopulse-318).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },
@@ -7802,7 +7858,7 @@
                 "type": "string"
               },
               "fontScalePct": {
-                "description": "Масштаб кегля, %: 75–300 (docs/03 §5).",
+                "description": "Масштаб кегля, %: 10–300 (docs/03 §5; duopulse-318 — прежде 75–300).",
                 "format": "uint32",
                 "minimum": 0.0,
                 "type": "integer"
@@ -7825,14 +7881,24 @@
                 "description": "Цвет подложки-плашки, hex #rrggbb.",
                 "type": "string"
               },
+              "plateEnabled": {
+                "description": "Подложка включена (duopulse-318): выкл — строки без фона и размытия.",
+                "type": "boolean"
+              },
               "plateFrame": {
-                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео.",
+                "description": "Замкнутая рамка вокруг строк плашки (duopulse-312): сплошной фон и обводка по кругу — субтитры заметны на фоне титров в самом видео. Дефолт — выкл (duopulse-318).",
                 "type": "boolean"
               },
               "plateOpacity": {
-                "description": "Непрозрачность подложки, 0–1 (гайд 06 §6).",
+                "description": "Непрозрачность подложки, 0–1 (duopulse-318: от 0, дефолт 0,55; гайд 06 §6: 0,78).",
                 "format": "double",
                 "type": "number"
+              },
+              "platePaddingPct": {
+                "description": "Поля подложки — насколько рамка выходит за буквы, % прежних полей (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
               },
               "position": {
                 "description": "bottom | top.",
@@ -7858,8 +7924,10 @@
               "mutedColor",
               "originalColor",
               "plateColor",
+              "plateEnabled",
               "plateFrame",
               "plateOpacity",
+              "platePaddingPct",
               "position",
               "swapRows",
               "textStroke",

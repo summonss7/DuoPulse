@@ -71,34 +71,47 @@ describe("SubtitlesOverlay — рамка вокруг строк (duopulse-312)
     return overlay;
   };
 
-  it("дефолт: сплошной фон подложки, обводка по кругу, поля в em — у обеих плашек", () => {
+  it("дефолт (duopulse-318): градиент гайда 06 §6, непрозрачность 0,55, поля в два раза ближе к буквам — у обеих плашек", () => {
     shown().setStyle({});
     const css = plateCssText();
     expect(css).toHaveLength(2);
     for (const c of css) {
-      expect(c).toContain("background:rgba(10,14,23,0.663)");
+      expect(c).toContain("background:linear-gradient(rgba(10,14,23,0.550),rgba(10,14,23,0.000))");
+      expect(c).toContain("padding:0.14em0.325em");
+      expect(c).toContain("border-radius:6px");
+      expect(c).toContain("blur(2px)");
+      expect(c).not.toContain("box-shadow:");
+    }
+  });
+
+  it("plateFrame=true — рамка: сплошной фон, обводка по кругу, поля 100% — прежние 0.28em 0.65em; обратно — градиент", () => {
+    const overlay = shown();
+    overlay.setStyle({ plateFrame: true, platePaddingPct: 100 });
+    for (const c of plateCssText()) {
+      expect(c).toContain("background:rgba(10,14,23,");
       expect(c).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),00.12em0.45emrgba(10,14,23,0.550)");
       expect(c).toContain("padding:0.28em0.65em");
       expect(c).toContain("border-radius:0.6em");
       expect(c).toContain("blur(6px)");
       expect(c).not.toContain("linear-gradient");
     }
+    const plate = document.querySelector("[data-duopulse-subtitles] > div");
+    overlay.setStyle({ plateFrame: false });
+    expect(document.querySelector("[data-duopulse-subtitles] > div")).toBe(plate);
+    expect(plateCssText()[0]).toContain("background:linear-gradient(");
+    expect(plateCssText()[0]).not.toContain("box-shadow:");
   });
 
-  it("plateFrame=false — прежний градиент гайда 06 §6, без обводки и тени; обратно — на месте", () => {
+  it("plateEnabled=false (duopulse-318) — подложки нет: фон none, без обводки и размытия; включение возвращает", () => {
     const overlay = shown();
-    overlay.setStyle({ plateFrame: false });
+    overlay.setStyle({ plateEnabled: false });
     for (const c of plateCssText()) {
-      expect(c).toContain("background:linear-gradient(rgba(10,14,23,0.780),rgba(10,14,23,0.000))");
-      expect(c).toContain("padding:8px16px");
-      expect(c).toContain("border-radius:6px");
-      expect(c).not.toContain("solid");
+      expect(c).toContain("background:none");
       expect(c).not.toContain("box-shadow:");
-      expect(c).toContain("blur(2px)");
+      expect(c).toContain("backdrop-filter:none");
     }
-    const plate = document.querySelector("[data-duopulse-subtitles] > div");
-    overlay.setStyle({ plateFrame: true });
-    expect(document.querySelector("[data-duopulse-subtitles] > div")).toBe(plate);
-    expect(plateCssText()[0]).toContain("box-shadow:0000.1emrgba(10,14,23,1.000),");
+    overlay.setStyle({ plateEnabled: true });
+    expect(plateCssText()[0]).toContain("background:linear-gradient(");
+    expect(plateCssText()[0]).toContain("blur(2px)");
   });
 });

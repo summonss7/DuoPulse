@@ -8,6 +8,7 @@ import {
   FONT_FAMILY_VALUES,
   MARGIN_MAX_PCT,
   PLATE_MAX_SHARE,
+  PLATE_PADDING_MAX_PCT,
   SCALE_MAX_PCT,
   SCALE_MIN_PCT,
   clampColor,
@@ -18,6 +19,7 @@ import {
   plateBackground,
   plateCss,
   plateFontSizeCss,
+  platePaddingCss,
   rowDisplayOrder,
   rowStyleFor,
   stepScale,
@@ -26,20 +28,22 @@ import {
 } from "./style";
 
 describe("mergeStyle — настройки отображения с клампами", () => {
-  it("дефолт: Inter, низ, масштаб 100%, отступ 6%, подложка 0,78, фирменные цвета, обводка (гайд 06 §6)", () => {
+  it("дефолт: Inter, низ, масштаб 75%, отступ 6%, подложка 0,55, фирменные цвета, обводка; рамка выкл, подложка вкл, поля 50% (duopulse-318)", () => {
     expect(DEFAULT_SUBTITLE_STYLE).toEqual({
-      fontScalePct: 100,
+      fontScalePct: 75,
       fontFamily: "Inter",
       position: "bottom",
       marginPct: 6,
-      plateOpacity: 0.78,
+      plateOpacity: 0.55,
       originalColor: "#ffffff",
       translationColor: "#bdfe4f",
       mutedColor: "#ffffff",
       plateColor: "#0a0e17",
       textStroke: true,
       swapRows: false,
-      plateFrame: true, // замкнутая рамка — дефолт вида (duopulse-312)
+      plateFrame: false, // плотная рамка — выкл по умолчанию (duopulse-318; с 312 была вкл)
+      plateEnabled: true,
+      platePaddingPct: 50, // в два раза ближе к буквам, чем было (0.28em 0.65em)
     });
   });
 
@@ -58,13 +62,24 @@ describe("mergeStyle — настройки отображения с кламп
     });
   });
 
-  it("масштаб клампится 75–300, отступ 0–25, подложка 0,2–1 (docs/03 §5)", () => {
-    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { fontScalePct: 10 }).fontScalePct).toBe(SCALE_MIN_PCT);
+  it("масштаб клампится 10–300, отступ 0–25, подложка 0–1, поля 0–200 (docs/03 §5; duopulse-318)", () => {
+    expect(SCALE_MIN_PCT).toBe(10);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { fontScalePct: 10 }).fontScalePct).toBe(10);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { fontScalePct: 3 }).fontScalePct).toBe(SCALE_MIN_PCT);
     expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { fontScalePct: 9999 }).fontScalePct).toBe(SCALE_MAX_PCT);
     expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { marginPct: -5 }).marginPct).toBe(0);
     expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { marginPct: 90 }).marginPct).toBe(MARGIN_MAX_PCT);
-    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateOpacity: 0 }).plateOpacity).toBe(0.2);
+    // непрозрачность от нуля (duopulse-318): 0 проходит, прежний пол 0,2 снят
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateOpacity: 0 }).plateOpacity).toBe(0);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateOpacity: 0.07 }).plateOpacity).toBe(0.07);
     expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateOpacity: 2 }).plateOpacity).toBe(1);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { platePaddingPct: -5 }).platePaddingPct).toBe(0);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { platePaddingPct: 9999 }).platePaddingPct).toBe(PLATE_PADDING_MAX_PCT);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { platePaddingPct: 120.4 }).platePaddingPct).toBe(120);
+    // старый settings.json без новых полей — дефолты (подложка вкл, поля 50%)
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, {})).toEqual(DEFAULT_SUBTITLE_STYLE);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateEnabled: "нет" as unknown as boolean }).plateEnabled).toBe(true);
+    expect(mergeStyle({ ...DEFAULT_SUBTITLE_STYLE, plateEnabled: false }, {}).plateEnabled).toBe(false);
   });
 
   it("неизвестные значения игнорируются (безопасный тест-хук/IPC)", () => {
@@ -139,7 +154,7 @@ describe("clampColor/hexToRgba — цвета строк и подложки (к
   });
 });
 
-describe("stepScale — колесо мыши (шаг 10%, границы 75–300)", () => {
+describe("stepScale — колесо мыши (шаг 10%, границы 10–300 — duopulse-318)", () => {
   it("вверх/вниз на шаг", () => {
     expect(stepScale(100, 1)).toBe(110);
     expect(stepScale(100, -1)).toBe(90);
@@ -152,6 +167,13 @@ describe("stepScale — колесо мыши (шаг 10%, границы 75–3
 
   it("дробный масштаб выравнивается к шагу", () => {
     expect(stepScale(103, 1)).toBe(110);
+  });
+
+  it("от дефолта 75% колесо ходит шагом 10 (85→90, 65→70) и доходит до 10% (duopulse-318)", () => {
+    expect(stepScale(75, 1)).toBe(90);
+    expect(stepScale(75, -1)).toBe(70);
+    expect(stepScale(20, -1)).toBe(10);
+    expect(stepScale(15, -1)).toBe(SCALE_MIN_PCT);
   });
 });
 
@@ -204,9 +226,12 @@ describe("fitStepPct — авто-уменьшение кегля при пер�
     expect(fitStepPct(240, 180, 300)).toBe(225);
   });
 
-  it("не ниже клампа читаемости 75% даже при сильном переполнении", () => {
-    expect(fitStepPct(400, 100, 100)).toBe(SCALE_MIN_PCT); // «хотел» 25%
-    expect(fitStepPct(200, 50, 90)).toBe(SCALE_MIN_PCT); // «хотел» 22,5%
+  it("сильное переполнение: опускается ниже прежних 75% (диапазон от 10%, duopulse-318), но не ниже клампа", () => {
+    expect(fitStepPct(400, 100, 100)).toBe(25); // «хотел» 25% — прежде упирался в пол 75
+    expect(fitStepPct(200, 50, 90)).toBe(22.5);
+    expect(fitStepPct(4000, 100, 100)).toBe(SCALE_MIN_PCT); // «хотел» 2,5% — пол 10
+    // запрошенный кегль ниже прежнего пола — подгон не укрупняет плашку
+    expect(fitStepPct(400, 100, 40)).toBe(10);
   });
 
   it("некорректная геометрия (0/отрицательная) — кегль не трогаем", () => {
@@ -224,7 +249,7 @@ describe("fitStepPct — авто-уменьшение кегля при пер�
       if (next >= pct - 0.05) break;
       pct = next;
     }
-    expect(pct).toBeGreaterThan(75);
+    expect(pct).toBeGreaterThan(SCALE_MIN_PCT);
     expect(pct).toBeLessThan(90);
     expect(heightOf(pct)).toBeLessThanOrEqual(180 + 1);
   });
@@ -324,27 +349,31 @@ describe("visibleRowText — потолок строки (duopulse-200)", () => 
 });
 
 // duopulse-312: рамка вокруг строк — жалоба «пишут роли и служебную
-// информацию в фильмах, плохо видно субтитры и перевод»: подложка по
-// умолчанию — замкнутая рамка (сплошной фон + обводка по кругу), прежний
-// градиент — выключателем plateFrame.
-describe("plateFrame — замкнутая рамка вокруг строк (duopulse-312)", () => {
+// информацию в фильмах, плохо видно субтитры и перевод»: замкнутая рамка
+// (сплошной фон + обводка по кругу) включателем plateFrame, прежний
+// градиент — иначе. duopulse-318: рамка по умолчанию ВЫКЛ (дефолт вида —
+// градиент), подложка отключается (plateEnabled), поля — настройка
+// platePaddingPct (дефолт 50% — «в два раза ближе к буквам»).
+describe("plateFrame — замкнутая рамка вокруг строк (duopulse-312; дефолт выкл — duopulse-318)", () => {
   const LEGACY: PlateLegacyLook = {
-    padding: "8px 16px",
     borderRadius: "6px",
     backdropFilter: "blur(2px)",
     frameBackdropFilter: "blur(6px)",
   };
 
-  it("в дефолте включена; патч-булев проходит, мусор не меняет значение", () => {
-    expect(DEFAULT_SUBTITLE_STYLE.plateFrame).toBe(true);
-    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateFrame: false }).plateFrame).toBe(false);
-    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateFrame: "нет" as unknown as boolean }).plateFrame).toBe(true);
-    expect(mergeStyle({ ...DEFAULT_SUBTITLE_STYLE, plateFrame: false }, {}).plateFrame).toBe(false);
+  it("в дефолте выключена (duopulse-318); патч-булев проходит, мусор не меняет значение", () => {
+    expect(DEFAULT_SUBTITLE_STYLE.plateFrame).toBe(false);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateFrame: true }).plateFrame).toBe(true);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { plateFrame: "нет" as unknown as boolean }).plateFrame).toBe(false);
+    expect(mergeStyle({ ...DEFAULT_SUBTITLE_STYLE, plateFrame: true }, {}).plateFrame).toBe(true);
   });
 
   it("рамка: сплошной цвет подложки без растворения к краю, обводка им же по кругу, тень наружу, поля в em", () => {
-    const look = plateCss({ plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: true }, LEGACY);
-    // duopulse-316: фон рамки на 15% прозрачнее градиента (0.78×0.85=0.663), поля уже
+    const look = plateCss(
+      { ...DEFAULT_SUBTITLE_STYLE, plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: true, platePaddingPct: 100 },
+      LEGACY,
+    );
+    // duopulse-316: фон рамки на 15% прозрачнее градиента (0.78×0.85=0.663)
     expect(look.background).toBe("rgba(10,14,23,0.663)");
     // кольцо обводки — box-shadow без сдвига (0.1em кегля), затем мягкая тень
     expect(look.boxShadow).toBe(
@@ -356,19 +385,84 @@ describe("plateFrame — замкнутая рамка вокруг строк (
   });
 
   it("рамка следует цвету и прозрачности подложки (чёрный пресет, 100%)", () => {
-    const look = plateCss({ plateOpacity: 1, plateColor: "#000000", plateFrame: true }, LEGACY);
+    const look = plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateOpacity: 1, plateColor: "#000000", plateFrame: true }, LEGACY);
     expect(look.background).toBe("rgba(0,0,0,0.850)");
     expect(look.boxShadow).toBe(
       "0 0 0 0.1em rgba(0,0,0,1.000), 0 0.12em 0.45em rgba(0,0,0,0.550)",
     );
   });
 
-  it("рамка выкл — прежний градиент гайда 06 §6 с геометрией платформы, без обводки и тени", () => {
-    const look = plateCss({ plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: false }, LEGACY);
+  it("рамка выкл — прежний градиент гайда 06 §6 с радиусом платформы, без обводки и тени; поля — настройка", () => {
+    const look = plateCss(
+      { ...DEFAULT_SUBTITLE_STYLE, plateOpacity: 0.78, plateColor: "#0a0e17", plateFrame: false },
+      LEGACY,
+    );
     expect(look.background).toBe(plateBackground(0.78, "#0a0e17"));
-    expect(look.padding).toBe(LEGACY.padding);
+    // duopulse-318: дефолт полей 50% — в два раза ближе к буквам (0.14em 0.325em);
+    // 100% — прежние поля рамки; пиксельные 8×16px градиента ушли (не следовали кеглю)
+    expect(look.padding).toBe("0.14em 0.325em");
+    expect(plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateFrame: false, platePaddingPct: 100 }, LEGACY).padding).toBe(
+      "0.28em 0.65em",
+    );
     expect(look.borderRadius).toBe(LEGACY.borderRadius);
     expect(look.boxShadow).toBe("");
     expect(look.backdropFilter).toBe(LEGACY.backdropFilter);
+  });
+});
+
+// duopulse-318: подложка отключается, поля регулируются, непрозрачность от 0.
+describe("plateEnabled / platePaddingPct / непрозрачность от 0 (duopulse-318)", () => {
+  const LEGACY: PlateLegacyLook = {
+    borderRadius: "6px",
+    backdropFilter: "blur(2px)",
+    frameBackdropFilter: "blur(6px)",
+  };
+
+  it("подложка выкл: прозрачный фон без обводки, тени и размытия — в градиенте и в рамке; поля те же (текст не двигается)", () => {
+    const off = plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateEnabled: false }, LEGACY);
+    expect(off).toEqual({
+      background: "none",
+      padding: "0.14em 0.325em",
+      borderRadius: "6px",
+      boxShadow: "",
+      backdropFilter: "none",
+    });
+    const offFrame = plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateEnabled: false, plateFrame: true }, LEGACY);
+    expect(offFrame.background).toBe("none");
+    expect(offFrame.boxShadow).toBe("");
+    expect(offFrame.backdropFilter).toBe("none");
+    expect(offFrame.borderRadius).toBe("0.6em");
+    expect(offFrame.padding).toBe(off.padding);
+  });
+
+  it("непрозрачность 0: градиент невидим; в рамке гаснет и кольцо обводки с тенью (иначе «0%» оставлял контур)", () => {
+    const gradient = plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateOpacity: 0 }, LEGACY);
+    expect(gradient.background).toBe(plateBackground(0, "#0a0e17"));
+    const frame = plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateOpacity: 0, plateFrame: true }, LEGACY);
+    expect(frame.background).toBe("rgba(10,14,23,0.000)");
+    expect(frame.boxShadow).toBe("");
+    // любой положительный процент возвращает кольцо
+    expect(plateCss({ ...DEFAULT_SUBTITLE_STYLE, plateOpacity: 0.05, plateFrame: true }, LEGACY).boxShadow).toContain(
+      "0 0 0 0.1em",
+    );
+  });
+
+  it("старый бандл без поля plateEnabled — подложка как включённая", () => {
+    const { plateEnabled: _omit, ...oldStyle } = DEFAULT_SUBTITLE_STYLE;
+    expect(plateCss(oldStyle as unknown as Parameters<typeof plateCss>[0], LEGACY).background).toContain(
+      "linear-gradient",
+    );
+  });
+
+  it("platePaddingCss: процент от прежних полей (0.28em 0.65em), в em кегля, без хвостовых нулей", () => {
+    expect(platePaddingCss(100)).toBe("0.28em 0.65em");
+    expect(platePaddingCss(50)).toBe("0.14em 0.325em");
+    expect(platePaddingCss(0)).toBe("0em 0em");
+    expect(platePaddingCss(200)).toBe("0.56em 1.3em");
+    expect(platePaddingCss(150)).toBe("0.42em 0.975em");
+    // клампы и мусор — как mergeStyle: за диапазоном — граница, не число — дефолт 50%
+    expect(platePaddingCss(999)).toBe("0.56em 1.3em");
+    expect(platePaddingCss(-5)).toBe("0em 0em");
+    expect(platePaddingCss(Number.NaN)).toBe("0.14em 0.325em");
   });
 });

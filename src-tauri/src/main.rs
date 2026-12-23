@@ -1742,7 +1742,7 @@ fn parse_set_state(value: &serde_json::Value) -> subtitles::service::TabSubtitle
                 }
             },
             margin_pct: json_u32(&style, "marginPct"),
-            plate_opacity: style["plateOpacity"].as_f64().unwrap_or(0.78),
+            plate_opacity: style["plateOpacity"].as_f64().unwrap_or(defaults.plate_opacity),
             // Цвета/обводка (карточка 059): старые бандлы их не шлют — дефолты;
             // канонизацию делает content-слой, здесь — снисходительный разбор.
             original_color: json_str(&style, "originalColor"),
@@ -1770,11 +1770,18 @@ fn parse_set_state(value: &serde_json::Value) -> subtitles::service::TabSubtitle
                     c
                 }
             },
-            text_stroke: style["textStroke"].as_bool().unwrap_or(true),
+            text_stroke: style["textStroke"].as_bool().unwrap_or(defaults.text_stroke),
             // Перестановка строк (duopulse-181): старые бандлы не шлют — false.
-            swap_rows: style["swapRows"].as_bool().unwrap_or(false),
-            // Рамка плашки (duopulse-312): старый бандл не шлёт — дефолт вида (вкл).
-            plate_frame: style["plateFrame"].as_bool().unwrap_or(true),
+            swap_rows: style["swapRows"].as_bool().unwrap_or(defaults.swap_rows),
+            // Рамка плашки (duopulse-312): старый бандл не шлёт — дефолт вида
+            // (выкл с duopulse-318; прежде был вкл).
+            plate_frame: style["plateFrame"].as_bool().unwrap_or(defaults.plate_frame),
+            // Подложка и её поля (duopulse-318): нет поля — дефолт (вкл, 50%).
+            plate_enabled: style["plateEnabled"].as_bool().unwrap_or(defaults.plate_enabled),
+            plate_padding_pct: style["platePaddingPct"]
+                .as_u64()
+                .map(|n| n as u32)
+                .unwrap_or(defaults.plate_padding_pct),
         };
         if st.style.original_color.is_empty() {
             st.style.original_color = defaults.original_color;
