@@ -4,7 +4,12 @@
 // Видимые строки — через t() (i18n, карточка duopulse-137): в ru t() возвращает
 // исходник, тесты на ru-тексты не меняются.
 import { t } from "../i18n";
-import type { BaseTrackInfo, FileDlInfo, TranslationLangInfo } from "../bridge/gen/types";
+import type {
+  BaseTrackInfo,
+  DownloadJobInfo,
+  FileDlInfo,
+  TranslationLangInfo,
+} from "../bridge/gen/types";
 
 /** «1:23» → 83; «1:23:45» → 5025; «12» → 12; мусор/отрицательное — null. */
 export function parseTimeInput(value: string): number | null {
@@ -114,6 +119,65 @@ export function modeLabel(mode: string): string {
     default:
       return mode;
   }
+}
+
+/** Живые фазы задания: строка списка — с полосой и «Отмена», большая полоса
+ *  панели может следовать за ним. */
+export const ACTIVE_JOB_PHASES: ReadonlySet<string> = new Set([
+  "prepare",
+  "tools",
+  "download",
+  "convert",
+  "subs",
+  "hardsub",
+]);
+
+export function isJobActive(j: Pick<DownloadJobInfo, "phase">): boolean {
+  return ACTIVE_JOB_PHASES.has(j.phase);
+}
+
+/** У задания есть честный процент (полоса строки — детерминированная); фазы
+ *  без него (подготовка, конверт) — бегущая полоска, как у файлов. */
+export function jobHasPercent(j: Pick<DownloadJobInfo, "phase" | "percent">): boolean {
+  return j.percent > 0 && j.phase !== "convert";
+}
+
+/** Строка задания в списке панели (duopulse-319 — живая для КАЖДОГО задания,
+ *  не только последнего): «#7 видео — вшивание субтитров (ffmpeg) · 37% ·
+ *  3.1MiB/s · осталось 00:12»; готовое — «· <путь>», ошибка — «· <текст>».
+ *  pathLabel — уже сокращённый путь готового файла. */
+export function jobRowText(j: DownloadJobInfo, pathLabel = ""): string {
+  const bits = [`#${j.jobId} ${modeLabel(j.mode)} — ${phaseLabel(j.phase)}`];
+  if (isJobActive(j)) {
+    if (jobHasPercent(j)) bits.push(`${Math.round(j.percent)}%`);
+    if (j.speed) bits.push(j.speed);
+    if (j.eta) bits.push(t("осталось {t}", { t: j.eta }));
+  }
+  if (j.phase === "done" && pathLabel) bits.push(pathLabel);
+  if (j.error) bits.push(j.error);
+  return bits.join(" · ");
+}
+
+/** Свежее из живых заданий (список любого порядка). */
+export function newestActiveJob(jobs: DownloadJobInfo[]): DownloadJobInfo | null {
+  let best: DownloadJobInfo | null = null;
+  for (const j of jobs) {
+    if (isJobActive(j) && (best === null || j.jobId > best.jobId)) best = j;
+  }
+  return best;
+}
+
+/** За каким заданием большая полоса панели (duopulse-319): за прежним, пока
+ *  оно живо; иначе — за свежим из живых (параллельные задания не теряют
+ *  полосу, когда сосед закончился); живых нет — null, полоса гаснет.
+ *  Фокусного нет в списке — держим: снапшот статуса мог сняться раньше
+ *  старта задания (гонка старта), событие прогресса вскоре подтвердит. */
+export function focusJobId(jobs: DownloadJobInfo[], current: number | null): number | null {
+  if (current !== null) {
+    const j = jobs.find((x) => x.jobId === current);
+    if (!j || isJobActive(j)) return current;
+  }
+  return newestActiveJob(jobs)?.jobId ?? null;
 }
 
 /** Байты → «843 КБ» / «12.4 МБ» / «2.5 ГБ» (карточка duopulse-158):

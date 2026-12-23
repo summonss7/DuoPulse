@@ -16,6 +16,15 @@
 // событием subtitles:tracks_ready). Прогресс — события download:progress /
 // download:finished; панель закрыли — загрузки живут в Core, при следующем
 // открытии панель покажет их в download.status.
+// Параллельные задания (duopulse-319, жалоба «нажал скачать вторую серию —
+// рост процентов сшивания первой прекратился»): Core шлёт прогресс КАЖДОГО
+// задания со своим jobId, а панель слушала только последнее (activeJobId) и
+// список заданий перерисовывала лишь при открытии и на finished — строка
+// первого задания стояла на месте, пока качало второе. Теперь список ЖИВОЙ:
+// событие прогресса правит свою строку на месте (полоса, процент, скорость,
+// «Отмена» у каждой), большая полоса следует за живым заданием (focusJobId),
+// «Скачать» доступна при идущем задании — второе запускается без переоткрытия
+// панели.
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { bridge } from "../bridge";
@@ -52,7 +61,10 @@ import {
   fileDlStatusText,
   fmtBytes,
   fmtSpeed,
-  modeLabel,
+  focusJobId,
+  isJobActive,
+  jobHasPercent,
+  jobRowText,
   parseTimeInput,
   phaseLabel,
   rangeValid,
@@ -68,9 +80,14 @@ interface DlState {
   base: BaseTrackInfo[];
   translations: TranslationLangInfo[];
   dir: string;
+  /** Задание большой полосы (последнее запущенное здесь либо живое из Core —
+   *  focusJobId); null — полоса спрятана. */
   activeJobId: number | null;
   /** Файловые загрузки сеанса (сверху панели, карточка duopulse-158). */
   files: FileDlInfo[];
+  /** Кэш списка заданий (duopulse-319): снапшот download.status, события
+   *  прогресса/итога правят его на месте — без этого строки стояли. */
+  jobs: DownloadJobInfo[];
 }
 
 const state: DlState = {
@@ -81,6 +98,7 @@ const state: DlState = {
   dir: "",
   activeJobId: null,
   files: [],
+  jobs: [],
 };
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -112,6 +130,21 @@ export function initDownloadButton(): void {
   // и процент единственного активного медиа-задания — кормят кольцо и чип
   const fileLive = new Map<number, { received: number; speed: number }>();
   let mediaPct: { percent: number; speed: string } | null = null;
+  // проценты КАЖДОГО активного медиа-задания по id (duopulse-319): кольцо —
+  // по-прежнему только у единственного (модель duopulse-266), а чип при
+  // параллельных перечисляет проценты через «·» — прежде два живых задания
+  // читались как «2× · подготовка…», хотя оба качались
+  const mediaJobs = new Map<number, { percent: number; speed: string }>();
+  let mediaPcts: number[] = [];
+  const syncMedia = (): void => {
+    ind.activeMedia = mediaJobs.size;
+    const only = mediaJobs.size === 1 ? [...mediaJobs.values()][0] : null;
+    mediaPct = only ? { percent: only.percent, speed: only.speed } : null;
+    mediaPcts = [...mediaJobs.entries()]
+      .filter(([, v]) => v.percent > 0)
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => v.percent);
+  };
   const syncLive = (): void => {
     let bytes = 0;
     let speed = 0;
@@ -196,6 +229,8 @@ export function initDownloadButton(): void {
     } else if (p.bytes > 0) {
       bits.push(fmtBytes(p.bytes));
       if (p.speed > 0) bits.push(fmtSpeed(p.speed));
+    } else if (mediaPcts.length > 0) {
+      bits.push(...mediaPcts.map((v) => `${Math.round(v)}%`));
     } else {
       bits.push(t("подготовка…"));
     }
@@ -309,9 +344,11 @@ export function initDownloadButton(): void {
         if (f.state === "active") fileLive.set(f.id, { received: f.received, speed: f.speed });
       }
       ind.activeFiles = fileLive.size;
-      const activeJobs = status.jobs.filter((j) => ACTIVE.has(j.phase));
-      ind.activeMedia = activeJobs.length;
-      mediaPct = activeJobs.length === 1 ? { percent: activeJobs[0].percent, speed: activeJobs[0].speed } : null;
+      mediaJobs.clear();
+      for (const j of status.jobs.filter((j) => ACTIVE.has(j.phase))) {
+        mediaJobs.set(j.jobId, { percent: j.percent, speed: j.speed });
+      }
+      syncMedia();
       syncLive();
       apply();
     } catch (e) {
@@ -372,21 +409,19 @@ export function initDownloadButton(): void {
       openPanel("download", x, y, w, h);
     }
   });
-  // медиа-задания: прогресс держит id в множестве активных (первый —
+  // медиа-задания: прогресс держит id в карте активных (первый —
   // «летящая стрелка», процента у события нет), итог снимает; процент
   // единственного задания кормит кольцо, скорость — чип
-  const mediaActive = new Set<number>();
   void listen<DownloadProgress>(bridge.events.downloadProgress, (ev) => {
-    if (!mediaActive.has(ev.payload.jobId)) flyToButton();
-    mediaActive.add(ev.payload.jobId);
-    ind.activeMedia = mediaActive.size;
-    mediaPct = mediaActive.size === 1 ? { percent: ev.payload.percent, speed: ev.payload.speed } : null;
+    if (!mediaJobs.has(ev.payload.jobId)) flyToButton();
+    mediaJobs.set(ev.payload.jobId, { percent: ev.payload.percent, speed: ev.payload.speed });
+    syncMedia();
     syncLive();
     apply();
   });
   void listen<DownloadFinished>(bridge.events.downloadFinished, (ev) => {
-    mediaActive.delete(ev.payload.jobId);
-    ind.activeMedia = mediaActive.size;
+    mediaJobs.delete(ev.payload.jobId);
+    syncMedia();
     syncLive();
     apply();
     if (ev.payload.ok && ev.payload.path) {
@@ -480,12 +515,25 @@ function wireControls(): void {
       void bridge.download.cancel({ jobId: state.activeJobId }).catch(err);
     }
   });
-  // живые события ядра
+  // «Отмена» в строке списка (duopulse-319): каждое параллельное задание
+  // отменяется со своей строки — в том числе после переоткрытия панели
+  $("dlJobs").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-job-cancel]");
+    if (!b) return;
+    void bridge.download.cancel({ jobId: Number(b.dataset.jobCancel) }).catch(err);
+  });
+  // живые события ядра: большая полоса — за заданием фокуса, СТРОКА списка —
+  // за каждым (duopulse-319: прежний фильтр «только activeJobId» замораживал
+  // проценты первого задания, пока качало второе)
   void listen<DownloadProgress>(bridge.events.downloadProgress, (ev) => {
+    applyProgress(ev.payload);
     if (ev.payload.jobId === state.activeJobId) renderProgress(ev.payload);
   });
   void listen<DownloadFinished>(bridge.events.downloadFinished, (ev) => {
-    if (ev.payload.jobId === state.activeJobId) renderFinished(ev.payload);
+    const focused = ev.payload.jobId === state.activeJobId;
+    finishInList(ev.payload);
+    syncFocus();
+    if (focused) renderFinished(ev.payload);
     void refreshJobs();
   });
   // свежий список дорожек (панель открыта до детекта видео)
@@ -689,58 +737,69 @@ function renderMode(): void {
   $("dlRange").hidden = state.mode === "subs";
 }
 
-/** «Скачать»: сбор параметров и download.begin. */
+/** «Скачать»: сбор параметров и download.begin. Защита от двойного клика —
+ *  синхронная, до await; после старта кнопка снова свободна: параллельные
+ *  задания запускаются из одной панели (duopulse-319 — прежде кнопка гасла
+ *  до финала, и вторую серию приходилось запускать переоткрытием панели). */
 function startDownload(): void {
-  void (async () => {
-    hideResult();
-    const params: Parameters<typeof bridge.download.begin>[0] = {
-      mode: state.mode,
-      url: state.url,
-      trackId: state.mode === "subs" ? (($("dlLang") as HTMLSelectElement).value ?? "") : "",
-      quality: state.mode === "video" ? (($("dlQuality") as HTMLSelectElement).value || "best") : "",
-      audioMp3: state.mode === "audio" && ($("dlAudioFormat") as HTMLSelectElement).value === "mp3",
-      subsPlain: state.mode === "subs" && ($("dlPlain") as HTMLInputElement).checked,
-      // duopulse-289: вшить строки живой плашки в кадр (только у видео)
-      hardsub: state.mode === "video" && ($("dlHardsub") as HTMLInputElement).checked,
-      rangeStartSec: null,
-      rangeEndSec: null,
-      dir: null,
-    };
-    if (state.mode !== "subs") {
-      if (!state.url.startsWith("http")) {
-        showError(t("Адрес страницы не похож на ссылку — откройте страницу с видео"));
-        return;
-      }
-      const rangeOn = ($("dlRangeOn") as HTMLInputElement).checked;
-      if (rangeOn) {
-        const start = ($("dlRangeStart") as HTMLInputElement).value;
-        const end = ($("dlRangeEnd") as HTMLInputElement).value;
-        if (!rangeValid(start, end)) {
-          showError(
-            t("Диапазон: укажите начало (и конец позже начала) в формате мм:сс, например 1:23 — 5:40"),
-          );
-          return;
-        }
-        params.rangeStartSec = parseTimeInput(start);
-        params.rangeEndSec = end.trim() ? parseTimeInput(end) : null;
-      }
-    } else if (!params.trackId) {
-      showError(t("Выберите язык субтитров (список появляется на YouTube-видео)"));
+  const go = $<HTMLButtonElement>("dlGo");
+  if (go.disabled) return;
+  go.disabled = true;
+  void startDownloadAsync()
+    .catch(err)
+    .finally(() => {
+      go.disabled = false;
+    });
+}
+
+async function startDownloadAsync(): Promise<void> {
+  hideResult();
+  const params: Parameters<typeof bridge.download.begin>[0] = {
+    mode: state.mode,
+    url: state.url,
+    trackId: state.mode === "subs" ? (($("dlLang") as HTMLSelectElement).value ?? "") : "",
+    quality: state.mode === "video" ? (($("dlQuality") as HTMLSelectElement).value || "best") : "",
+    audioMp3: state.mode === "audio" && ($("dlAudioFormat") as HTMLSelectElement).value === "mp3",
+    subsPlain: state.mode === "subs" && ($("dlPlain") as HTMLInputElement).checked,
+    // duopulse-289: вшить строки живой плашки в кадр (только у видео)
+    hardsub: state.mode === "video" && ($("dlHardsub") as HTMLInputElement).checked,
+    rangeStartSec: null,
+    rangeEndSec: null,
+    dir: null,
+  };
+  if (state.mode !== "subs") {
+    if (!state.url.startsWith("http")) {
+      showError(t("Адрес страницы не похож на ссылку — откройте страницу с видео"));
       return;
     }
-    try {
-      const res = await bridge.download.begin(params);
-      state.activeJobId = res.jobId;
-      $("dlProgress").hidden = false;
-      $("dlBarFill").style.width = "0%";
-      $("dlProgressText").textContent = t("подготовка…");
-      $("dlCancel").hidden = false;
-      $<HTMLButtonElement>("dlGo").disabled = true;
-      void refreshJobs();
-    } catch (e) {
-      showError(String(e));
+    const rangeOn = ($("dlRangeOn") as HTMLInputElement).checked;
+    if (rangeOn) {
+      const start = ($("dlRangeStart") as HTMLInputElement).value;
+      const end = ($("dlRangeEnd") as HTMLInputElement).value;
+      if (!rangeValid(start, end)) {
+        showError(
+          t("Диапазон: укажите начало (и конец позже начала) в формате мм:сс, например 1:23 — 5:40"),
+        );
+        return;
+      }
+      params.rangeStartSec = parseTimeInput(start);
+      params.rangeEndSec = end.trim() ? parseTimeInput(end) : null;
     }
-  })();
+  } else if (!params.trackId) {
+    showError(t("Выберите язык субтитров (список появляется на YouTube-видео)"));
+    return;
+  }
+  try {
+    const res = await bridge.download.begin(params);
+    state.activeJobId = res.jobId;
+    $("dlProgress").hidden = false;
+    $("dlBarFill").style.width = "0%";
+    $("dlProgressText").textContent = t("подготовка…");
+    $("dlCancel").hidden = false;
+    void refreshJobs();
+  } catch (e) {
+    showError(String(e));
+  }
 }
 
 function renderProgress(p: DownloadProgress): void {
@@ -754,10 +813,9 @@ function renderProgress(p: DownloadProgress): void {
   $("dlCancel").hidden = !(p.phase === "tools" || p.phase === "download" || p.phase === "subs" || p.phase === "hardsub");
 }
 
+/** Итог задания фокуса — баннер; полосу переводит на соседей (или гасит)
+ *  syncFocus — прежде она гасла здесь даже при живых параллельных заданиях. */
 function renderFinished(f: DownloadFinished): void {
-  $("dlProgress").hidden = true;
-  $<HTMLButtonElement>("dlGo").disabled = false;
-  state.activeJobId = null;
   if (f.ok && f.path) {
     const done = $("dlDone");
     done.hidden = false;
@@ -769,31 +827,138 @@ function renderFinished(f: DownloadFinished): void {
   }
 }
 
-/** Компактный список заданий (живые и последние). */
+let jobsSeq = 0;
+
+/** Снапшот заданий из Core. Применяется только последний запрос: ответы
+ *  могут прийти вразнобой, старый снапшот не должен откатывать список. */
 async function refreshJobs(): Promise<void> {
+  const seq = ++jobsSeq;
   try {
     const status = await bridge.download.status();
-    renderJobs(status.jobs);
+    if (seq === jobsSeq) renderJobs(status.jobs);
   } catch (e) {
     err(e);
   }
 }
 
+/** Строки списка по id задания (duopulse-319): событие прогресса правит
+ *  СВОЮ строку на месте — без пересборки списка (пересборка узлов под
+ *  курсором роняет клик по «Отмена»). */
+const jobRows = new Map<number, HTMLDivElement>();
+
+/** Список заданий (живые и последние, свежие первыми): снапшот становится
+ *  кэшем state.jobs, узлы переживают повторные снапшоты. */
 function renderJobs(jobs: DownloadJobInfo[]): void {
+  state.jobs = jobs;
   const host = $("dlJobs");
-  host.textContent = "";
-  const ACTIVE = new Set(["prepare", "tools", "download", "convert", "subs", "hardsub"]);
-  for (const j of jobs.filter((x) => ACTIVE.has(x.phase) || x.phase === "done" || x.error).slice(0, 5)) {
-    const row = document.createElement("div");
-    row.className = "dl-job";
-    let text = `#${j.jobId} ${modeLabel(j.mode)} — ${phaseLabel(j.phase)}`;
-    if (ACTIVE.has(j.phase) && j.percent > 0) text += ` ${Math.round(j.percent)}%`;
-    if (j.phase === "done" && j.outPath) text += ` · ${shortUrl(j.outPath)}`;
-    if (j.error) text += ` · ${j.error}`;
-    row.textContent = text;
-    row.title = j.outPath ?? j.error ?? "";
-    host.append(row);
+  const shown = jobs
+    .filter((x) => isJobActive(x) || x.phase === "done" || x.error)
+    .slice(0, 5);
+  const keep = new Set(shown.map((j) => j.jobId));
+  for (const [id, row] of jobRows) {
+    if (!keep.has(id)) {
+      row.remove();
+      jobRows.delete(id);
+    }
   }
+  const rows = shown.map((j) => {
+    let row = jobRows.get(j.jobId);
+    if (!row) {
+      row = document.createElement("div");
+      row.dataset.jobId = String(j.jobId);
+      row.append(Object.assign(document.createElement("span"), { className: "dl-job-text" }));
+      jobRows.set(j.jobId, row);
+    }
+    paintJobRow(row, j);
+    return row;
+  });
+  // порядок — как в снапшоте; переставляем узлы, только если разошёлся
+  const current = [...host.children];
+  if (current.length !== rows.length || current.some((el, i) => el !== rows[i])) {
+    host.replaceChildren(...rows);
+  }
+  syncFocus();
+}
+
+/** Одна строка: текст (jobRowText) + у живого задания своя «Отмена» и полоса
+ *  процента (фазы без процента — бегущая полоска, как у файлов). */
+function paintJobRow(row: HTMLDivElement, j: DownloadJobInfo): void {
+  const active = isJobActive(j);
+  row.className = `dl-job${active ? " active" : ""}`;
+  row.title = j.outPath ?? j.error ?? "";
+  const text = row.querySelector<HTMLElement>(".dl-job-text");
+  if (text) text.textContent = jobRowText(j, j.outPath ? shortUrl(j.outPath) : "");
+  let cancel = row.querySelector<HTMLButtonElement>(".dl-job-cancel");
+  if (active && !cancel) {
+    cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "dl-job-cancel";
+    cancel.dataset.jobCancel = String(j.jobId);
+    cancel.textContent = t("Отмена");
+    row.append(cancel);
+  } else if (!active && cancel) {
+    cancel.remove();
+  }
+  let bar = row.querySelector<HTMLElement>(".dl-job-bar");
+  if (active && !bar) {
+    bar = document.createElement("i");
+    bar.className = "dl-job-bar";
+    bar.setAttribute("aria-hidden", "true");
+    row.append(bar);
+  } else if (!active && bar) {
+    bar.remove();
+  }
+  if (bar) {
+    bar.dataset.spin = jobHasPercent(j) ? "0" : "1";
+    bar.style.setProperty("--pct", `${Math.round(j.percent)}%`);
+  }
+}
+
+/** Событие прогресса — в кэш и в строку задания на месте (duopulse-319). */
+function applyProgress(p: DownloadProgress): void {
+  const j = state.jobs.find((x) => x.jobId === p.jobId);
+  if (!j) {
+    void refreshJobs(); // задание ещё не в снапшоте панели — догоняем
+    return;
+  }
+  j.phase = p.phase;
+  j.percent = p.percent;
+  j.speed = p.speed;
+  j.eta = p.eta;
+  const row = jobRows.get(p.jobId);
+  if (row) paintJobRow(row, j);
+}
+
+/** Итог задания — сразу в кэш и строку (снапшот статуса придёт позже):
+ *  «готово · путь» / «отменено» без ожидания IPC. */
+function finishInList(f: DownloadFinished): void {
+  const j = state.jobs.find((x) => x.jobId === f.jobId);
+  if (!j) return;
+  j.phase = f.ok ? "done" : f.canceled ? "canceled" : "error";
+  if (f.ok) j.percent = 100;
+  if (f.path) j.outPath = f.path;
+  if (f.error) j.error = f.error;
+  j.speed = "";
+  j.eta = "";
+  const row = jobRows.get(f.jobId);
+  if (row) paintJobRow(row, j);
+}
+
+/** Большая полоса следует за живым заданием (duopulse-319, focusJobId):
+ *  финал фокусного при живых соседях переключает её на них; панель,
+ *  открытая при идущем задании, возвращает полосу ему (и его «Отмена» —
+ *  прежде после переоткрытия отменить задание было нечем); живых нет —
+ *  гаснет. */
+function syncFocus(): void {
+  const next = focusJobId(state.jobs, state.activeJobId);
+  if (next === null) {
+    state.activeJobId = null;
+    $("dlProgress").hidden = true;
+    return;
+  }
+  state.activeJobId = next;
+  const j = state.jobs.find((x) => x.jobId === next);
+  if (j) renderProgress({ jobId: j.jobId, phase: j.phase, percent: j.percent, speed: j.speed, eta: j.eta });
 }
 
 function showError(text: string): void {
@@ -810,6 +975,12 @@ function hideResult(): void {
 /** Короткая подпись адреса/пути: хост для URL, хвост для пути. */
 function shortUrl(value: string): string {
   if (!value) return "";
+  // путь файла («C:\…» new URL не отбрасывает — читает схемой «c:», и хвост
+  // никогда не наступал: строка готового задания показывала начало пути
+  // «\Users\CUSTOM\AppData\Lo…» вместо имени файла)
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    return value.length > 42 ? "…" + value.slice(-41) : value;
+  }
   try {
     const u = new URL(value);
     const path = u.pathname === "/" ? "" : u.pathname;

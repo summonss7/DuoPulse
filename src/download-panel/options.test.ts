@@ -1,5 +1,6 @@
 // Тесты чистых помощников панели загрузки (карточка duopulse-118;
-// форматирование файловых загрузок — duopulse-158).
+// форматирование файловых загрузок — duopulse-158; живой список заданий при
+// параллельной работе — duopulse-319).
 import { describe, expect, it } from "vitest";
 import {
   AUDIO_FORMAT_OPTIONS,
@@ -8,14 +9,29 @@ import {
   fmtBytes,
   fmtSec,
   fmtSpeed,
+  focusJobId,
+  isJobActive,
+  jobHasPercent,
+  jobRowText,
   modeLabel,
+  newestActiveJob,
   parseTimeInput,
   phaseLabel,
   rangeValid,
   subsLangOptions,
 } from "./options";
 import type { FileDlInfo } from "../bridge/gen/types";
-import type { BaseTrackInfo, TranslationLangInfo } from "../bridge/gen/types";
+import type { BaseTrackInfo, DownloadJobInfo, TranslationLangInfo } from "../bridge/gen/types";
+
+const job = (over: Partial<DownloadJobInfo>): DownloadJobInfo => ({
+  jobId: 1,
+  mode: "video",
+  phase: "download",
+  percent: 0,
+  speed: "",
+  eta: "",
+  ...over,
+});
 
 const base = (id: string, name: string, kind: "manual" | "asr", original: boolean): BaseTrackInfo => ({
   id,
@@ -145,5 +161,58 @@ describe("fileDlStatusText (duopulse-158)", () => {
         file({ state: "blocked", error: "файл признан опасным (проверка безопасности)" }),
       ),
     ).toBe("Заблокировано как опасное");
+  });
+});
+
+describe("живой список заданий при параллельной работе (duopulse-319)", () => {
+  it("isJobActive / jobHasPercent: живые фазы; конверт и подготовка — без процента", () => {
+    for (const phase of ["prepare", "tools", "download", "convert", "subs", "hardsub"]) {
+      expect(isJobActive(job({ phase }))).toBe(true);
+    }
+    for (const phase of ["done", "error", "canceled"]) {
+      expect(isJobActive(job({ phase }))).toBe(false);
+    }
+    expect(jobHasPercent(job({ phase: "hardsub", percent: 37 }))).toBe(true);
+    expect(jobHasPercent(job({ phase: "convert", percent: 100 }))).toBe(false);
+    expect(jobHasPercent(job({ phase: "download", percent: 0 }))).toBe(false);
+  });
+  it("jobRowText: живое задание — процент, скорость, остаток (жалоба «проценты сшивания стоят»)", () => {
+    expect(jobRowText(job({ jobId: 7, phase: "hardsub", percent: 37.4 }))).toBe(
+      "#7 видео — вшивание субтитров (ffmpeg) · 37%",
+    );
+    expect(
+      jobRowText(job({ jobId: 8, phase: "download", percent: 12.2, speed: "3.1MiB/s", eta: "00:12" })),
+    ).toBe("#8 видео — загрузка · 12% · 3.1MiB/s · осталось 00:12");
+    expect(jobRowText(job({ mode: "audio", phase: "subs" }))).toBe("#1 музыка — получение дорожки");
+    expect(jobRowText(job({ phase: "convert", percent: 100 }))).toBe("#1 видео — обработка (ffmpeg)");
+  });
+  it("jobRowText: готовое — путь, отменённое/ошибка — причина", () => {
+    expect(jobRowText(job({ phase: "done", percent: 100, outPath: "C:/d/x.mp4" }), "…x.mp4")).toBe(
+      "#1 видео — готово · …x.mp4",
+    );
+    expect(jobRowText(job({ phase: "canceled", error: "отменено" }))).toBe("#1 видео — отменено · отменено");
+    expect(jobRowText(job({ phase: "error", error: "сайт не поддерживается" }))).toBe(
+      "#1 видео — ошибка · сайт не поддерживается",
+    );
+  });
+  it("focusJobId: держит живой фокус; финал фокусного — полоса к свежему из живых", () => {
+    // жалоба: первое вшивается, качает второе — второе закончилось, полоса
+    // обязана вернуться к вшиванию первого, а не погаснуть
+    const burning = job({ jobId: 1, phase: "hardsub", percent: 37 });
+    const fetching = job({ jobId: 2, phase: "download", percent: 10 });
+    expect(focusJobId([fetching, burning], 2)).toBe(2);
+    expect(focusJobId([job({ jobId: 2, phase: "done", percent: 100 }), burning], 2)).toBe(1);
+    expect(focusJobId([job({ jobId: 1, phase: "done" }), job({ jobId: 2, phase: "done" })], 1)).toBeNull();
+    expect(focusJobId([], null)).toBeNull();
+    // панель открыта при идущем задании — полоса его
+    expect(focusJobId([fetching, burning], null)).toBe(2);
+  });
+  it("focusJobId: фокусного нет в снапшоте (гонка старта) — держим, а не гасим", () => {
+    expect(focusJobId([job({ jobId: 1, phase: "download" })], 5)).toBe(5);
+    expect(focusJobId([], 5)).toBe(5);
+  });
+  it("newestActiveJob: свежее живое независимо от порядка списка", () => {
+    expect(newestActiveJob([job({ jobId: 1, phase: "done" }), job({ jobId: 3, phase: "download" }), job({ jobId: 2, phase: "tools" })])?.jobId).toBe(3);
+    expect(newestActiveJob([job({ jobId: 1, phase: "done" })])).toBeNull();
   });
 });
