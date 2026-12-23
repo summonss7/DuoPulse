@@ -96,3 +96,6 @@ google-video-smoke (CDP 9223): страница с прероллом → выу
   после force-stop, learned-движок снова режет креатив); смоук 11/11,
   last-run в .gitignore; AGENTS.md — секция стенда с граблями. Все 5/5 —
   done.
+- 23.12.2026, 07:45: коммит 3acf198 (feat(mobile): duopulse-315 — пейлоад
+  ad-learn.js + JNI-мост + смоук; версия 2.0.11), push origin main
+  (154e62d..3acf198).
