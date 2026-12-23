@@ -194,4 +194,37 @@ mod jni {
             .unwrap_or_else(|| "{}".into());
         jstr_or_null(&mut env, &json)
     }
+
+    /// duopulse-315: доклад преролл-детектора web-оверлея — пейлоад
+    /// assets/duopulse/ad-learn.js репортит консолью «DPADLEARN:», onConsole
+    /// MobileWebHelper передаёт JSON сюда. Поля — те же, что у WebMessage
+    /// «ad-learn» десктопа (main.rs, duopulse-314): page + media/vast/content;
+    /// гварды Core уже внутри [`AdblockService::learn_ad_hosts`] (свой хост/
+    /// eTLD+1 и семью YouTube не учим, длинное видео — негативный кэш).
+    /// Возвращает «+N» — число дописанных в duopulse-learned.txt правил
+    /// (журнал logcat / диагностика смоука); пустая строка — доклад не разобран.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn Java_dev_duopulse_mobile_MobileAdblockNative_learn(
+        mut env: JNIEnv,
+        _class: JClass,
+        json: JString,
+    ) -> jstring {
+        let raw = opt_str(&mut env, json);
+        // строки наружу до catch_unwind: замыкание владеет данными, не env
+        let run = || -> Option<String> {
+            let v: serde_json::Value = serde_json::from_str(raw.as_deref()?).ok()?;
+            let page = v.get("page")?.as_str()?.to_string();
+            let arr = |k: &str| -> Vec<String> {
+                v.get(k)
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default()
+            };
+            let svc = service()?;
+            let added = svc.learn_ad_hosts(&page, &arr("media"), &arr("vast"), &arr("content"));
+            Some(format!("+{added}"))
+        };
+        let res = std::panic::catch_unwind(run).ok().flatten().unwrap_or_default();
+        jstr_or_null(&mut env, &res)
+    }
 }

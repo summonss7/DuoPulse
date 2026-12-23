@@ -50,6 +50,12 @@ object MobileAdblockNative {
   /** JSON-снапшот состояния (счётчики/списки/готовность) — e2e-диагностика. */
   @JvmStatic external fun status(): String?
 
+  /** duopulse-315: доклад хостов преролла детектором web-оверлея (пейлоад
+   *  assets/duopulse/ad-learn.js → onConsole «DPADLEARN:»): JSON с теми же
+   *  полями, что у WebMessage «ad-learn» десктопа — {"page":…,"media":[…],
+   *  "vast":[…],"content":[…]}; возвращает «+N» — число дописанных правил. */
+  @JvmStatic external fun learn(json: String): String?
+
   // --- безопасные обёртки (зовёт MobileWebHelper) --------------------------
 
   @JvmStatic fun engineBlocks(
@@ -84,6 +90,16 @@ object MobileAdblockNative {
       Log.w(TAG, "adblock-toggle: сбой JNI ($e)")
     }
   }
+
+  /** duopulse-315: выучить хосты преролла (Core сам решает, что можно);
+   *  результат — число дописанных правил (0 — движок недоступен/гварды). */
+  @JvmStatic fun learnHosts(json: String): Int =
+    if (!ready) 0
+    else try {
+      learn(json)?.removePrefix("+")?.toIntOrNull() ?: 0
+    } catch (e: Throwable) {
+      Log.w(TAG, "adblock-learn: сбой JNI ($e)"); 0
+    }
 
   /** Статус одной строкой в logcat — смоук карточки читает готовность/счётчик. */
   @JvmStatic fun logStatus() {

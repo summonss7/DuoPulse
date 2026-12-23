@@ -1796,6 +1796,18 @@ object MobileWebHelper {
       Log.d(TAG, "diia-poll: ${msg.removePrefix("DPDIIA:")}")
       return
     }
+    // duopulse-315: доклад преролл-детектора (пейлоад ad-learn.js, паритет
+    // десктопа duopulse-314) — выучить хосты в Core: learned-движок режет
+    // сеть без пересборки списков, правила в filesDir/profile/filters/
+    // duopulse-learned.txt переживают рестарт. Инкогнито — БЕЗ записи в
+    // профиль (как визит/проба иконки): доклады гасим.
+    if (msg.startsWith("DPADLEARN:")) {
+      if (privateMode) return
+      val json = msg.removePrefix("DPADLEARN:")
+      val n = MobileAdblockNative.learnHosts(json)
+      Log.d(TAG, "ad-learn: +$n правил ($json)")
+      return
+    }
     if (!msg.startsWith("DPURL:")) return
     val url = msg.removePrefix("DPURL:")
     // duopulse-290: дедуп и адрес — у клиента СВОЕЙ вкладки
@@ -2242,6 +2254,7 @@ object MobileWebHelper {
       injectGoogleVideoLate(view, url)
       injectPageVideoLate(view, url) // duopulse-294: фолбэк без DOCUMENT_START_SCRIPT
       injectDiiaPollRetryLate(view, url) // duopulse-308: фолбэк без DOCUMENT_START_SCRIPT
+      injectAdLearnLate(view) // duopulse-315: фолбэк без DOCUMENT_START_SCRIPT
       // duopulse-250: мета «установить как приложение» — фолбэк без
       // DOCUMENT_START_SCRIPT + probe для подписи пункта меню (один на
       // документ: имя сайта пункт «⋮» знает до своего открытия)
@@ -3441,6 +3454,7 @@ object MobileWebHelper {
     installWebappMeta(wv)
     installPageVideo(wv) // duopulse-294: адрес видео страницы (Instagram-эмбед)
     installDiiaPollRetry(wv) // duopulse-308: живучий опрос подписи Дія.Підпис (id.gov.ua)
+    installAdLearn(wv) // duopulse-315: преролл-детектор самообучения адблока
     // duopulse-285: navigator.platform как у Chrome — вход Google читает
     installChromePlatform(wv)
     return WebTab(++tabSeq, wv, client, external = external)
@@ -4074,6 +4088,47 @@ object MobileWebHelper {
     val host = try { Uri.parse(url).host?.lowercase() } catch (e: Exception) { null }
     if (host != "id.gov.ua" && host != "www.id.gov.ua") return
     val js = diiaPollScript(wv)
+    if (js.isEmpty()) return
+    wv.evaluateJavascript(js, null)
+  }
+
+  /** Регистрация преролл-детектора самообучения адблока (duopulse-315,
+   *  паритет десктопа duopulse-314): document-start на ВСЕХ http(s)
+   *  документах — хост проверяет сам пейлоад (только top-документ, семью
+   *  YouTube пропускает); доклад «DPADLEARN:» консолью ловит onConsole →
+   *  JNI MobileAdblockNative.learn → AdblockService::learn_ad_hosts. */
+  private fun installAdLearn(wv: WebView) {
+    try {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+      val js = adLearnScript(wv)
+      if (js.isEmpty()) return
+      WebViewCompat.addDocumentStartJavaScript(wv, js, setOf("*"))
+    } catch (e: Exception) {
+      Log.d(TAG, "ad-learn: document-start не зарегистрирован (${e.message})")
+    }
+  }
+
+  /** Пейлоад assets/duopulse/ad-learn.js (кэш на процесс). */
+  private var adLearnJs: String? = null
+
+  private fun adLearnScript(wv: WebView): String {
+    adLearnJs?.let { return it }
+    val js = try {
+      wv.context.assets.open("duopulse/ad-learn.js")
+        .use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (e: Exception) {
+      Log.d(TAG, "ad-learn: пейлоад не прочитан (${e.message})")
+      ""
+    }
+    adLearnJs = js
+    return js
+  }
+
+  /** Фолбэк рантайма без DOCUMENT_START_SCRIPT: тот же пейлоад после
+   *  загрузки страницы (идемпотентен — маркер __dpAdLearn). */
+  private fun injectAdLearnLate(wv: WebView) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    val js = adLearnScript(wv)
     if (js.isEmpty()) return
     wv.evaluateJavascript(js, null)
   }
