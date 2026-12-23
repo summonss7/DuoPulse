@@ -144,6 +144,57 @@ describe("duopulse-310: меню папки по наведению — прав
     expect(out).toEqual([{ act: "open", id: 1, byHover: true }]);
   });
 
+  it("duopulse-317: тяга не гасит наведённое меню — close-таймер, взведённый на хвате, снят", () => {
+    const { menu, out } = mk();
+    hoverOpen(menu, 1);
+    menu.enter(null); // схватили чип: курсор сошёл с папки — таймер ухода взведён
+    menu.dragging(true); // dragstart той же секунды (указатель перетаскивания)
+    vi.advanceTimersByTime(10 * HOVER_CLOSE_MS);
+    expect(out).toEqual([{ act: "open", id: 1, byHover: true }]); // живо всю тягу
+    menu.panel(false); // панель: drag-сессия забрала поток pointer-событий
+    vi.advanceTimersByTime(10 * HOVER_CLOSE_MS);
+    expect(out).toHaveLength(1); // окно не исчезает
+  });
+
+  it("duopulse-317: конец тяги при курсоре ни на папке, ни на панели закрывает меню (нет зомби)", () => {
+    const { menu, out } = mk();
+    hoverOpen(menu, 1);
+    menu.enter(null);
+    menu.dragging(true);
+    menu.dragging(false); // дроп мимо меню: омнибокс/контент
+    vi.advanceTimersByTime(HOVER_CLOSE_MS - 1);
+    expect(out).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(out[out.length - 1]).toEqual({ act: "close" });
+  });
+
+  it("duopulse-317: конец тяги на панели (dragenter докладывает «курсор на мне») — меню живёт", () => {
+    const { menu, out } = mk();
+    hoverOpen(menu, 1);
+    menu.enter(null); // курсор с папки на чип — как при хвате
+    menu.dragging(true);
+    menu.panel(true); // тяга над панелью: dragenter/dragover докладывают
+    menu.dragging(false);
+    vi.advanceTimersByTime(10 * HOVER_CLOSE_MS);
+    expect(out).toHaveLength(1);
+    menu.panel(false); // курсор покинул панель уже без тяги
+    vi.advanceTimersByTime(HOVER_CLOSE_MS);
+    expect(out[out.length - 1]).toEqual({ act: "close" });
+  });
+
+  it("duopulse-317: leave самой тяги не снимает тишину наведения (лишь настоящий уход после)", () => {
+    const { menu, out } = mk();
+    menu.dragging(true);
+    menu.leave(); // drag-сессия стреляет pointerleave по документу-источнику
+    menu.dragging(false);
+    menu.enter(2); // синтетический pointerover ре-рендера после дропа
+    vi.advanceTimersByTime(10 * HOVER_OPEN_MS);
+    expect(out).toEqual([]); // тихо
+    menu.leave(); // настоящий уход со строки — наведение снова действует
+    hoverOpen(menu, 2);
+    expect(out).toEqual([{ act: "open", id: 2, byHover: true }]);
+  });
+
   it("внешнее закрытие (Escape, клик мимо) сбрасывает машину: уход курсора не шлёт close, клик открывает заново", () => {
     const { menu, out } = mk();
     hoverOpen(menu, 1);

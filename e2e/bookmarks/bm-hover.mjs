@@ -44,6 +44,15 @@
 //      вылет закрылся; клик по строке — как прежде спуск внутрь (крошка +
 //      закладки), вылет погашен; клик по закладке ВЫЛЕТА — переход, панель и
 //      вылет закрылись;
+//   L) duopulse-317 — ТЯГА НЕ ГАСИТ открытое наведением меню (жалоба
+//      «указываю перетаскивания, но исчезает само окно; раньше работало»):
+//      хват чипа строки взводит close-таймер ухода (курсор сошёл с папки), а
+//      drag-сессия отбирает у документа поток pointer-событий — прежде окно
+//      гасло через 350 мс посреди перетаскивания; теперь во время тяги панель
+//      жива, dragenter/dragover панели докладывают «курсор на мне» (меню живёт
+//      и после dragend), покинутая панель закрывает его без зомби; тяга
+//      ВНУТРИ панели тоже не гасит окно (строка знает о её dragstart событием
+//      bm-folder-drag), конец тяги мимо меню — обычное правило ухода;
 //   J) консоль без ошибок.
 // Результат: e2e/bookmarks/bm-hover-last-run.json (gitignore, рантайм).
 //
@@ -214,7 +223,9 @@ const app = spawn(EXE, [], {
     DUOPULSE_ADBLOCK_LISTS: "",
     DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
     WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+    // WebView2-рантайм игнорирует WEBVIEW2_* env (грабли duopulse-265/VPN-CI):
+    // порт CDP — через API-канал DUOPULSE_CDP_PORT
+    DUOPULSE_CDP_PORT: String(CDP_PORT),
   },
 });
 
@@ -698,6 +709,96 @@ try {
     !!closedK8 && !!goneK8 && activeK8 === hardUrl,
     `панель закрыта=${!!closedK8} цель вылета ушла=${!!goneK8} url=${activeK8}`,
   );
+
+  // --- L (duopulse-317) ----------------------------------------------------------
+  step("L) duopulse-317: тяга строки/панели не гасит открытое наведением меню");
+  // чип в «Избранном»: хват чипа — курсор сходит с папки, close-таймер взведён
+  const drag317Url = "https://drag317.example/";
+  await ui.evalIn(`${H}.bookmarkAdd(${JSON.stringify({ url: drag317Url, title: "Тяга 317" })})`);
+  await ui.evalIn(`window.__duopulse.tabs.open({ url: "duopulse://start" }).then(() => 1)`);
+  await sleep(1500);
+  const chipRect = await ui.evalIn(
+    `(() => { const b = document.querySelector('#bmbar .bm-item[data-url="${drag317Url}"]'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+    false,
+  );
+  check("L) чип тяги присутствует в строке", !!chipRect, JSON.stringify(chipRect));
+  if (chipRect) {
+    // новый чип сдвинул папки — центр папки пересчитываем ПОСЛЕ него
+    const wcL = await folderCenter(work.id);
+    await move(neutral);
+    await sleep(400);
+    await move(wcL);
+    const openedL = await waitPanel(work.id, 3000);
+    check("L) меню папки открылось наведением", openedL === work.id, `panel=${await panelGroup()}`);
+    // хват: курсор с папки на чип (close-таймер взведён) и сразу dragstart —
+    // до фикса окно панели исчезало через 350 мс посреди перетаскивания
+    await move(chipRect);
+    await ui.evalIn(
+      `(() => { const b = document.querySelector('#bmbar .bm-item[data-url="${drag317Url}"]'); b.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: new DataTransfer() })); return 1; })()`,
+    );
+    await sleep(800); // > HOVER_CLOSE_MS: у погибшего меню время уйти
+    const duringDrag = await panelGroup();
+    check(
+      "L) во время тяги чипа окно панели живо (regress жалобы «окно исчезает»)",
+      duringDrag === work.id,
+      `panel=${duringDrag}`,
+    );
+    // курсор тащится над панелью: dragenter/dragover докладывают строке
+    // «курсор на мне» (pointer-события у drag-сессии) — держит меню и после
+    // dragend (дроп в панель)
+    const ptL = await panelTarget();
+    const pwL = ptL ? connect(ptL.webSocketDebuggerUrl) : null;
+    check("L) панель-webview доступна для докладов тяги", !!pwL, "");
+    if (pwL) {
+      await pwL.evalIn(
+        `document.dispatchEvent(new DragEvent('dragenter')); document.dispatchEvent(new DragEvent('dragover')); 1`,
+        false,
+      );
+    }
+    await ui.evalIn(
+      `(() => { const b = document.querySelector('#bmbar .bm-item[data-url="${drag317Url}"]'); b.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: new DataTransfer() })); return 1; })()`,
+    );
+    await sleep(800);
+    const afterDrop = await panelGroup();
+    check("L) после dragend (курсор «на панели») меню живёт", afterDrop === work.id, `panel=${afterDrop}`);
+    // курсор покинул панель (pointerleave уже без тяги) — меню ушло, зомби нет
+    if (pwL) await pwL.evalIn(`document.dispatchEvent(new PointerEvent('pointerleave')); 1`, false);
+    const closedL = await waitNoPanel(4000);
+    check("L) курсор покинул панель — меню закрылось (без зомби)", !!closedL, `panel=${await panelGroup()}`);
+
+    // тяга ВНУТРИ панели: строка знает о её dragstart событием bm-folder-drag
+    // — окно не гаснет, даже когда drag-сессия забирает поток pointer-событий
+    await move(neutral);
+    await sleep(400);
+    await move(wcL);
+    const reopenedL = await waitPanel(work.id, 3000);
+    check("L) меню для внутренней тяги открылось наведением", reopenedL === work.id, `panel=${await panelGroup()}`);
+    const ptL2 = await panelTarget();
+    const pwL2 = ptL2 ? connect(ptL2.webSocketDebuggerUrl) : null;
+    check("L) панель для внутренней тяги открыта", !!pwL2, "");
+    if (pwL2) {
+      await pwL2.evalIn(
+        `(() => { const r = document.querySelector('#bmFolder .bm-row[data-url]'); r.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: new DataTransfer() })); document.dispatchEvent(new PointerEvent('pointerleave')); return 1; })()`,
+        false,
+      );
+      await sleep(800); // > HOVER_CLOSE_MS: не знающая о тяге строка уже убила бы
+      const inPanelDrag = await panelGroup();
+      check(
+        "L) тяга ВНУТРИ панели не гасит окно (строка знает о dragstart)",
+        inPanelDrag === work.id,
+        `panel=${inPanelDrag}`,
+      );
+      // курсор уходит на чип строки (enter(null), тихо под тягой), конец тяги
+      // — dragend взводит обычное правило ухода: меню закрывается
+      await move(chipRect);
+      await pwL2.evalIn(
+        `(() => { const r = document.querySelector('#bmFolder .bm-row[data-url]'); r.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: new DataTransfer() })); return 1; })()`,
+        false,
+      );
+      const closedL2 = await waitNoPanel(4000);
+      check("L) конец внутренней тяги мимо меню — закрылось (интерфейс dragend)", !!closedL2, `panel=${await panelGroup()}`);
+    }
+  }
 
   // --- J -------------------------------------------------------------------------
   check("J) консоль UI без ошибок", consoleLog.length === 0, consoleLog.slice(0, 3).join(" | "));

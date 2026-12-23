@@ -438,6 +438,23 @@ export function initBmFolderPanel(): void {
   // вылет под курсором не рождается (он рядом со строкой панели): доклад
   // «покинут» на старте гасил бы наведённое меню прежде, чем курсор дойдёт
   if (under || !fly) reportHover(under);
+  // duopulse-317: во время drag&drop pointer-события в панель не приходят —
+  // их забирает drag-сессия, а взведённый на хвате close-таймер строки гасил
+  // окно посреди перетаскивания (жалоба: «указатель перетаскивания
+  // появляется, но исчезает само окно»). Курсор над панелью строке докладываем
+  // из dragenter/dragover (dragleave — только уход из окна, не между узлами)
+  let dragHoverPushed = false;
+  const pushDragHover = (over: boolean): void => {
+    if (dragHoverPushed === over) return;
+    dragHoverPushed = over;
+    void emit("bm-folder-hover", over).catch(err);
+  };
+  document.addEventListener("dragenter", () => pushDragHover(true));
+  document.addEventListener("dragover", () => pushDragHover(true));
+  document.addEventListener("dragleave", (e) => {
+    if (e.relatedTarget) return; // переход между узлами — окно не покидали
+    pushDragHover(false);
+  });
   if (fly) {
     // навели другую подпапку — Core переставил вылет и прислал её группу
     void listen<{ groupId?: unknown }>("bm-sub-show", (ev) => {
@@ -605,6 +622,9 @@ export function initBmFolderPanel(): void {
     showSectionMenu(e.clientX, e.clientY);
   });
   panel().addEventListener("dragstart", (e) => {
+    // duopulse-317: строка не видит dragstart панели (другой webview) —
+    // сообщаем событием: машина гасит close-таймеры, наведение молчит
+    void emit("bm-folder-drag", true).catch(err);
     // duopulse-313: во время тяги вылет по наведению молчит (до ухода курсора)
     subHover?.dragging(true);
     closeSubFlyout();
@@ -757,6 +777,9 @@ export function initBmFolderPanel(): void {
     dragSubId = null;
     clearMarks();
     subHover?.dragging(false); // duopulse-313: снова лишь после ухода курсора
+    // duopulse-317: тяга панели кончилась — строка снова живёт по правилам
+    // наведения (курсор ни на папке, ни на панели — меню уходит само)
+    void emit("bm-folder-drag", false).catch(err);
     // дроп мог упасть в ДРУГОЙ webview (строка закладок) и переложить папку
     // — панель перерисуется по факту (duopulse-242, раньше устаревала)
     void renderPanel();

@@ -225,7 +225,9 @@ const app = spawn(EXE, [], {
     DUOPULSE_ADBLOCK_LISTS: "",
     DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
     WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+    // WebView2-рантайм игнорирует WEBVIEW2_* env (грабли duopulse-265/VPN-CI):
+    // порт CDP — через API-канал DUOPULSE_CDP_PORT
+    DUOPULSE_CDP_PORT: String(CDP_PORT),
   },
 });
 

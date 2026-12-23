@@ -645,6 +645,10 @@ export function initBmBar(): void {
     }
   });
   void listen<boolean>("bm-folder-hover", (ev) => folderHover.panel(!!ev.payload));
+  // тяга ВНУТРИ панели (duopulse-317, жалоба «перетянуть в панели — окно
+  // исчезает»): панель — отдельный webview, свой dragstart строке не виден;
+  // машина держит наведённое меню всю тягу и снова живёт по правилам наведения
+  void listen<boolean>("bm-folder-drag", (ev) => folderHover.dragging(!!ev.payload));
   // вылет подпапки панели (duopulse-313) — тоже часть меню: курсор на нём
   // держит наведённое меню папки (как курсор на самой панели)
   void listen<boolean>("bm-sub-hover", (ev) => folderHover.panel(!!ev.payload));

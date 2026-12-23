@@ -20,7 +20,13 @@
 //    (тумблер, как у нативного);
 //  • во время drag&drop строки и до ухода курсора со строки после него меню
 //    наведением не открывается (ре-рендер после дропа даёт синтетический
-//    pointerover на папке-приёмнике).
+//    pointerover на папке-приёмнике);
+//  • duopulse-317: открытое наведением меню ПЕРЕЖИВАЕТ тягу — захват чипа
+//    взводит close-таймер ухода, а drag-сессия отбирает у документа поток
+//    pointer-событий (панель «курсор на мне» не доложит): без защиты окно
+//    гасло посреди перетаскивания (жалоба «указатель появляется, но
+//    исчезает само окно»). Тяга кончилась мимо меню — обычное правило
+//    ухода курсора.
 
 export const HOVER_OPEN_MS = 250;
 export const HOVER_SWITCH_MS = 80;
@@ -88,7 +94,9 @@ export class FolderHoverMenu {
   /** Курсор ушёл со строки закладок. */
   leave(): void {
     this.overId = null;
-    this.quiet = false;
+    // duopulse-317: leave самой тяги (drag-сессия забирает поток событий)
+    // тишину наведения не снимает — лишь настоящий уход после dragend
+    if (!this.drag) this.quiet = false;
     this.cancelOpen();
     this.armClose();
   }
@@ -116,12 +124,20 @@ export class FolderHoverMenu {
     this.show(id, false);
   }
 
-  /** Идёт drag&drop строки (dragstart … dragend): меню наведением закрыто. */
+  /** Идёт drag&drop строки или панели (dragstart … dragend): открытое
+   *  наведением меню живёт всю тягу — окно панели обязано дожить до дропа
+   *  (duopulse-317); взведённый уходом close-таймер снят, наведение молчит. */
   dragging(on: boolean): void {
     this.drag = on;
     if (on) {
       this.quiet = true;
       this.cancelOpen();
+      this.cancelClose(); // duopulse-317: захват после схода с папки — таймер ухода гасим
+    } else {
+      // тяга кончилась: курсор ни на папке, ни на панели (не докладывает
+      // dragenter/dragover панели) — наведённое меню уходит по обычному
+      // правилу ухода, не висит над омнибоксом/контентом (duopulse-317)
+      this.armClose();
     }
   }
 
@@ -152,11 +168,18 @@ export class FolderHoverMenu {
   /** Наведённое меню закрывается, когда курсор ни на папке, ни на панели — не
    *  сразу: HOVER_CLOSE_MS даёт дойти вниз до панели. */
   private armClose(): void {
-    if (!this.byHover || this.openId === null || this.overPanel || this.overId !== null) return;
+    if (this.drag || !this.byHover || this.openId === null || this.overPanel || this.overId !== null)
+      return;
     if (this.closeTimer !== null) return;
     this.closeTimer = this.clock.set(() => {
       this.closeTimer = null;
-      if (this.byHover && this.openId !== null && !this.overPanel && this.overId === null) {
+      if (
+        this.byHover &&
+        this.openId !== null &&
+        !this.overPanel &&
+        this.overId === null &&
+        !this.drag // duopulse-317: arm→dragstart→350мс — тяга держит окно
+      ) {
         this.hide();
       }
     }, HOVER_CLOSE_MS);
