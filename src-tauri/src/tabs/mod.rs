@@ -656,6 +656,9 @@ impl TabManager {
         // вкладке больше не нужен — id вкладок одноразовые, чистим, чтобы
         // install не видел устаревшую мету.
         app.state::<crate::webapps::MetaCache>().remove_tab(id);
+        // Popup-окна, открытые этой вкладкой (duopulse-322), закрываются
+        // вместе с ней.
+        crate::popup::close_of(app, id);
         if let Some(wv) = app.get_webview(id) {
             wv.close().map_err(|e| format!("close webview: {e}"))?;
         }
@@ -1728,40 +1731,20 @@ fn is_app_origin(app: &AppHandle, url: &Url) -> bool {
         .unwrap_or(false)
 }
 
-/// Сборка webview контентной вкладки: стартовый URL (External сайта; для
-/// страницы ошибки — App-бандл, см. show_error_page), content-скрипты (монитор
-/// M0 + горячие клавиши таб-бара), аргументы окружения старта, трекинг
-/// URL/заголовка. Ещё один потребитель — окно установленного приложения
-/// (webapps::window, этап 2 duopulse-249): тот же конструктор даёт app-окну
-/// полную машинерию DuoPulse.
-pub(crate) fn build_tab_webview(
-    app: &AppHandle,
-    id: &str,
-    start: WebviewUrl,
-    incognito: bool,
-    app_mode: bool,
-) -> WebviewBuilder<tauri::Wry> {
-    let app_for_load = app.clone();
-    let app_for_title = app.clone();
-    let app_for_dl = app.clone();
-    let builder = WebviewBuilder::new(id, start);
-    // Маркер app-окна (duopulse-255) — ПЕРВЫМ скриптом: content-бандл ниже
-    // читает его при старте (кнопка «⋮» меню приложения + Ctrl-зум); после
-    // бандла было бы поздно — бандл уже решил, что вкладка обычная.
-    let builder = if app_mode {
-        builder.initialization_script("window.__DUOPULSE_APP__ = true;")
-    } else {
-        builder
-    };
-    // Маркер инкогнито (карточка duopulse-096) — ПЕРВЫМ инициализационным
-    // скриптом: контент-скрипты ниже читают его при старте (passwords-fill
-    // этапа 2 duopulse-108 гасит сохранение/автозаполнение по нему).
-    let builder = if incognito {
-        builder.initialization_script("window.__DUOPULSE_INCOGNITO__ = 1;")
-    } else {
-        builder
-    };
-    builder
+/// Общая машинерия контентного webview (duopulse-322 вынесена из
+/// build_tab_webview): инициализационные скрипты (язык UI, бейдж M0, горячие
+/// клавиши, SPA-трекер, монитор медиа, косметика блокировщика, дефолты
+/// субтитров, бандл субтитров, «Пропустить рекламу», закрытие панелей) и
+/// файловые загрузки. Потребители — вкладка main-окна и окно приложения
+/// (WebviewBuilder, дочерний webview), popup-окно window.open (duopulse-322:
+/// WebviewWindowBuilder, самостоятельное окно): у строителей методы с теми же
+/// именами, но нет общего трейта — потому макрос. Вкладочные on_page_load /
+/// on_document_title_changed (трекинг TabManager) остаются в build_tab_webview.
+macro_rules! content_machinery {
+    ($b:expr, $app:expr) => {{
+        let b = $b;
+        let app_for_dl = $app.clone();
+        b
         // HTML5 drag&drop на страницах (duopulse-155): без этого wry ставит
         // свой OLE IDropTarget на HWND webview — перетаскивание мышью внутри
         // страницы (и файловый дроп на контент, content/adapters/file.ts)
@@ -1807,6 +1790,52 @@ pub(crate) fn build_tab_webview(
         .initialization_script(crate::CONTENT_INIT_SCRIPT_AD_SKIP)
         // Закрытие панелей хрома кликом (duopulse-090): репорт из документа.
         .initialization_script(crate::CONTENT_INIT_SCRIPT_PANEL_CLOSE)
+        // Файловые загрузки (карточка duopulse-158): старт — в настроенный
+        // каталог «Загрузки» + события filedl:* (индикатор навбара и секция
+        // «Файлы» панели); итог — filedl:finished.
+        .on_download(move |wv, event| {
+            crate::download::filedl::handle(&app_for_dl, Some(wv.label()), event)
+        })
+    }};
+}
+pub(crate) use content_machinery;
+
+/// Сборка webview контентной вкладки: стартовый URL (External сайта; для
+/// страницы ошибки — App-бандл, см. show_error_page), content-скрипты (монитор
+/// M0 + горячие клавиши таб-бара), аргументы окружения старта, трекинг
+/// URL/заголовка. Ещё один потребитель — окно установленного приложения
+/// (webapps::window, этап 2 duopulse-249): тот же конструктор даёт app-окну
+/// полную машинерию DuoPulse; popup-окна window.open (duopulse-322) собирает
+/// popup.rs тем же макросом content_machinery.
+pub(crate) fn build_tab_webview(
+    app: &AppHandle,
+    id: &str,
+    start: WebviewUrl,
+    incognito: bool,
+    app_mode: bool,
+) -> WebviewBuilder<tauri::Wry> {
+    let app_for_load = app.clone();
+    let app_for_title = app.clone();
+    let builder = WebviewBuilder::new(id, start);
+    // Маркер app-окна (duopulse-255) — ПЕРВЫМ скриптом: content-бандл ниже
+    // читает его при старте (кнопка «⋮» меню приложения + Ctrl-зум); после
+    // бандла было бы поздно — бандл уже решил, что вкладка обычная.
+    let builder = if app_mode {
+        builder.initialization_script("window.__DUOPULSE_APP__ = true;")
+    } else {
+        builder
+    };
+    // Маркер инкогнито (карточка duopulse-096) — ПЕРВЫМ инициализационным
+    // скриптом: контент-скрипты ниже читают его при старте (passwords-fill
+    // этапа 2 duopulse-108 гасит сохранение/автозаполнение по нему).
+    let builder = if incognito {
+        builder.initialization_script("window.__DUOPULSE_INCOGNITO__ = 1;")
+    } else {
+        builder
+    };
+    // Общая машинерия контента (скрипты, загрузки) — content_machinery выше.
+    let builder = content_machinery!(builder, app);
+    builder
         // Аргументы те же, что у UI-webview: окружение WebView2 создаётся
         // первым webview, но дублируем для устойчивости к порядку создания.
         .additional_browser_args(crate::startup_proxy_args())
@@ -1827,13 +1856,14 @@ pub(crate) fn build_tab_webview(
                 .state::<TabManager>()
                 .on_title(&app_for_title, &label, title);
         })
-        // Файловые загрузки (карточка duopulse-158): старт — в настроенный
-        // каталог «Загрузки» + события filedl:* (индикатор навбара и секция
-        // «Файлы» панели); итог — filedl:finished.
-        .on_download(move |wv, event| {
-            crate::download::filedl::handle(&app_for_dl, Some(wv.label()), event)
-        })
+        // Новые окна из страницы (карточка duopulse-057 → duopulse-322):
+        // window.open с фичами окна — отдельное popup-окно, связанное с
+        // открывшей страницей (opener, имя, postMessage, close); target=_blank
+        // и window.open без фич — прежней дорожкой, фоновая вкладка (088).
+        // Логика и механика — popup::new_window_handler.
+        .on_new_window(crate::popup::new_window_handler(app, id))
 }
+
 
 /// Сборка webview внутренней страницы duopulse:// (задача 1.4): UI-бандл
 /// (WebviewUrl::App), горячие клавиши таб-бара работают и на странице,

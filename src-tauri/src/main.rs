@@ -58,6 +58,7 @@ mod omnibox;
 /// Менеджер паролей (этап 1 duopulse-106): passwords.db + ключ под DPAPI.
 mod passwords;
 mod perf;
+mod popup;
 mod prefetch;
 mod proxy;
 mod secrets;
@@ -1826,7 +1827,7 @@ fn chrome_identity_from_ua(ua: &str) -> Option<(String, String, String)> {
 }
 
 #[cfg(windows)]
-unsafe fn apply_chrome_identity(core: &ICoreWebView2) {
+pub(crate) unsafe fn apply_chrome_identity(core: &ICoreWebView2) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
     use windows_core::{HSTRING, Interface, PWSTR};
 
@@ -1903,7 +1904,6 @@ pub(crate) unsafe fn install_content_handlers(
     install_content_messaging(&core, app, tab_id);
     translate_menu::install_translate_menu(&core, &env, app);
     auth::install_basic_auth_handler(&core, app, tab_id);
-    install_new_window_handler(&core, app, tab_id);
     install_cosmetic_prewarm(&core, app, tab_id);
     install_nav_failure_watcher(&core, app, tab_id);
     install_fullscreen_watcher(&core, app, tab_id);
@@ -2322,63 +2322,6 @@ unsafe fn install_nav_failure_watcher(core: &ICoreWebView2, app: &AppHandle, tab
     );
     if let Err(e) = res {
         eprintln!("error-page: NavigationCompleted не установлен: {e}");
-    }
-}
-
-/// «Открыть в новой вкладке» (карточка duopulse-057): target=_blank, средняя
-/// кнопка и пункт контекстного меню WebView2 поднимают NewWindowRequested —
-/// без обработчика запрос попросту умирает (popup-окон у WebView2 нет).
-/// Любой http(s)-запрос становится новой вкладкой DuoPulse (Handled=true,
-/// создание webview — async-задачей: round-trip создания нельзя делать на
-/// потоке цикла событий, см. tabs::open); прочие схемы (about:blank и т.п.)
-/// блокируются. Попап-фильтра по IsUserInitiated нет: в живом рантайме
-/// (пробы карточки 057) WebView2 сообщает true даже скриптовому window.open
-/// при загрузке страницы — фильтр бы только дал ложные блокировки.
-/// Вкладка открывается в ФОНЕ, без перехода на неё (карточка duopulse-088:
-/// «открыть ссылку в новом окне» не должно переключать на новое окно —
-/// активной остаётся текущая, см. tabs::open_background).
-#[cfg(windows)]
-unsafe fn install_new_window_handler(core: &ICoreWebView2, app: &AppHandle, tab_id: &str) {
-    use webview2_com::NewWindowRequestedEventHandler;
-    use windows_core::PWSTR;
-
-    let app = app.clone();
-    let tab_id = tab_id.to_string();
-    let res = core.add_NewWindowRequested(
-        &NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let mut uri_pw = PWSTR::null();
-            args.Uri(&mut uri_pw)?;
-            let uri = webview2_com::CoTaskMemPWSTR::from(uri_pw).to_string();
-            // любое окно закрываем сами: popup-окно WebView2 не создаём
-            args.SetHandled(true)?;
-            if !(uri.starts_with("http://") || uri.starts_with("https://")) {
-                return Ok(()); // чужая схема — блокировано
-            }
-            let app = app.clone();
-            let tab_id = tab_id.clone();
-            tauri::async_runtime::spawn(async move {
-                // Окно приложения (этап 2 duopulse-249): свой origin —
-                // навигация внутри app-окна, чужой — вкладка main (+ фокус),
-                // main закрыт — навигация в app-окне (деграда).
-                if webapps::window::handle_new_window(&app, &tab_id, &uri) {
-                    return;
-                }
-                let manager = app.state::<tabs::TabManager>();
-                // ссылка из инкогнито-вкладки открывается инкогнито (096)
-                let incognito = manager.is_incognito(&tab_id);
-                if let Err(e) = manager.open_background(&app, uri.clone(), incognito) {
-                    eprintln!("tabs: new-window не открыл {uri}: {e}");
-                }
-            });
-            Ok(())
-        })),
-        std::ptr::null_mut(),
-    );
-    if let Err(e) = res {
-        eprintln!("tabs: NewWindowRequested не установлен: {e}");
     }
 }
 

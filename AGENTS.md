@@ -344,6 +344,44 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   e2e/mobile/docs-smoke-last-run.json (gitignore, рантайм-артефакт).
   Скриншоты — %TEMP%/duopulse-264-*.png.
 
+- `e2e/popups/popup-window.mjs` — стенд POPUP-ОКОН (карточка duopulse-322, жалоба
+  «попытался оплатить по Google Pay — окно оплаты не загрузилось»; диагноз №1:
+  каждый NewWindowRequested становился фоновой вкладкой с `window.opener === null`
+  и пустым `window.name` — до правки 5/17): debug-exe + CDP (порт 9262,
+  DUOPULSE_CDP_PORT) + локальный HTTP-стенд (8952: открывшая страница и страница
+  popup с самоотчётом). 18 проверок (0–17): popup с фичами — окно, а не вкладка;
+  `window.open` вернул окно; `window.opener` указует на открывшую страницу;
+  `window.name` сохранён; postMessage в обе стороны; размер = запрошенный;
+  Chrome-идентичность первого запроса (httpLog ua/ch); `window.close()` шимом
+  закрывает (closed в opener); target=_blank и `window.open` без фич —
+  по-прежнему вкладки; popup из инкогнито-вкладки — с opener и в среде
+  открывшей; родной `window.close()` мимо шима ловит страховка
+  WindowCloseRequested; консоль без ошибок. ГРАБЛИ: закрытое окно роняет его
+  CDP-сокет — соединение popup держать до конца фазы; закрывать вкладку по
+  адресу (URL до « | »), а не по заголовку — заголовок с «popup.html» был у
+  самой открывшей вкладки; цель CDP инкогнито-вкладки недоступна — фаза
+  инкогнито читает отчёт заголовком вкладки. Результат —
+  e2e/popups/popup-window-last-run.json (gitignore, рантайм-артефакт).
+- `e2e/popups/google-pay-live.mjs` — живой стенд НАСТОЯЩЕЙ кнопки Google Pay TEST
+  (карточка duopulse-322, диагноз №2): debug-exe + CDP (порт 9278) + локальный
+  «магазин» (8968: pay.js, обёртка window.open); браузерный CDP
+  (Target.setDiscoverTargets + attach к каждой новой цели) ставит наблюдатель
+  сообщений (кому/от кого) в магазин, пейфрейм (OOPIF — из /json/list) и окно
+  оплаты в момент их создания; 6 проверок + снимок окна, ресурсы, отчёт
+  `jserror` самой страницы. Итог: после фикса №1 окно оплаты — настоящее
+  popup-окно 600×600 с opener и именем, но Google Pay в WebView2 идёт устаревшим
+  popup-потоком (`/gp/p/loading`) и падает внутри своего скрипта (TypeError
+  загрузки модуля): в WebView2 нет `window.PaymentRequest` → pay.js (Yi/Zi)
+  выбирает mode 2; в Edge API есть → «hosted»-поток (payment handler: лист
+  оплаты открывает сам браузер по `paymentRequest.show()`). Режимы:
+  `DP322_LISTS=" "` — пустые списки адблока (A/B: списки ни при чём),
+  `DP322_PR=1` — опыт с PaymentRequest-шимом (canMakePayment → true
+  переключает на hosted, но без браузерного листа поток стоит), `--edge` —
+  референс в настоящем Edge (headless; по умолчанию страница лишается
+  PaymentRequest и показывает тот же падающий popup-протокол;
+  `DP322_EDGE_KEEPPR=1` — hosted-поток Edge). Результат —
+  e2e/popups/google-pay-live-last-run.json (gitignore, рантайм-артефакт).
+
 - `e2e/mobile/header-live-smoke.mjs` — стенд ЖИВОГО ОБНОВЛЕНИЯ ШАПКИ
   web-оверлея (карточка 212): debug-APK + CDP 9223 + wg-stand; состав ряда 1
   (бейдж вкладок/«⬇»/щит VPN — нативные Kotlin-вьюхи, читаются uiautomator-

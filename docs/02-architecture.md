@@ -56,7 +56,8 @@ UI и Content общаются с Core только через типизиро�
 
 | Модуль | Ответственность | Библиотеки |
 |---|---|---|
-| `tabs` | жизненный цикл вкладок webview, спящий режим (throttle); адрес вкладки: полные переходы — on_page_load, SPA-навигация (pushState) — сообщения content/url-watch.js (`on_spa_url`, карточка duopulse-057); требования нового окна (target=_blank, «открыть в новой вкладке», средняя кнопка) — COM-обработчик NewWindowRequested открывает вкладку DuoPulse | tauri 2 APIs |
+| `tabs` | жизненный цикл вкладок webview, спящий режим (throttle); адрес вкладки: полные переходы — on_page_load, SPA-навигация (pushState) — сообщения content/url-watch.js (`on_spa_url`, карточка duopulse-057); требования нового окна (target=_blank, «открыть в новой вкладке», средняя кнопка) — обработчик on_new_window (квант NewWindowRequested wry/Tauri) открывает вкладку DuoPulse | tauri 2 APIs |
+| `popup` | настоящие popup-ОКНА для `window.open` с фичами окна (размер/позиция): `NewWindowResponse::Create` → webview в среде открывшей вкладки (тот же профиль), владелец-окно; `window.opener`, `window.name`, postMessage, закрытие по `window.close()` (адрес-маркер в on_navigation + страховка WindowCloseRequested); закрытие вкладки/окна приложения закрывает и его popup (карточка duopulse-322). Особенность подставленного окна: WebMessage из его документа не доходит до COM-обработчиков Core, `navigator.userAgentData` в JS остаётся «Edge WebView2» | tauri 2 APIs |
 | `adblock` | фильтрация запросов/косметика, списки EasyList+uBO, вкл/выкл по сайту | `adblock-rs` |
 | `subtitles` | парсеры SRT/VTT/YouTube-timedtext; хранение cue-таблиц | `nom`/ручные парсеры, `rusqlite` |
 | `translate` | клиенты провайдеров, батчинг, кэш (SQLite), деградация офлайн | `reqwest` |

@@ -241,6 +241,8 @@ impl AppWindows {
             }
             WindowEvent::Destroyed => {
                 app_ev.state::<AppWindows>().unregister(&label_ev);
+                // Popup-окна приложения (duopulse-322) закрываются вместе с ним.
+                crate::popup::close_of(&app_ev, &label_ev);
                 unsafe { destroy_icons(icons) };
             }
             _ => {},
