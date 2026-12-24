@@ -1386,6 +1386,10 @@ export interface SubtitlesStyleDefaults {
    */
   position?: string;
   /**
+   * Множитель кегля в Shorts, % от обычного (50–300; duopulse-327, дефолт 150 — «на 50% больше, чем сейчас»). Действует только в узком плеере.
+   */
+  shortsScalePct?: number;
+  /**
    * Перевернуть порядок строк: перевод выше оригинала (duopulse-181).
    */
   swapRows?: boolean;
@@ -1706,6 +1710,10 @@ export interface SubtitlesStyleInfo {
    */
   position: string;
   /**
+   * Множитель кегля в Shorts, % (50–300; duopulse-327, дефолт 150).
+   */
+  shortsScalePct: number;
+  /**
    * Перевернуть порядок строк: перевод выше оригинала (duopulse-181).
    */
   swapRows: boolean;
@@ -1818,6 +1826,10 @@ export interface SubtitlesStylePatch {
    */
   platePaddingPct?: number | null;
   position?: string | null;
+  /**
+   * Множитель кегля в Shorts, % от обычного (50–300; duopulse-327).
+   */
+  shortsScalePct?: number | null;
   /**
    * Перевернуть порядок строк: перевод выше оригинала (duopulse-181).
    */

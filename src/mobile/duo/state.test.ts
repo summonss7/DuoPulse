@@ -34,6 +34,13 @@ describe("duo mobile settings", () => {
     expect(d.offsetMs).toBe(0);
   });
 
+  it("duopulse-327: множитель Shorts — дефолт 150%, кламп 50–300, хранилище без поля — дефолт", () => {
+    expect(defaultDuoSettings().shortsScalePct).toBe(150);
+    expect(normalizeSettings({ fontScalePct: 100 }).shortsScalePct).toBe(150);
+    expect(normalizeSettings({ shortsScalePct: 9999 }).shortsScalePct).toBe(300);
+    expect(normalizeSettings({ shortsScalePct: 1 }).shortsScalePct).toBe(50);
+  });
+
   it("канонизация: мусорные типы → дефолты, клампы кегля и сдвига", () => {
     const n = normalizeSettings({
       enabled: "да",

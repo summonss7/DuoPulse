@@ -3221,6 +3221,7 @@
                   "plateOpacity": 0.55,
                   "platePaddingPct": 50,
                   "position": "bottom",
+                  "shortsScalePct": 150,
                   "swapRows": false,
                   "textStroke": true,
                   "translationColor": "#bdfe4f"
@@ -3293,6 +3294,13 @@
                 "default": "bottom",
                 "description": "Позиция плашки: bottom|top.",
                 "type": "string"
+              },
+              "shortsScalePct": {
+                "default": 150,
+                "description": "Множитель кегля в Shorts, % от обычного (50–300; duopulse-327, дефолт 150 — «на 50% больше, чем сейчас»). Действует только в узком плеере.",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
               },
               "swapRows": {
                 "default": false,
@@ -3984,6 +3992,7 @@
                   "plateOpacity": 0.55,
                   "platePaddingPct": 50,
                   "position": "bottom",
+                  "shortsScalePct": 150,
                   "swapRows": false,
                   "textStroke": true,
                   "translationColor": "#bdfe4f"
@@ -4056,6 +4065,13 @@
                 "default": "bottom",
                 "description": "Позиция плашки: bottom|top.",
                 "type": "string"
+              },
+              "shortsScalePct": {
+                "default": 150,
+                "description": "Множитель кегля в Shorts, % от обычного (50–300; duopulse-327, дефолт 150 — «на 50% больше, чем сейчас»). Действует только в узком плеере.",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
               },
               "swapRows": {
                 "default": false,
@@ -4611,6 +4627,12 @@
                 "description": "bottom | top.",
                 "type": "string"
               },
+              "shortsScalePct": {
+                "description": "Множитель кегля в Shorts, % (50–300; duopulse-327, дефолт 150).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
+              },
               "swapRows": {
                 "description": "Перевернуть порядок строк: перевод выше оригинала (duopulse-181).",
                 "type": "boolean"
@@ -4636,6 +4658,7 @@
               "plateOpacity",
               "platePaddingPct",
               "position",
+              "shortsScalePct",
               "swapRows",
               "textStroke",
               "translationColor"
@@ -4912,6 +4935,15 @@
               "position": {
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "shortsScalePct": {
+                "description": "Множитель кегля в Shorts, % от обычного (50–300; duopulse-327).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },
@@ -7904,6 +7936,12 @@
                 "description": "bottom | top.",
                 "type": "string"
               },
+              "shortsScalePct": {
+                "description": "Множитель кегля в Shorts, % (50–300; duopulse-327, дефолт 150).",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
+              },
               "swapRows": {
                 "description": "Перевернуть порядок строк: перевод выше оригинала (duopulse-181).",
                 "type": "boolean"
@@ -7929,6 +7967,7 @@
               "plateOpacity",
               "platePaddingPct",
               "position",
+              "shortsScalePct",
               "swapRows",
               "textStroke",
               "translationColor"

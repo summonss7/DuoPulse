@@ -135,6 +135,7 @@ describe("collectPageMedia — ответ страницы на {media:true}", (
       getDuoTracks: () => [track("original")],
       getOffsetMs: () => 0,
       getStyle: () => DEFAULT_SUBTITLE_STYLE,
+      getPlateMetrics: () => null, // duopulse-327: плашку не позиционировали
     };
     const realDoc = fakeDoc(`${HDREZKA_HTML}<video src="https://cdn.example/trailer.mp4"></video>`);
     installSubsDownload(

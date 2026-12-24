@@ -291,6 +291,9 @@ pub struct SubtitlesStyleDefaults {
     /// Поля подложки — насколько рамка выходит за буквы, % прежних полей
     /// (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).
     pub plate_padding_pct: u32,
+    /// Множитель кегля в Shorts, % от обычного (50–300; duopulse-327, дефолт
+    /// 150 — «на 50% больше, чем сейчас»). Действует только в узком плеере.
+    pub shorts_scale_pct: u32,
 }
 
 /// hex #rgb/#rrggbb → канонический #rrggbb ( lowercase); прочее — None.
@@ -327,6 +330,7 @@ impl Default for SubtitlesStyleDefaults {
             plate_frame: false,
             plate_enabled: true,
             plate_padding_pct: 50,
+            shorts_scale_pct: 150,
         }
     }
 }
@@ -370,6 +374,7 @@ impl SubtitlesConfig {
         self.style.margin_pct = self.style.margin_pct.min(25);
         self.style.plate_opacity = self.style.plate_opacity.clamp(0.0, 1.0);
         self.style.plate_padding_pct = self.style.plate_padding_pct.min(200);
+        self.style.shorts_scale_pct = self.style.shorts_scale_pct.clamp(50, 300);
         let defaults = SubtitlesStyleDefaults::default();
         let fix = |v: String, fallback: &str| {
             normalize_hex_color(&v).unwrap_or_else(|| fallback.to_string())
@@ -555,6 +560,7 @@ pub fn content_defaults_script(dir: &Path) -> String {
                 "plateFrame": subs.style.plate_frame,
                 "plateEnabled": subs.style.plate_enabled,
                 "platePaddingPct": subs.style.plate_padding_pct,
+                "shortsScalePct": subs.style.shorts_scale_pct,
             },
         },
     });
@@ -1056,6 +1062,7 @@ mod tests {
                 plate_frame: false,
                 plate_enabled: false,
                 plate_padding_pct: 999,
+                shorts_scale_pct: 999,
             },
         }
         .normalized();
@@ -1080,6 +1087,7 @@ mod tests {
         assert!(!cfg.style.plate_frame, "рамка плашки (duopulse-312) проходит");
         assert!(!cfg.style.plate_enabled, "подложка (duopulse-318) проходит");
         assert_eq!(cfg.style.plate_padding_pct, 200, "кламп полей подложки (duopulse-318)");
+        assert_eq!(cfg.style.shorts_scale_pct, 300, "кламп множителя Shorts (duopulse-327)");
         // неизвестная позиция и пустой язык — к дефолтам
         let cfg = SubtitlesConfig {
             default_translation_lang: String::new(),
@@ -1097,6 +1105,7 @@ mod tests {
                 font_scale_pct: 3,
                 plate_opacity: -0.5,
                 plate_padding_pct: 0,
+                shorts_scale_pct: 0,
                 ..SubtitlesStyleDefaults::default()
             },
             ..SubtitlesConfig::default()
@@ -1105,6 +1114,7 @@ mod tests {
         assert_eq!(low.style.font_scale_pct, 10, "кегль от 10% (прежде пол 75)");
         assert_eq!(low.style.plate_opacity, 0.0, "непрозрачность от 0 (прежде пол 0,2)");
         assert_eq!(low.style.plate_padding_pct, 0, "поля от 0");
+        assert_eq!(low.style.shorts_scale_pct, 50, "множитель Shorts от 50% (duopulse-327)");
         // дефолт (duopulse-318): кегль 75%, непрозрачность 0,55, рамка выкл,
         // подложка вкл, поля 50%
         let d = SubtitlesStyleDefaults::default();
@@ -1112,6 +1122,7 @@ mod tests {
             (d.font_scale_pct, d.plate_opacity, d.plate_frame, d.plate_enabled, d.plate_padding_pct),
             (75, 0.55, false, true, 50)
         );
+        assert_eq!(d.shorts_scale_pct, 150, "в Shorts на 50% крупнее (duopulse-327)");
 
         let dir = tmp_dir("subs");
         save_subtitles(&dir, &cfg).unwrap();
@@ -1210,6 +1221,7 @@ mod tests {
                     plate_frame: false,
                     plate_enabled: false,
                     plate_padding_pct: 160,
+                    shorts_scale_pct: 220,
                 },
             },
         )
@@ -1228,6 +1240,7 @@ mod tests {
         assert_eq!(parsed["subtitles"]["style"]["plateFrame"], false, "duopulse-312");
         assert_eq!(parsed["subtitles"]["style"]["plateEnabled"], false, "duopulse-318");
         assert_eq!(parsed["subtitles"]["style"]["platePaddingPct"], 160, "duopulse-318");
+        assert_eq!(parsed["subtitles"]["style"]["shortsScalePct"], 220, "duopulse-327");
         // duopulse-128: без переключений lastEnabled нет (null — прежнее
         // поведение новых окон); после сохранения — в литерале и чтении.
         assert!(parsed["subtitles"]["lastEnabled"].is_null());

@@ -739,6 +739,7 @@ duoBtn.addEventListener("click", () => {
     await duo.loadAsrSettings();
     duoPanel = new DuoPanel(
       {
+        isNarrowPlayer: () => duo.isNarrowPlayer,
         onUpdate: (patch) => {
           duo.update(patch);
           duoPanel?.sync();

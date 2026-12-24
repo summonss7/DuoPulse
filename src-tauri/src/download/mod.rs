@@ -617,7 +617,10 @@ fn run_media_job(
                     // duopulse-316: стиль ЖИВОЙ плашки (styleInfo вкладки) —
                     // вшитые субтитры тем же видом, что при просмотре:
                     // рамка/цвета/позиция/отступ/масштаб; нет поля — дефолты
-                    let ass_style = crate::subtitles::ass::AssStyle::from_reply(v.get("style"));
+                    // duopulse-327: геометрия живой плашки — тот же кегль (доля высоты кадра,
+                    // с множителем Shorts) и канва по пропорциям кадра
+                    let ass_style = crate::subtitles::ass::AssStyle::from_reply(v.get("style"))
+                        .with_plate(v.get("plate"));
                     // duo: [{role, cues:[{startMs,endMs,text}], topStarts}]
                     let mut tracks: Vec<(bool, Vec<crate::subtitles::Cue>, Vec<i64>)> = Vec::new();
                     if let Some(arr) = v.get("duo").and_then(|x| x.as_array()) {

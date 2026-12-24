@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ActiveRow } from "../engine/subtitles-engine";
 import { SubtitlesOverlay } from "./overlay";
-import { MAX_ROW_LINES } from "./style";
+import { MAX_ROW_LINES, type SubtitleStyle } from "./style";
 
 const row = (text: string, top = false): ActiveRow => ({ trackId: "yt:ro:asr", text, top });
 
@@ -113,5 +113,66 @@ describe("SubtitlesOverlay — рамка вокруг строк (duopulse-312)
     overlay.setStyle({ plateEnabled: true });
     expect(plateCssText()[0]).toContain("background:linear-gradient(");
     expect(plateCssText()[0]).toContain("blur(2px)");
+  });
+});
+
+// duopulse-327: в узком плеере (колонка Shorts — бокс выше своей ширины)
+// кегль плашки — fontScalePct × shortsScalePct, колесо над плашкой крутит
+// множитель Shorts и не трогает общий кегль обычных видео; обычный бокс —
+// как прежде. Геометрию видео подменяем: happy-dom даёт нули.
+describe("SubtitlesOverlay — множитель Shorts (duopulse-327)", () => {
+  const rect = (w: number, h: number, left = 0, top = 0): DOMRect =>
+    ({ left, top, right: left + w, bottom: top + h, width: w, height: h, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+  // Колесо проверяем через stepFontSize (то, что зовёт слушатель wheel после
+  // геометрии курсора): реальный WheelEvent в happy-dom съедают слушатели
+  // плашек прежних тестов — их контейнеры уже удалены, но «видимы» для самих себя.
+  const shown = (w: number, h: number): SubtitlesOverlay => {
+    const overlay = new SubtitlesOverlay();
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => rect(w, h);
+    overlay.show([row("Привет")], video);
+    return overlay;
+  };
+  const plate = (): HTMLElement => document.querySelector<HTMLElement>("[data-duopulse-subtitles] > div")!;
+
+  it("узкий бокс (колонка Shorts 480×850): дефолт 75% × 150% — кегль в полтора раза крупнее", () => {
+    shown(480, 850);
+    expect(plate().style.fontSize).toBe("calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * 1.13)");
+  });
+
+  it("обычный бокс (1280×720): кегль как прежде — множитель Shorts не участвует; геометрия наружу", () => {
+    const overlay = shown(1280, 720);
+    expect(plate().style.fontSize).toBe("calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * 0.75)");
+    expect(overlay.metrics()).toEqual({ boxW: 1280, boxH: 720, narrow: false, videoW: 0, videoH: 0 });
+    expect(new SubtitlesOverlay().metrics()).toBeNull(); // плашку не позиционировали
+  });
+
+  it("колесо в Shorts (stepFontSize): 150 → 160, общий кегль 75 не меняется; патч уходит наружу", () => {
+    const seen: SubtitleStyle[] = [];
+    const overlay = new SubtitlesOverlay({ onStyleChange: (s) => seen.push(s) });
+    const video = document.createElement("video");
+    video.getBoundingClientRect = () => rect(480, 850);
+    overlay.show([row("Привет")], video);
+    overlay.stepFontSize(1);
+    expect(overlay.styleInfo().shortsScalePct).toBe(160);
+    expect(overlay.styleInfo().fontScalePct).toBe(75);
+    expect(seen[seen.length - 1]?.shortsScalePct).toBe(160);
+    expect(plate().style.fontSize).toContain("* 1.20)"); // 75 × 1.6
+    expect(overlay.metrics()?.narrow).toBe(true);
+  });
+
+  it("колесо по обычному видео (stepFontSize) крутит общий кегль (75 → 85), множитель Shorts на месте", () => {
+    const overlay = shown(1280, 720);
+    overlay.stepFontSize(1);
+    overlay.stepFontSize(1); // шаг кегля stepScale: 75 → 90 → 100, не множителя
+    expect(overlay.styleInfo().fontScalePct).toBe(100);
+    expect(overlay.styleInfo().shortsScalePct).toBe(150);
+    expect(plate().style.fontSize).toContain("* 1.00)");
+  });
+
+  it("панельный патч кегля в Shorts умножается на множитель (100% → 1.50)", () => {
+    const overlay = shown(480, 850);
+    overlay.setStyle({ fontScalePct: 100, shortsScalePct: 100 });
+    expect(plate().style.fontSize).toContain("* 1.00)");
   });
 });

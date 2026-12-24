@@ -57,6 +57,13 @@ export interface SubtitleStyle {
    * (duopulse-318): 0–200, дефолт 50 — «в два раза ближе к буквам, чем
    * сейчас»; 100 — как было (0.28em 0.65em, duopulse-316). */
   platePaddingPct: number;
+  /** Кегль в Shorts, % от обычного кегля (duopulse-327: «в шортсах масштаб
+   * субтитров отдельно регулировать от обычных видео; на 50% больше, чем
+   * сейчас»): множитель поверх fontScalePct — действует только в УЗКОМ
+   * плеере (бокс видео выше своей ширины: колонка Shorts, вертикальный
+   * ролик), где кегль держится по ширине и без него втрое мельче обычного
+   * видео. 50–300, шаг 10, дефолт 150. */
+  shortsScalePct: number;
 }
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
@@ -74,12 +81,16 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   plateFrame: false,
   plateEnabled: true,
   platePaddingPct: 50,
+  shortsScalePct: 150,
 };
 
 /** Нижняя граница кегля — 10% (duopulse-318: прежде 75 — «читаемость»; хозяин просил от 10). */
 export const SCALE_MIN_PCT = 10;
 export const SCALE_MAX_PCT = 300;
 export const SCALE_STEP_PCT = 10;
+/** Границы множителя Shorts (duopulse-327): 50–300%, шаг — кегля (10). */
+export const SHORTS_SCALE_MIN_PCT = 50;
+export const SHORTS_SCALE_MAX_PCT = 300;
 export const MARGIN_MAX_PCT = 25;
 /** Потолок полей подложки, % от прежних (duopulse-318): 200 — вдвое шире бывшей. */
 export const PLATE_PADDING_MAX_PCT = 200;
@@ -148,6 +159,11 @@ export function mergeStyle(base: SubtitleStyle, patch: Partial<SubtitleStyle>): 
       0,
       PLATE_PADDING_MAX_PCT,
     ),
+    shortsScalePct: clamp(
+      Math.round(numOf(patch.shortsScalePct, base.shortsScalePct)),
+      SHORTS_SCALE_MIN_PCT,
+      SHORTS_SCALE_MAX_PCT,
+    ),
   };
 }
 
@@ -174,6 +190,56 @@ export function rowDisplayOrder(
 export function stepScale(currentPct: number, direction: number): number {
   const stepped = Math.round((currentPct + (direction > 0 ? SCALE_STEP_PCT : -SCALE_STEP_PCT)) / SCALE_STEP_PCT) * SCALE_STEP_PCT;
   return clamp(stepped, SCALE_MIN_PCT, SCALE_MAX_PCT);
+}
+
+/** Шаг множителя Shorts колесом в узком плеере (duopulse-327): тот же шаг
+ * кегля 10, границы 50–300. */
+export function stepShortsScale(currentPct: number, direction: number): number {
+  const stepped = Math.round((currentPct + (direction > 0 ? SCALE_STEP_PCT : -SCALE_STEP_PCT)) / SCALE_STEP_PCT) * SCALE_STEP_PCT;
+  return clamp(stepped, SHORTS_SCALE_MIN_PCT, SHORTS_SCALE_MAX_PCT);
+}
+
+/** Узкий плеер (Shorts, duopulse-327): бокс видео выше своей ширины. Кегль
+ * плашки держится по ШИРИНЕ бокса (2.6cqw < 4.6cqh) — колонка Shorts даёт
+ * втрое меньший кегль, чем обычное видео во весь плеер; вертикальный ролик
+ * на обычной странице (плеер широкий, кадр в pillarbox) узким не считается —
+ * там кегль обычный. Нулевая/мусорная геометрия — не узкий. */
+export function isNarrowBox(boxW: number, boxH: number): boolean {
+  return boxW > 0 && boxH > 0 && boxH > boxW;
+}
+
+/** Итоговый масштаб кегля плашки, % (duopulse-327): ручной fontScalePct, в
+ * узком плеере — × shortsScalePct/100, в границах кегля 10–300 (как
+ * plateFontSizeCss). База авто-подгона плашки и кегль вшивания. */
+export function effectiveScalePct(
+  style: Pick<SubtitleStyle, "fontScalePct" | "shortsScalePct">,
+  narrow: boolean,
+): number {
+  const base = clamp(Math.round(numOf(style.fontScalePct, DEFAULT_SUBTITLE_STYLE.fontScalePct)), SCALE_MIN_PCT, SCALE_MAX_PCT);
+  const multiplier = narrow
+    ? clamp(numOf(style.shortsScalePct, DEFAULT_SUBTITLE_STYLE.shortsScalePct), SHORTS_SCALE_MIN_PCT, SHORTS_SCALE_MAX_PCT) / 100
+    : 1;
+  return clamp(base * multiplier, SCALE_MIN_PCT, SCALE_MAX_PCT);
+}
+
+/** Базовый кегль плашки до ручного масштаба, px (формула plateFontSizeCss):
+ * clamp(9px, min(2.6cqw, 4.6cqh), 34px) от бокса видео. */
+export const PLATE_FONT_MIN_PX = 9;
+export const PLATE_FONT_MAX_PX = 34;
+export function plateBaseFontPx(boxW: number, boxH: number): number {
+  return Math.max(
+    PLATE_FONT_MIN_PX,
+    Math.min(Math.min(0.026 * boxW, 0.046 * boxH), PLATE_FONT_MAX_PX),
+  );
+}
+
+/** Кегль плашки в процентах ВЫСОТЫ бокса видео (вшивание, duopulse-327):
+ * ручной кегль (без преходящего авто-подгона) относительно кадра — вшитые
+ * строки занимают в файле ту же долю высоты, что плашка при просмотре.
+ * Нулевая высота — undefined (вызывающий — прежняя формула 5% канвы). */
+export function plateFontHeightPct(boxW: number, boxH: number, scalePct: number): number | undefined {
+  if (!(boxW > 0) || !(boxH > 0)) return undefined;
+  return (plateBaseFontPx(boxW, boxH) * (clamp(scalePct, SCALE_MIN_PCT, SCALE_MAX_PCT) / 100) * 100) / boxH;
 }
 
 /** Потолок плашки — доля высоты видео (карточка 046, docs/03 §5): при
@@ -344,5 +410,5 @@ export function plateCss(
  * даёт плашке ужаться вместе с окном. */
 export function plateFontSizeCss(fontScalePct: number): string {
   const scale = (clamp(fontScalePct, SCALE_MIN_PCT, SCALE_MAX_PCT) / 100).toFixed(2);
-  return `calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * ${scale})`;
+  return `calc(clamp(${PLATE_FONT_MIN_PX}px, min(2.6cqw, 4.6cqh), ${PLATE_FONT_MAX_PX}px) * ${scale})`;
 }

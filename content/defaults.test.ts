@@ -69,6 +69,7 @@ describe("baseStyle (задача 5.1)", () => {
       plateFrame: false, // рамка — дефолт выкл (duopulse-318)
       plateEnabled: true, // подложка — дефолт вкл; поля — дефолт 50% (файл без новых полей)
       platePaddingPct: 50,
+      shortsScalePct: 150, // множитель Shorts — дефолт 150% (duopulse-327)
     });
   });
 
@@ -76,7 +77,7 @@ describe("baseStyle (задача 5.1)", () => {
     const style = baseStyle(
       win({
         subtitles: {
-          style: { fontScalePct: 9999, position: "side", marginPct: 90, plateOpacity: 2, platePaddingPct: 9999 },
+          style: { fontScalePct: 9999, position: "side", marginPct: 90, plateOpacity: 2, platePaddingPct: 9999, shortsScalePct: 9999 },
         },
       }),
     );
@@ -85,13 +86,15 @@ describe("baseStyle (задача 5.1)", () => {
     expect(style.marginPct).toBe(25);
     expect(style.plateOpacity).toBe(1);
     expect(style.platePaddingPct).toBe(200);
+    expect(style.shortsScalePct).toBe(300); // duopulse-327
     // duopulse-318: нижние границы — кегль от 10% (прежде 75), непрозрачность от 0 (прежде 0,2)
     const low = baseStyle(
-      win({ subtitles: { style: { fontScalePct: 5, plateOpacity: -1, platePaddingPct: -5 } } }),
+      win({ subtitles: { style: { fontScalePct: 5, plateOpacity: -1, platePaddingPct: -5, shortsScalePct: -5 } } }),
     );
     expect(low.fontScalePct).toBe(10);
     expect(low.plateOpacity).toBe(0);
     expect(low.platePaddingPct).toBe(0);
+    expect(low.shortsScalePct).toBe(50);
   });
 
   it("старые settings.json без цветов — фирменные дефолты (карточка 059)", () => {

@@ -123,6 +123,7 @@ const state: DuoState = {
     plateFrame: false,
     plateEnabled: true,
     platePaddingPct: 50,
+    shortsScalePct: 150,
   },
 };
 
@@ -392,6 +393,10 @@ function renderStyle(): void {
   const val = document.getElementById("duoScaleVal") as HTMLElement;
   slider.value = String(state.style.fontScalePct);
   val.textContent = `${state.style.fontScalePct}%`;
+  // duopulse-327: множитель кегля в Shorts — отдельный слайдер
+  const shortsSlider = document.getElementById("duoShortsScale") as HTMLInputElement;
+  shortsSlider.value = String(state.style.shortsScalePct ?? 150);
+  (document.getElementById("duoShortsScaleVal") as HTMLElement).textContent = `${state.style.shortsScalePct ?? 150}%`;
   const fontSel = document.getElementById("duoFontFamily") as HTMLSelectElement;
   if (state.style.fontFamily) fontSel.value = state.style.fontFamily;
   for (const b of (document.getElementById("duoPosition") as HTMLElement).children) {
@@ -860,6 +865,15 @@ export function initDuo(): void {
   });
   scaleSlider.addEventListener("change", () => {
     void bridge.subtitles.setStyle({ style: { fontScalePct: Number(scaleSlider.value) } }).catch(err);
+  });
+  // duopulse-327: множитель Shorts — кегль в узком плеере (колонка Shorts)
+  const shortsSlider = document.getElementById("duoShortsScale") as HTMLInputElement;
+  const shortsVal = document.getElementById("duoShortsScaleVal") as HTMLElement;
+  shortsSlider.addEventListener("input", () => {
+    shortsVal.textContent = `${shortsSlider.value}%`;
+  });
+  shortsSlider.addEventListener("change", () => {
+    void bridge.subtitles.setStyle({ style: { shortsScalePct: Number(shortsSlider.value) } }).catch(err);
   });
   // Гарнитура (карточка 068): живая смена — set-style патчит fontFamily,
   // оверлей перекладывает font-family плашки на месте (строки наследуют).

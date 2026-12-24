@@ -97,6 +97,8 @@ pub struct SubtitlesStyleInfo {
     /// Поля подложки — насколько рамка выходит за буквы, % прежних полей
     /// (0–200; duopulse-318, дефолт 50 — в два раза ближе к буквам).
     pub plate_padding_pct: u32,
+    /// Множитель кегля в Shorts, % (50–300; duopulse-327, дефолт 150).
+    pub shorts_scale_pct: u32,
 }
 
 impl Default for SubtitlesStyleInfo {
@@ -116,6 +118,7 @@ impl Default for SubtitlesStyleInfo {
             plate_frame: false,
             plate_enabled: true,
             plate_padding_pct: 50,
+            shorts_scale_pct: 150,
         }
     }
 }

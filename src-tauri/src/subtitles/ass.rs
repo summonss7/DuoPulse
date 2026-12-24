@@ -79,6 +79,14 @@ pub fn parse(input: &str) -> ParsedCues {
     }
 }
 
+/// Событие с невидимым текстом: первый override-блок гасит заливку строк
+/// (\1a&HFF& / \alpha&HFF&) — слои подложки градиента DuoPulse (duopulse-327);
+/// репликой не является. Караоке-переход \t из прозрачного старта — остаётся.
+fn is_invisible_event(raw_text: &str) -> bool {
+    let head = raw_text.split('}').next().unwrap_or("").to_ascii_lowercase();
+    (head.contains("\\1a&hff&") || head.contains("\\alpha&hff&")) && !head.contains("\\t(")
+}
+
 /// Стандартный порядок полей Dialogue ASS v4+ (SSA v4 отличается только
 /// первым полем Marked вместо Layer — индексы Start/End/Text те же).
 const DEFAULT_EVENT_FIELDS: [&str; 10] = [
@@ -115,6 +123,11 @@ fn parse_dialogue(
     // Текст — последнее поле Format (в ASS/SSA всегда последнее); файлах без
     // поля Text берём хвост строки как есть.
     let raw_text = field("text").unwrap_or_else(|| parts.last().copied().unwrap_or(""));
+    // Слои подложки градиента DuoPulse (duopulse-327): текст события
+    // полностью прозрачен — это коробка под строками, не реплика.
+    if is_invisible_event(raw_text) {
+        return;
+    }
     let (text, top) = clean_text(raw_text);
     if text.trim().is_empty() {
         return; // рисунок {\p} или пустая реплика — не cue (молча: в опенингах их сотни)
@@ -244,6 +257,13 @@ pub struct AssStyle {
     /// Поля подложки, % прежних (0–200; duopulse-318, дефолт 50) —
     /// масштабирует Outline коробки рамки.
     pub plate_padding_pct: f64,
+    /// Кегль живой плашки в % высоты кадра (duopulse-327): Some — вшитые
+    /// строки занимают ту же долю высоты кадра, что плашка при просмотре;
+    /// None — прежняя формула (54 px канвы 1080 = 5%) × font_scale_pct.
+    pub font_height_pct: Option<f64>,
+    /// Пропорции кадра (ширина/высота медиа, duopulse-327): канва .ass
+    /// повторяет пропорции — вертикальный Shorts не сжимает кегль. None — 16:9.
+    pub aspect: Option<f64>,
 }
 
 impl Default for AssStyle {
@@ -261,6 +281,8 @@ impl Default for AssStyle {
             font_scale_pct: 75.0,
             plate_enabled: true,
             plate_padding_pct: 50.0,
+            font_height_pct: None,
+            aspect: None,
         }
     }
 }
@@ -310,7 +332,29 @@ impl AssStyle {
                 .and_then(|x| x.as_f64())
                 .filter(|x| (0.0..=PLATE_PADDING_MAX_PCT).contains(x))
                 .unwrap_or(d.plate_padding_pct),
+            font_height_pct: d.font_height_pct,
+            aspect: d.aspect,
         }
+    }
+
+    /// Геометрия живой плашки из ответа контент-слоя (duopulse-327, поле
+    /// plate {fontHeightPct, aspect, narrow}): кегль в % высоты кадра и
+    /// пропорции медиа. Нет поля/мусор — по-полевому прежние формулы (5%
+    /// канвы, канва 16:9); кегль Shorts уже учтён контент-слоем в fontHeightPct.
+    pub fn with_plate(mut self, v: Option<&serde_json::Value>) -> Self {
+        if let Some(v) = v.filter(|v| v.is_object()) {
+            if let Some(pct) = v.get("fontHeightPct").and_then(|x| x.as_f64()) {
+                if (0.3..=20.0).contains(&pct) {
+                    self.font_height_pct = Some(pct);
+                }
+            }
+            if let Some(a) = v.get("aspect").and_then(|x| x.as_f64()) {
+                if (0.2..=5.0).contains(&a) {
+                    self.aspect = Some(a);
+                }
+            }
+        }
+        self
     }
 }
 
@@ -434,33 +478,113 @@ fn escape_ass_text(text: &str) -> String {
     text.replace('{', "｛").replace('}', "｝").replace('\n', "\\N")
 }
 
+/// Высота канвы .ass, px: кегли, поля и отступы — в её единицах.
+const PLAY_RES_Y: f64 = 1080.0;
+
+/// Градиентная подложка в кадре (duopulse-327, жалоба «при скачивании видео
+/// субтитры без подложки и рамки — настройки не смотрит»): libass градиентов
+/// не рисует, а вид плашки по умолчанию с duopulse-318 — градиент (рамка
+/// выкл), который вшивание прежде не рисовало вовсе. Плашка-градиент
+/// собирается ВЛОЖЕННЫМИ слоями коробки BorderStyle=3 с тем же текстом и
+/// клипом «от верха канвы до границы слоя»: у верха плашки слои все (плотность
+/// plateOpacity), к нижнему краю — всё меньше, как linear-gradient плашки.
+/// Слои растут от ИЗВЕСТНОГО края коробки: при Alignment 2 это низ (канва −
+/// MarginV + поля), при Alignment 8 — верх (MarginV − поля).
+/// Полоса слоя, px канвы, и пределы числа слоёв: полоса 4 px (двустрочная
+/// плашка ≈ 100 px — 24 слоя) даёт спад без заметных ступеней, и у нижнего
+/// края коробки спад заканчивается на ~5% (у градиента плашки там ноль).
+/// Каждый слой — СВОЙ Layer ASS: libass расталкивает одновременные события
+/// одного слоя вверх столбцом (коллизии субтитров — поймано живым рендером),
+/// события разных слоёв не сталкиваются и рисуются по номеру — строки плашки
+/// идут слоем выше всех слоёв коробки.
+const GRADIENT_STRIP_PX: f64 = 4.0;
+const GRADIENT_LAYERS_MIN: usize = 6;
+const GRADIENT_LAYERS_MAX: usize = 24;
+/// Высота строки текста libass, доли кегля — оценка высоты коробки для
+/// раскладки полос. Живым рендером Arial: две строки 35+41 px + поля 2×7 =
+/// 90 px коробки → строка ≈ 1,0 кегля. Оценка скорее меньше реальной
+/// коробки: верх плашки тогда просто насыщен (все слои), не недобран.
+const LINE_HEIGHT: f64 = 1.0;
+/// Стиль коробки градиента: тот же кегль/позиция, текст невидим.
+const BOX_STYLE: &str = "DPBox";
+
 /// Стиль строки по индексу дорожки в наборе (rowStyleFor плашки): 0 —
 /// оригинал (цвет стиля, 100% кегля), 1 — перевод (свой цвет, 85%), далее —
 /// 75% кегля с прозрачностью 25%. Цвета и масштаб — настройки плашки
 /// (duopulse-316: в кадре то же, что при просмотре). Override-блок строки.
 fn row_override(index: usize, style: &AssStyle) -> String {
-    let scale = style.font_scale_pct.clamp(SCALE_MIN_PCT, SCALE_MAX_PCT) / 100.0;
-    let fs = |base: f64| (base * scale).round() as i64;
+    let fs = row_font_px(index, font_scale(style)) as i64;
     // ASS-цвета &HAABBGGRR: лайм #bdfe4f → B=4f G=fe R=bd → &H004FFEBD;
     // прозрачность 25% (приглушённые строки) → альфа 0x40.
+    // ass_color уже несёт префикс &H — не дублируем
     match index {
-        // ass_color уже несёт префикс &HAABBGGRR — не дублируем
-        0 => format!("{{\\fs{}\\c{}&}}", fs(FS_ORIGINAL), ass_color(&style.original_color, 0.0)),
-        1 => format!("{{\\fs{}\\c{}&}}", fs(FS_TRANSLATION), ass_color(&style.translation_color, 0.0)),
-        _ => format!("{{\\fs{}\\c{}&}}", fs(FS_MUTED), ass_color(&style.muted_color, 0.25)),
+        0 => format!("{{\\fs{}\\c{}&}}", fs, ass_color(&style.original_color, 0.0)),
+        1 => format!("{{\\fs{}\\c{}&}}", fs, ass_color(&style.translation_color, 0.0)),
+        _ => format!("{{\\fs{}\\c{}&}}", fs, ass_color(&style.muted_color, 0.25)),
     }
 }
 
-/// Строка Style: заголовок канвы по настройкам плашки (duopulse-316). Рамка
-/// — BorderStyle=3: коробка цветом подложки (OutlineColour с прозрачностью
-/// plateOpacity×0.85 — как plateCss), поля коробки — Outline =
-/// FRAME_BOX_PAD × platePaddingPct (duopulse-318); выкл — прежняя обводка
-/// строк Outline=2 (textStroke плашки). Позиция — Alignment 2/8,
-/// отступ края — MarginV = marginPct % высоты канвы.
-fn style_line(style: &AssStyle) -> String {
-    let scale = style.font_scale_pct.clamp(SCALE_MIN_PCT, SCALE_MAX_PCT) / 100.0;
-    let fs = (FS_ORIGINAL * scale).round() as i64;
-    let margin_v = (style.margin_pct.clamp(0.0, 25.0) / 100.0 * 1080.0).round() as i64;
+/// Кегль строки по индексу дорожки (100/85/75% базового кегля канвы —
+/// rowStyleFor плашки) × масштаб, px.
+fn row_font_px(index: usize, scale: f64) -> f64 {
+    let base = match index {
+        0 => FS_ORIGINAL,
+        1 => FS_TRANSLATION,
+        _ => FS_MUTED,
+    };
+    (base * scale).round()
+}
+
+/// Масштаб кегля канвы: живой кегль плашки (duopulse-327 — та же доля
+/// высоты кадра, что при просмотре) либо прежний — font_scale_pct к 5%
+/// канвы (54 px из 1080).
+fn font_scale(style: &AssStyle) -> f64 {
+    match style.font_height_pct {
+        Some(pct) => pct / (FS_ORIGINAL / PLAY_RES_Y * 100.0),
+        None => style.font_scale_pct.clamp(SCALE_MIN_PCT, SCALE_MAX_PCT) / 100.0,
+    }
+}
+
+/// Ширина канвы .ass (duopulse-327): высота 1080, ширина — пропорции кадра
+/// (16:9 — прежние 1920, вертикальный Shorts 9:16 — 608). Прежде широкая
+/// канва вписывалась в узкий кадр с сохранением пропорций — кегль в
+/// скачанном Shorts сжимался втрое против обычного видео.
+fn canvas_w(style: &AssStyle) -> i64 {
+    match style.aspect {
+        Some(a) if (0.2..=5.0).contains(&a) => (PLAY_RES_Y * a).round() as i64,
+        _ => 1920,
+    }
+}
+
+/// Отступ края канвы, px: marginPct высоты (0–25).
+fn margin_v_px(style: &AssStyle) -> i64 {
+    (style.margin_pct.clamp(0.0, 25.0) / 100.0 * PLAY_RES_Y).round() as i64
+}
+
+/// Поля коробки рамки/градиента, px канвы: FRAME_BOX_PAD × platePaddingPct
+/// (duopulse-318; ScaledBorderAndShadow масштабирует их вместе с кадром).
+fn box_pad_px(style: &AssStyle) -> i64 {
+    (FRAME_BOX_PAD * style.plate_padding_pct.clamp(0.0, PLATE_PADDING_MAX_PCT) / 100.0).round() as i64
+}
+
+/// Режим градиентной подложки: рамка выкл, подложка вкл, непрозрачность > 0
+/// (вид плашки по умолчанию с duopulse-318). Рамка — сплошная коробка
+/// BorderStyle=3 самого стиля DP; подложка выкл/0 — только строки.
+fn gradient_on(style: &AssStyle) -> bool {
+    style.plate_enabled && !style.plate_frame && style.plate_opacity > 0.0
+}
+
+/// Строки [V4+ Styles] по настройкам плашки (duopulse-316). DP — строки
+/// набора: рамка вкл — BorderStyle=3, коробка цветом подложки
+/// (OutlineColour с прозрачностью plateOpacity×0.85 — как plateCss), поля
+/// коробки — Outline = FRAME_BOX_PAD × platePaddingPct (duopulse-318); иначе
+/// — обводка строк Outline=2 (textStroke плашки). Позиция — Alignment 2/8,
+/// отступ края — MarginV = marginPct % высоты канвы. Градиентная подложка
+/// (duopulse-327) — второй стиль DPBox: та же коробка с невидимым текстом,
+/// прозрачность каждого слоя задаёт событие.
+fn style_lines(style: &AssStyle) -> String {
+    let fs = (FS_ORIGINAL * font_scale(style)).round() as i64;
+    let margin_v = margin_v_px(style);
     let alignment = if style.position == "top" { 8 } else { 2 };
     // duopulse-318: подложка выкл или непрозрачность 0 — без коробки (как
     // plateCss плашки), только обводка строк; поля коробки масштабируются
@@ -468,24 +592,112 @@ fn style_line(style: &AssStyle) -> String {
     let plate_on = style.plate_enabled && style.plate_opacity > 0.0;
     let (border, outline, outline_color, back) = if plate_on && style.plate_frame {
         let box_color = ass_color(&style.plate_color, 1.0 - style.plate_opacity * FRAME_OPACITY_FACTOR);
-        let pad =
-            (FRAME_BOX_PAD * style.plate_padding_pct.clamp(0.0, PLATE_PADDING_MAX_PCT) / 100.0).round() as i64;
-        (3, pad, box_color.clone(), box_color)
+        (3, box_pad_px(style), box_color.clone(), box_color)
     } else {
-        let stroke = if style.text_stroke { 2 } else { 0 };
-        (1, stroke, ass_color("#000000", 0.0).clone(), "&H96000000".into())
+        let stroke = if style.text_stroke { 2_i64 } else { 0 };
+        (1, stroke, ass_color("#000000", 0.0), "&H96000000".to_string())
     };
     let primary = ass_color(&style.original_color, 0.0);
-    format!(
-        "Style: DP,Arial,{fs},{primary},&H00FFFFFF,{outline_color},{back},0,0,0,0,100,100,0,0,{border},{outline},0,{alignment},120,120,{margin_v},1"
-    )
+    let mut out = format!(
+        "Style: DP,Arial,{fs},{primary},&H00FFFFFF,{outline_color},{back},0,0,0,0,100,100,0,0,{border},{outline},0,{alignment},120,120,{margin_v},1\n"
+    );
+    if gradient_on(style) {
+        // текст невидим (&HFFFFFFFF: альфа FF), коробка — цветом подложки
+        let plate = ass_color(&style.plate_color, 0.0);
+        out.push_str(&format!(
+            "Style: {BOX_STYLE},Arial,{fs},&HFFFFFFFF,&H00FFFFFF,{plate},{plate},0,0,0,0,100,100,0,0,3,{},0,{alignment},120,120,{margin_v},1\n",
+            box_pad_px(style)
+        ));
+    }
+    out
+}
+
+/// Строка реплики плашки: override-блок строки + текст (в градиенте текст
+/// повторяется в каждом слое подложки), кегль и число визуальных строк —
+/// оценка высоты коробки.
+struct PlateLine {
+    text: String,
+    font_px: f64,
+    rows: usize,
+}
+
+impl PlateLine {
+    fn new(index: usize, raw: &str, style: &AssStyle) -> Self {
+        Self {
+            text: format!("{}{}", row_override(index, style), escape_ass_text(raw)),
+            font_px: row_font_px(index, font_scale(style)),
+            rows: 1 + raw.matches('\n').count(),
+        }
+    }
+}
+
+/// Реплика плашки в кадре: строки набора — событие стиля DP (перевод сверху,
+/// \N между). В режиме градиента (duopulse-327) под строками — коробка
+/// вложенными слоями DPBox: слой k покрывает канву от верха до своей
+/// границы; непрозрачность слоёв подобрана так, что накопленная линейно
+/// спадает от plateOpacity у верха плашки до нуля у низа (как градиент
+/// плашки). Слои — слой 0, строки — слой 1 (поверх коробки).
+fn push_plate_event(
+    out: &mut String,
+    t0: i64,
+    t1: i64,
+    align_top: bool,
+    lines: &[PlateLine],
+    style: &AssStyle,
+) {
+    let (t0s, t1s) = (fmt_ass_time(t0), fmt_ass_time(t1));
+    let align = if align_top { "{\\an8}" } else { "" };
+    let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\\N");
+    if !gradient_on(style) {
+        out.push_str(&format!("Dialogue: 0,{t0s},{t1s},DP,,0,0,0,,{align}{text}\n"));
+        return;
+    }
+    // Оценка высоты коробки: строки (кегль × высота строки) + поля.
+    let height = lines.iter().map(|l| l.font_px * LINE_HEIGHT * l.rows as f64).sum::<f64>()
+        + 2.0 * box_pad_px(style) as f64;
+    let layers = (height / GRADIENT_STRIP_PX)
+        .round()
+        .clamp(GRADIENT_LAYERS_MIN as f64, GRADIENT_LAYERS_MAX as f64) as usize;
+    let strip = height / layers as f64;
+    // Известный край коробки: Alignment 2 — низ (канва − MarginV + поля),
+    // Alignment 8 — верх (MarginV − поля).
+    let (edge, dir) = if align_top {
+        (margin_v_px(style) as f64 - box_pad_px(style) as f64, 1.0)
+    } else {
+        (PLAY_RES_Y - margin_v_px(style) as f64 + box_pad_px(style) as f64, -1.0)
+    };
+    let top = style.plate_opacity.clamp(0.0, 1.0);
+    for k in 1..=layers {
+        // Накопленная непрозрачность после k слоёв — C_k = top × k/layers
+        // (линейный градиент плашки); непрозрачность слоя — из предыдущей
+        // накопленной: (C_k − C_{k−1}) / (1 − C_{k−1}).
+        let prev = top * (k - 1) as f64 / layers as f64;
+        let cumulative = top * k as f64 / layers as f64;
+        let opacity = ((cumulative - prev) / (1.0 - prev)).clamp(0.0, 1.0);
+        if opacity <= 0.004 {
+            continue; // rounds to a fully transparent byte
+        }
+        // Слой k доходит до известного края коробки (низ при Alignment 2,
+        // верх при Alignment 8) — у края самый прозрачный.
+        let offset = if align_top { k as f64 * strip } else { (layers - k) as f64 * strip };
+        let y = (edge + dir * offset).clamp(0.0, PLAY_RES_Y).round() as i64;
+        // ASS-альфа — прозрачность (00 непрозрачно, FF прозрачно).
+        let transparency = ((1.0 - opacity) * 255.0).round() as u8;
+        out.push_str(&format!(
+            "Dialogue: {k},{t0s},{t1s},{BOX_STYLE},,0,0,0,,{{\\1a&HFF&\\3a&H{transparency:02X}&\\clip(0,0,{},{y})}}{align}{text}\n",
+            canvas_w(style)
+        ));
+    }
+    // строки — слоем выше всех слоёв коробки
+    out.push_str(&format!("Dialogue: {},{t0s},{t1s},DP,,0,0,0,,{align}{text}\n", layers + 1));
 }
 
 /// Собрать .ass набора дорожек со сдвигом показа offset_ms и стилем плашки
-/// (duopulse-316 — вид в кадре как при просмотре: рамка/цвета/позиция/
-/// масштаб; AssStyle::default() — прежний вид гайда 06 §6). Сдвиг
-/// пользователя — в кадре то же, что видит плашка; уехавшие до нуля реплики
-/// обрезаются/выбрасываются. Пустой набор — файл с заголовком без реплик.
+/// (duopulse-316 — вид в кадре как при просмотре: рамка/градиент/цвета/
+/// позиция/масштаб; AssStyle::default() — прежний вид гайда 06 §6). Канва —
+/// пропорции кадра (duopulse-327). Сдвиг пользователя — в кадре то же, что
+/// видит плашка; уехавшие до нуля реплики обрезаются/выбрасываются. Пустой
+/// набор — файл с заголовком без реплик.
 pub fn write_ass(tracks: &[AssTrack], offset_ms: i64, style: &AssStyle) -> String {
     // (start, end, text, top) со сдвигом; выброшенные cue сдвигом не участвуют
     let shifted: Vec<Vec<(i64, i64, String, bool)>> = tracks
@@ -523,17 +735,18 @@ pub fn write_ass(tracks: &[AssTrack], offset_ms: i64, style: &AssStyle) -> Strin
     let mut out = String::from(
         "[Script Info]\n\
          ; DuoPulse — вшитые дуо-субтитры (duopulse-289), стиль как у плашки\n\
-         ScriptType: v4.00+\n\
-         PlayResX: 1920\n\
-         PlayResY: 1080\n\
-         WrapStyle: 0\n\
+         ScriptType: v4.00+\n",
+    );
+    out.push_str(&format!("PlayResX: {}\nPlayResY: 1080\n", canvas_w(style)));
+    out.push_str(
+        "WrapStyle: 0\n\
          ScaledBorderAndShadow: yes\n\
          \n\
          [V4+ Styles]\n\
          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
     );
-    out.push_str(&style_line(style));
-    out.push_str("\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+    out.push_str(&style_lines(style));
+    out.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
     for w in points.windows(2) {
         let (t0, t1) = (w[0], w[1]);
         // порядок показа — как rowDisplayOrder плашки: переводы сверху,
@@ -542,8 +755,8 @@ pub fn write_ass(tracks: &[AssTrack], offset_ms: i64, style: &AssStyle) -> Strin
             .filter(|&i| !shifted[i].is_empty())
             .collect();
         order.sort_by_key(|&i| !tracks[i].translation);
-        let mut lines: Vec<String> = Vec::new();
-        let mut top_lines: Vec<String> = Vec::new();
+        let mut lines: Vec<PlateLine> = Vec::new();
+        let mut top_lines: Vec<PlateLine> = Vec::new();
         for &i in &order {
             // активный cue дорожки на t0: последний начавшийся и не закончившийся
             let cue = shifted[i]
@@ -551,7 +764,7 @@ pub fn write_ass(tracks: &[AssTrack], offset_ms: i64, style: &AssStyle) -> Strin
                 .filter(|(s, e, _, _)| *s <= t0 && *e > t0)
                 .max_by_key(|(s, _, _, _)| *s);
             let Some((_, _, text, top)) = cue else { continue };
-            let line = format!("{}{}", row_override(i, style), escape_ass_text(text));
+            let line = PlateLine::new(i, text, style);
             if *top {
                 top_lines.push(line);
             } else {
@@ -559,21 +772,11 @@ pub fn write_ass(tracks: &[AssTrack], offset_ms: i64, style: &AssStyle) -> Strin
             }
         }
         if !lines.is_empty() {
-            out.push_str(&format!(
-                "Dialogue: 0,{},{},DP,,0,0,0,,{}\n",
-                fmt_ass_time(t0),
-                fmt_ass_time(t1),
-                lines.join("\\N"),
-            ));
-            // верхняя плашка — своё событие на тот же сегмент
+            push_plate_event(&mut out, t0, t1, false, &lines, style);
         }
         if !top_lines.is_empty() {
-            out.push_str(&format!(
-                "Dialogue: 0,{},{},DP,,0,0,0,,{{\\an8}}{}\n",
-                fmt_ass_time(t0),
-                fmt_ass_time(t1),
-                top_lines.join("\\N"),
-            ));
+            // верхняя плашка — своё событие на тот же сегмент
+            push_plate_event(&mut out, t0, t1, true, &top_lines, style);
         }
     }
     out
@@ -810,7 +1013,7 @@ mod tests {
     }
 
     fn dialogues(s: &str) -> Vec<&str> {
-        s.lines().filter(|l| l.starts_with("Dialogue: ")).collect()
+        s.lines().filter(|l| l.starts_with("Dialogue: ") && l.contains(",DP,,")).collect()
     }
 
     #[test]
@@ -826,7 +1029,7 @@ mod tests {
         let d = dialogues(&out);
         assert_eq!(d.len(), 1, "одна склейка на общее окно: {out}");
         assert!(
-            d[0].starts_with("Dialogue: 0,0:00:01.00,0:00:03.00,DP,,0,0,0,,"),
+            d[0].starts_with("Dialogue: 25,0:00:01.00,0:00:03.00,DP,,0,0,0,,"),
             "{d:?}"
         );
         // перевод (индекс 1, лайм) — ПЕРВЫЙ, оригинал (белый) — вторым, \N между
@@ -1063,6 +1266,138 @@ mod tests {
         ];
         std::fs::write(&out_path, write_ass(&tracks, 0, &AssStyle::default())).unwrap();
     }
+
+    /// Слои коробки градиента: (граница клипа по Y, байт прозрачности \3a)
+    /// в порядке следования.
+    fn box_layers(s: &str) -> Vec<(i64, u8)> {
+        s.lines()
+            .filter(|l| l.contains(",DPBox,,"))
+            .map(|l| {
+                let clip = l.split("\\clip(0,0,").nth(1).unwrap();
+                let y: i64 = clip.split(')').next().unwrap().rsplit(',').next().unwrap().parse().unwrap();
+                let byte = l.split("\\3a&H").nth(1).unwrap();
+                (y, u8::from_str_radix(&byte[..2], 16).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn write_ass_gradient_plate_is_layered_box() {
+        // вид плашки по умолчанию (рамка выкл, подложка вкл — duopulse-318/327):
+        // под строками коробка вложенными слоями DPBox — непрозрачность копится
+        // к верху плашки до plateOpacity, реплика — одна, слоем 1 поверх
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[] },
+        ];
+        let out = write_ass(&tracks, 0, &AssStyle::default());
+        let d = dialogues(&out);
+        assert_eq!(d.len(), 1, "реплика одна — строка поверх слоёв подложки: {out}");
+        assert!(d[0].starts_with("Dialogue: 24,0:00:01.00,0:00:03.00,DP,,0,0,0,,"), "{d:?}");
+        // коробка: (35 + 41)×1,0 + 2×7 = 90 px, полосы по 4 → 23 слоя
+        let layers = box_layers(&out);
+        assert_eq!(layers.len(), 23, "{out}");
+        // известный край — низ плашки: 1080 − 65 (MarginV) + 7 (поля) = 1022;
+        // границы растут к краю, последний слой — до края
+        assert!(layers.windows(2).all(|w| w[0].0 < w[1].0), "границы растут к низу: {layers:?}");
+        assert!(layers.iter().all(|(y, _)| *y >= 920 && *y <= 1022), "{layers:?}");
+        assert_eq!(layers.last().unwrap().0, 1022, "последний слой доходит до края коробки");
+        // накопленная непрозрачность всех слоёв — plateOpacity 0,55 (линейный
+        // градиент от неё у верха плашки к нулю у низа); непрозрачность слоя
+        // у края выше одиночного верхнего (та же доля спада на меньший остаток) —
+        // байт ПРОЗРАЧНОСТИ (a/255 — непрозрачность слоя) убывает к краю
+        let cum = 1.0 - layers.iter().map(|(_, a)| *a as f64 / 255.0).product::<f64>();
+        assert!((cum - 0.55).abs() < 0.03, "{cum}");
+        assert!(layers.windows(2).all(|w| w[0].1 >= w[1].1), "{layers:?}");
+        // верхний слой — прозрачность 0xF9, нижний — 0xF2; каждый слой — свой
+        // Layer (1..23), строки — слоем 24; стиль коробки — невидимый текст,
+        // цвет подложки, BorderStyle=3, поля 7 (50% от 14)
+        assert!(out.contains("Dialogue: 1,0:00:01.00,0:00:03.00,DPBox,,0,0,0,,{\\1a&HFF&\\3a&HF9&\\clip(0,0,1920,"), "{out}");
+        assert!(out.contains("Dialogue: 23,0:00:01.00,0:00:03.00,DPBox,,0,0,0,,{\\1a&HFF&\\3a&HF2&\\clip("), "{out}");
+        assert!(
+            out.contains("Style: DPBox,Arial,41,&HFFFFFFFF,&H00FFFFFF,&H00170E0A,&H00170E0A,0,0,0,0,100,100,0,0,3,7,0,2,120,120,65,1"),
+            "{out}"
+        );
+        // рамка вкл — сплошная коробка самого стиля DP, слоёв нет, реплика — слой 0;
+        // подложка выкл — тоже без слоёв
+        let frame = write_ass(&tracks, 0, &AssStyle { plate_frame: true, ..AssStyle::default() });
+        assert!(box_layers(&frame).is_empty() && !frame.contains("DPBox"));
+        assert!(dialogues(&frame)[0].starts_with("Dialogue: 0,"));
+        let off = write_ass(&tracks, 0, &AssStyle { plate_enabled: false, ..AssStyle::default() });
+        assert!(box_layers(&off).is_empty() && !off.contains("DPBox"));
+        let zero = write_ass(&tracks, 0, &AssStyle { plate_opacity: 0.0, ..AssStyle::default() });
+        assert!(box_layers(&zero).is_empty(), "{zero}");
+    }
+
+    #[test]
+    fn write_ass_gradient_top_plate_anchors_at_margin() {
+        // реплики верхнего расположения (\an8): известный край коробки — верх,
+        // MarginV − поля = 65 − 7 = 58; слои — от верха канвы вниз до него
+        let tracks = [AssTrack { translation: false, cues: &[cue(0, 1_000, "титр")], top_starts: &[0] }];
+        let out = write_ass(&tracks, 0, &AssStyle::default());
+        let layers = box_layers(&out);
+        assert_eq!(layers.len(), 14, "{out}"); // 41 + 14 = 55 px, полосы по 4
+        assert!(layers.iter().all(|(y, _)| *y > 58 && *y < 200), "{layers:?}");
+        assert!(out.contains(",DPBox,,0,0,0,,{\\1a&HFF&\\3a&H"), "{out}");
+        assert!(out.contains(")}{\\an8}{\\fs41\\c&H00FFFFFF&}титр"), "{out}");
+        assert!(out.contains("Dialogue: 15,0:00:00.00,0:00:01.00,DP,,0,0,0,,{\\an8}"), "{out}");
+    }
+
+    #[test]
+    fn write_ass_live_font_height_and_shorts_canvas() {
+        // duopulse-327: кегль живой плашки — та же доля высоты кадра, что при
+        // просмотре (3,45% → 54×3,45/5 = 37 px канвы), канва — пропорции кадра:
+        // вертикальный Shorts 9:16 → 608×1080 (прежде широкая канва
+        // вписывалась в узкий кадр и сжимала кегль втрое)
+        let tracks = [AssTrack { translation: false, cues: &[cue(0, 1_000, "x")], top_starts: &[] }];
+        let shorts = AssStyle::default().with_plate(Some(&serde_json::json!({
+            "fontHeightPct": 3.45, "aspect": 0.5625, "narrow": true,
+        })));
+        let out = write_ass(&tracks, 0, &shorts);
+        assert!(out.contains("PlayResX: 608"), "{out}");
+        assert!(out.contains("\\clip(0,0,608,"), "{out}");
+        assert!(out.contains("Style: DP,Arial,37,"), "{out}");
+        assert!(out.contains("{\\fs37\\c&H00FFFFFF&}x"), "{out}");
+        // 16:9 — прежняя канва; кегль больше не зависит от fontScalePct
+        let wide = AssStyle::default().with_plate(Some(&serde_json::json!({
+            "fontHeightPct": 3.9375, "aspect": 1.7778,
+        })));
+        let wide_out = write_ass(&tracks, 0, &wide);
+        assert!(wide_out.contains("PlayResX: 1920") && wide_out.contains("Style: DP,Arial,43,"), "{wide_out}");
+        // нет поля / не объект / мусор — прежние формулы (5% канвы × масштаб, 16:9)
+        assert_eq!(AssStyle::default().with_plate(None), AssStyle::default());
+        assert_eq!(AssStyle::default().with_plate(Some(&serde_json::json!("мусор"))), AssStyle::default());
+        let g = AssStyle::default().with_plate(Some(&serde_json::json!({
+            "fontHeightPct": 999.0, "aspect": -1.0,
+        })));
+        assert!(g.font_height_pct.is_none() && g.aspect.is_none());
+        assert!(write_ass(&tracks, 0, &g).contains("PlayResX: 1920"));
+        // разовый квадрат 1:1 — квадратная канва
+        let square = AssStyle { aspect: Some(1.0), ..AssStyle::default() };
+        assert!(write_ass(&tracks, 0, &square).contains("PlayResX: 1080"));
+    }
+
+    #[test]
+    fn parse_skips_invisible_box_layers() {
+        // слои подложки градиента (duopulse-327): текст события невидим —
+        // репликой не является; караоке-переход \t с прозрачного старта — реплика
+        let file = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+            Dialogue: 0,0:00:01.00,0:00:02.00,DPBox,,0,0,0,,{\\an2\\1a&HFF&\\3a&H0C&\\clip(0,0,1920,900)}Привет\n\
+            Dialogue: 0,0:00:01.00,0:00:02.00,DPBox,,0,0,0,,{\\an2\\1a&HFF&\\3a&H0C&\\clip(0,0,1920,950)}Привет\n\
+            Dialogue: 1,0:00:01.00,0:00:02.00,DP,,0,0,0,,{\\fs54\\c&H00FFFFFF&}Привет\n\
+            Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\alpha&HFF&\\t(\\alpha&H00&)}караоке\n";
+        let parsed = parse(file);
+        assert_eq!(parsed.cues.len(), 2, "{:?}", parsed.cues);
+        assert_eq!(parsed.cues[0].text, "Привет");
+        assert_eq!(parsed.cues[1].text, "караоке");
+        // round-trip файла с градиентом: слоёв в репликах нет
+        let tracks = [
+            AssTrack { translation: false, cues: &[cue(1_000, 3_000, "Hello world")], top_starts: &[] },
+            AssTrack { translation: true, cues: &[cue(1_000, 3_000, "Привет мир")], top_starts: &[1_000] },
+        ];
+        assert_eq!(parse(&write_ass(&tracks, 0, &AssStyle::default())).cues.len(), 2);
+    }
+
 
     #[test]
     fn write_ass_parses_back_roundtrip() {

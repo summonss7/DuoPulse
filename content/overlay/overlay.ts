@@ -25,17 +25,32 @@ import {
   MARGIN_MAX_PCT,
   PLATE_MAX_SHARE,
   cssFontFamily,
+  effectiveScalePct,
+  isNarrowBox,
   rowDisplayOrder,
   fitStepPct,
   plateCss,
   plateFontSizeCss,
   rowStyleFor,
   stepScale,
+  stepShortsScale,
   mergeStyle,
   visibleRowText,
   type SubtitleStyle,
   type PlateLegacyLook,
 } from "./style";
+
+/** Геометрия живой плашки для вшивания (duopulse-327): бокс видео (кегль
+ *  плашки в % его высоты — как при просмотре), узкий ли плеер (Shorts —
+ *  множитель shortsScalePct уже в кегле) и пропорции САМОГО кадра. */
+export interface PlateMetrics {
+  boxW: number;
+  boxH: number;
+  narrow: boolean;
+  /** Внутренние размеры медиа (videoWidth/videoHeight), 0 — неизвестны. */
+  videoW: number;
+  videoH: number;
+}
 
 const OVERLAY_ATTR = "data-duopulse-subtitles";
 /** Тёмная обводка строк для читаемости на светлом видео (гайд 06 §6: 2px);
@@ -93,6 +108,12 @@ export class SubtitlesOverlay {
   private fitDirty = true;
   private lastFitW = 0;
   private lastFitH = 0;
+  /** Бокс видео последнего позиционирования и признак узкого плеера
+   *  (Shorts, duopulse-327): в узком кегль — fontScalePct × shortsScalePct,
+   *  колесо над плашкой крутит множитель Shorts, а не общий кегль. */
+  private boxW = 0;
+  private boxH = 0;
+  private narrow = false;
   private wheelBound = false;
   private repositionBound = false;
   private resizeObserver: ResizeObserver | null = null;
@@ -130,6 +151,38 @@ export class SubtitlesOverlay {
     return { ...this.style };
   }
 
+  /** Геометрия живой плашки (вшивание, duopulse-327); null — видео нет или
+   *  бокс нулевой (свёрнутое окно). Бокс читается ЖИВЫМ прямоугольником видео,
+   *  а не кэшем последнего позиционирования: в скрытой вкладке ResizeObserver
+   *  не тикает (рендер-шаги стоят) — ответ download-subs уходил бы с прежней
+   *  геометрией после смены размера плеера; кэш — только пока видео отсоединено. */
+  metrics(video?: HTMLVideoElement | null): PlateMetrics | null {
+    const v = video ?? this.video;
+    let boxW = this.boxW;
+    let boxH = this.boxH;
+    if (v?.isConnected) {
+      const r = v.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        boxW = r.width;
+        boxH = r.height;
+      }
+    }
+    if (!(boxW > 0) || !(boxH > 0)) return null;
+    return {
+      boxW,
+      boxH,
+      narrow: isNarrowBox(boxW, boxH),
+      videoW: v?.videoWidth ?? 0,
+      videoH: v?.videoHeight ?? 0,
+    };
+  }
+
+  /** Итоговый ручной кегль, % (duopulse-327): с множителем Shorts в узком
+   *  плеере; база авто-подгона и кегль плашки. */
+  private get manualPct(): number {
+    return effectiveScalePct(this.style, this.narrow);
+  }
+
   /** Изменить настройки отображения (клампы — mergeStyle); применяется к
    * уже созданной плашке немедленно: цвета/обводка перекрашивают строки
    * на месте (карточка 059), без пересоздания узлов. */
@@ -142,7 +195,7 @@ export class SubtitlesOverlay {
     this.style = mergeStyle(this.style, patch);
     // Ручной масштаб — база авто-подгона: стартуем с него, fit при показе
     // уменьшит под потолок (колесо/панель работают поверх, карточка 046).
-    this.autoPct = this.style.fontScalePct;
+    this.autoPct = this.manualPct;
     this.fitDirty = true;
     if (this.plate) this.applyPlateStyle();
     // Перестановка строк (duopulse-181): порядок на плашке меняется —
@@ -247,6 +300,11 @@ export class SubtitlesOverlay {
   private positionOver(video: HTMLVideoElement): void {
     if (!this.container || !this.plate) return;
     const r = video.getBoundingClientRect();
+    // Узкий плеер (duopulse-327) узнаём до раннего выхода: скрытый бокс
+    // (0×0 — свёрнутое окно) считаем не узким, кегль не меняем.
+    this.boxW = r.width;
+    this.boxH = r.height;
+    this.narrow = isNarrowBox(r.width, r.height);
     if (r.width <= 0 || r.height <= 0) {
       this.hide();
       return;
@@ -279,7 +337,7 @@ export class SubtitlesOverlay {
     this.lastFitH = videoH;
     this.fitDirty = false;
     const maxH = videoH * PLATE_MAX_SHARE;
-    this.autoPct = this.style.fontScalePct;
+    this.autoPct = this.manualPct;
     this.applyPlateStyle();
     for (let i = 0; i < 4; i++) {
       // Потолок — для каждой плашки своя (общий кегль): верхняя и основная
@@ -423,10 +481,21 @@ export class SubtitlesOverlay {
         e.stopImmediatePropagation();
         const direction = e.deltaY < 0 ? 1 : -1;
         if (e.shiftKey) this.opts.onOffsetStep?.(direction);
-        else this.setStyle({ fontScalePct: stepScale(this.style.fontScalePct, direction) });
+        else this.stepFontSize(direction);
       },
       { capture: true, passive: false },
     );
+  }
+
+  /** Шаг кегля колесом над плашкой (docs/03 §5): ±10%. В узком плеере
+   *  (Shorts, duopulse-327) крутит отдельный множитель shortsScalePct —
+   *  общий кегль обычных видео не трогает. */
+  stepFontSize(direction: number): void {
+    if (this.narrow) {
+      this.setStyle({ shortsScalePct: stepShortsScale(this.style.shortsScalePct, direction) });
+    } else {
+      this.setStyle({ fontScalePct: stepScale(this.style.fontScalePct, direction) });
+    }
   }
 
   /** Отслеживание CSS-бокса видео (fullscreen/театр/миниплеер) — после

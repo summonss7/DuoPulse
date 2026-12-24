@@ -395,6 +395,11 @@ export class MobileDuo {
     }, round === 0 ? HEAL_SETTLE_MS[0] : HEAL_SETTLE_MS[round]);
   }
 
+  /** Плеер узкий (Shorts): кнопки кегля панели крутят множитель Shorts (duopulse-327). */
+  get isNarrowPlayer(): boolean {
+    return this.overlay.isNarrow;
+  }
+
   /** Патч настроек (панель): персист + пересборка набора/стиля. */
   update(patch: Partial<DuoMobileSettings>): void {
     this.settings = { ...this.settings, ...patch };

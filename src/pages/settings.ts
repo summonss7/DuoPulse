@@ -53,6 +53,7 @@ interface SubtitlesForm {
   plateFrame: boolean;
   plateEnabled: boolean;
   platePaddingPct: number;
+  shortsScalePct: number;
 }
 
 const el = (tag: string, cls?: string): HTMLElement => {
@@ -196,6 +197,16 @@ export function initSettingsPage(): void {
   scale.step = "5";
   const scaleVal = el("span", "set-range-val");
   scale.addEventListener("input", () => (scaleVal.textContent = pct(Number(scale.value))));
+  // Размер в Shorts (duopulse-327): множитель кегля в узком плеере YouTube
+  // Shorts — отдельная настройка, обычные видео не трогает; дефолт 150%
+  // («на 50% больше, чем сейчас»).
+  const shortsScale = document.createElement("input");
+  shortsScale.type = "range";
+  shortsScale.min = "50";
+  shortsScale.max = "300";
+  shortsScale.step = "5";
+  const shortsScaleVal = el("span", "set-range-val");
+  shortsScale.addEventListener("input", () => (shortsScaleVal.textContent = pct(Number(shortsScale.value))));
   // Гарнитура (карточка duopulse-068): только фирменные с кириллическими
   // сабсетами (Inter, JetBrains Mono) плюс системная.
   const fontSel = document.createElement("select");
@@ -339,6 +350,7 @@ export function initSettingsPage(): void {
   subs.body.append(
     field(t("Язык перевода по умолчанию"), defLangSel, t("язык второй строки набора по Alt+D")),
     field(t("Размер плашки"), scale),
+    field(t("Размер в Shorts"), shortsScale, t("кегль в узком плеере Shorts, % от размера плашки: 150% — в полтора раза крупнее")),
     field(t("Гарнитура плашки"), fontSel, t("фирменные с кириллицей или системная")),
     field(t("Позиция плашки"), posSeg),
     field(t("Отступ от края видео"), margin),
@@ -358,6 +370,7 @@ export function initSettingsPage(): void {
   subsRow.append(subsSave, subsStatus);
   subs.body.append(subsRow);
   scale.parentElement?.append(scaleVal);
+  shortsScale.parentElement?.append(shortsScaleVal);
   margin.parentElement?.append(marginVal);
   opacity.parentElement?.append(opacityVal);
   padding.after(paddingVal); // значение — сразу за слайдером, до подсказки (flex-строка поля)
@@ -365,6 +378,7 @@ export function initSettingsPage(): void {
   const subsForm = (): SubtitlesForm => ({
     lang: defLangSel.value,
     fontScalePct: Number(scale.value),
+    shortsScalePct: Number(shortsScale.value),
     fontFamily: fontSel.value,
     position: posTop.classList.contains("on") ? "top" : "bottom",
     marginPct: Number(margin.value),
@@ -386,6 +400,7 @@ export function initSettingsPage(): void {
           defaultTranslationLang: form.lang,
           style: {
             fontScalePct: form.fontScalePct,
+            shortsScalePct: form.shortsScalePct,
             fontFamily: form.fontFamily,
             position: form.position,
             marginPct: form.marginPct,
@@ -1750,6 +1765,8 @@ export function initSettingsPage(): void {
       fillDefLangSel(all.subtitles.defaultTranslationLang ?? "ru");
       scale.value = String(st.fontScalePct ?? 75);
       scaleVal.textContent = pct(st.fontScalePct ?? 75);
+      shortsScale.value = String(st.shortsScalePct ?? 150); // duopulse-327
+      shortsScaleVal.textContent = pct(st.shortsScalePct ?? 150);
       fontSel.value = st.fontFamily ?? "Inter";
       segSet(st.position ?? "bottom");
       margin.value = String(st.marginPct ?? 6);

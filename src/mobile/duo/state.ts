@@ -8,6 +8,8 @@ import {
   DEFAULT_SUBTITLE_STYLE,
   SCALE_MAX_PCT,
   SCALE_MIN_PCT,
+  SHORTS_SCALE_MAX_PCT,
+  SHORTS_SCALE_MIN_PCT,
   type SubtitleStyle,
 } from "../../../content/overlay/style";
 import { OFFSET_LIMIT_MS } from "../../../content/engine/subtitles-engine";
@@ -50,6 +52,10 @@ export interface DuoMobileSettings {
   /** Масштаб кегля плашки, % (10–300, шаг 10 — как десктоп; duopulse-318
    * расширил вниз с 75, дефолт 75 — DEFAULT_SUBTITLE_STYLE). */
   fontScalePct: number;
+  /** Множитель кегля в Shorts, % от обычного (50–300; duopulse-327, дефолт
+   * 150): действует в узком плеере — бокс выше своей ширины (вертикальный
+   * ролик/Shorts), где кегль держится по ширине и без него заметно мельче. */
+  shortsScalePct: number;
   /** Позиция плашки. */
   position: "bottom" | "top";
   /** Сдвиг показа, мс (±10 с). */
@@ -62,6 +68,7 @@ export function defaultDuoSettings(): DuoMobileSettings {
     originalId: null,
     translation: AUTO_TRANSLATION,
     fontScalePct: DEFAULT_SUBTITLE_STYLE.fontScalePct,
+    shortsScalePct: DEFAULT_SUBTITLE_STYLE.shortsScalePct,
     position: DEFAULT_SUBTITLE_STYLE.position,
     offsetMs: 0,
   };
@@ -92,6 +99,7 @@ export function normalizeSettings(raw: unknown): DuoMobileSettings {
     originalId: typeof v.originalId === "string" && v.originalId ? v.originalId : null,
     translation: canonTranslation(v.translation),
     fontScalePct: Math.min(SCALE_MAX_PCT, Math.max(SCALE_MIN_PCT, Math.round(num(v.fontScalePct, d.fontScalePct)))),
+    shortsScalePct: Math.min(SHORTS_SCALE_MAX_PCT, Math.max(SHORTS_SCALE_MIN_PCT, Math.round(num(v.shortsScalePct, d.shortsScalePct)))),
     position: v.position === "top" ? "top" : "bottom",
     offsetMs: Math.min(OFFSET_LIMIT_MS, Math.max(-OFFSET_LIMIT_MS, Math.round(num(v.offsetMs, 0)))),
   };
@@ -118,7 +126,7 @@ export function saveDuoSettings(s: DuoMobileSettings, storage: Pick<Storage, "se
 /** Стиль плашки мобильной ветки: фиксированные фирменные цвета гайда 06 §6,
  * управляемые панелью — кегль и позиция (цвета/гарнитура — вне этапа 2). */
 export function mobilePlateStyle(s: DuoMobileSettings): SubtitleStyle {
-  return { ...DEFAULT_SUBTITLE_STYLE, fontScalePct: s.fontScalePct, position: s.position };
+  return { ...DEFAULT_SUBTITLE_STYLE, fontScalePct: s.fontScalePct, position: s.position, shortsScalePct: s.shortsScalePct };
 }
 
 /** Разбор выбора перевода. */

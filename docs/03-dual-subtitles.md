@@ -182,6 +182,7 @@ interface SubtitleStyle {
   plateOpacity: number;            // 0–1, дефолт 0,55 (duopulse-318: прежде 0.2–1, дефолт 0,78)
   plateEnabled: boolean;           // подложка вкл/выкл (duopulse-318, дефолт вкл)
   platePaddingPct: number;         // поля подложки, % прежних (0–200; duopulse-318, дефолт 50)
+  shortsScalePct: number;           // множитель кегля в Shorts, % от обычного (50–300; duopulse-327, дефолт 150) — только в узком плеере (бокс видео выше своей ширины: колонка Shorts); обычное видео не трогает
   plateFrame: boolean;             // плотная рамка вокруг строк (duopulse-312; дефолт выкл — duopulse-318)
   originalColor: string;           // hex #rrggbb — строка оригинала
   translationColor: string;        // строка перевода

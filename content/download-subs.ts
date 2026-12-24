@@ -12,6 +12,18 @@ import type { AdapterTrackList, SubtitlesParser, TrackRef } from "./adapters/typ
 import { collectPageMedia, type PageMediaInfo } from "./page-media";
 import type { Track } from "./types";
 import type { SubtitleStyle } from "./overlay/style";
+import { effectiveScalePct, plateFontHeightPct } from "./overlay/style";
+import type { PlateMetrics } from "./overlay/overlay";
+
+/** Геометрия живой плашки для вшивания (duopulse-327): кегль плашки в %
+ *  высоты бокса видео (ручной масштаб — с множителем Shorts, без
+ *  преходящего авто-подгона) и пропорции самого кадра. */
+export interface SubsDownloadPlate {
+  fontHeightPct: number;
+  /** videoWidth/videoHeight медиа; null — неизвестны (ещё не готовы). */
+  aspect: number | null;
+  narrow: boolean;
+}
 
 /** Минимальный транспорт WebMessage (content/messaging). */
 export interface SubsDownloadPorts {
@@ -35,6 +47,9 @@ export interface SubsDownloadDeps {
   /** Настройки отображения ЖИВОЙ плашки (duopulse-316: вшитые субтитры —
    *  тот же вид, что при просмотре: рамка/цвета/позиция/масштаб). */
   getStyle(): SubtitleStyle;
+  /** Геометрия живой плашки (duopulse-327: вшитый кегль — тот же, что при
+   *  просмотре; null — плашку не позиционировали, Core — прежняя формула). */
+  getPlateMetrics(): PlateMetrics | null;
 }
 
 /** Ответ в Core (duopulse:download-subs). */
@@ -53,11 +68,28 @@ export interface SubsDownloadReply {
   /** Настройки отображения плашки (duopulse-316): вид вшитых субтитров —
    *  как при просмотре (рамка, цвета строк, позиция, отступ, масштаб). */
   style?: SubtitleStyle;
+  /** Кегль и пропорции живой плашки (duopulse-327): вшитые строки — та же
+   *  доля высоты кадра, что при просмотре; канва .ass — пропорции кадра. */
+  plate?: SubsDownloadPlate;
   /** Медиа страницы для прямого пути (duopulse-297): запрос {reqId, media: true}. */
   media?: PageMediaInfo;
 }
 
 const FAILURE_TEXT = "язык недоступен (список сменился?)";
+
+/** Снимок геометрии плашки для вшивания (duopulse-327) или null — бокс
+ *  видео неизвестен (плашка не позиционирована: свёрнутое окно, скрытая
+ *  вкладка): Core остаётся на прежней формуле кегля (5% канвы). */
+export function plateReply(m: PlateMetrics | null, style: SubtitleStyle): SubsDownloadPlate | undefined {
+  if (!m) return undefined;
+  const fontHeightPct = plateFontHeightPct(m.boxW, m.boxH, effectiveScalePct(style, m.narrow));
+  if (fontHeightPct === undefined) return undefined;
+  return {
+    fontHeightPct,
+    aspect: m.videoW > 0 && m.videoH > 0 ? m.videoW / m.videoH : null,
+    narrow: m.narrow,
+  };
+}
 
 /** Снимок набора ЖИВОЙ плашки для вшивания в видео (duopulse-289): дорожки
  *  движка показа — оригинал + перевод как видит их страница, со сдвигом
@@ -73,6 +105,7 @@ export function duoSetReply(deps: SubsDownloadDeps, reqId: number): SubsDownload
       error: "на плашке нет дорожек — включите субтитры на странице и повторите",
     };
   }
+  const style = deps.getStyle();
   return {
     ...base,
     ok: true,
@@ -83,7 +116,9 @@ export function duoSetReply(deps: SubsDownloadDeps, reqId: number): SubsDownload
     })),
     offsetMs: deps.getOffsetMs(),
     // duopulse-316: вшивание повторяет вид просмотра — стиль живой плашки
-    style: deps.getStyle(),
+    style,
+    // duopulse-327: кегль — та же доля высоты кадра, что при просмотре
+    plate: plateReply(deps.getPlateMetrics(), style),
   };
 }
 

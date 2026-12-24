@@ -23,9 +23,66 @@ import {
   rowDisplayOrder,
   rowStyleFor,
   stepScale,
+  stepShortsScale,
+  effectiveScalePct,
+  isNarrowBox,
+  plateBaseFontPx,
+  plateFontHeightPct,
   visibleRowText,
   type PlateLegacyLook,
+  type SubtitleStyle,
 } from "./style";
+
+describe("Shorts: отдельный множитель кегля (duopulse-327)", () => {
+  it("дефолт 150% — в узком плеере кегль в полтора раза больше прежнего, обычное видео не тронуто", () => {
+    expect(DEFAULT_SUBTITLE_STYLE.shortsScalePct).toBe(150);
+    expect(effectiveScalePct(DEFAULT_SUBTITLE_STYLE, false)).toBe(75);
+    expect(effectiveScalePct(DEFAULT_SUBTITLE_STYLE, true)).toBe(112.5);
+    // 100% — как было до карточки; множитель = ровно отношение кеглей
+    const before = mergeStyle(DEFAULT_SUBTITLE_STYLE, { shortsScalePct: 100 });
+    expect(effectiveScalePct(before, true)).toBe(75);
+    // верхняя граница кегля — как plateFontSizeCss (300)
+    expect(effectiveScalePct(mergeStyle(DEFAULT_SUBTITLE_STYLE, { fontScalePct: 250 }), true)).toBe(300);
+  });
+
+  it("mergeStyle клампит 50–300, мусор — дефолт; старый settings.json без поля — 150", () => {
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { shortsScalePct: 9999 }).shortsScalePct).toBe(300);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { shortsScalePct: 1 }).shortsScalePct).toBe(50);
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, { shortsScalePct: "x" as unknown as number }).shortsScalePct).toBe(150);
+    const legacy = { fontScalePct: 100 } as Partial<SubtitleStyle>;
+    expect(mergeStyle(DEFAULT_SUBTITLE_STYLE, legacy).shortsScalePct).toBe(150);
+  });
+
+  it("stepShortsScale — шаг 10, границы 50–300 (колесо в Shorts)", () => {
+    expect(stepShortsScale(150, 1)).toBe(160);
+    expect(stepShortsScale(150, -1)).toBe(140);
+    expect(stepShortsScale(300, 1)).toBe(300);
+    expect(stepShortsScale(50, -1)).toBe(50);
+  });
+
+  it("узкий бокс — выше своей ширины (колонка Shorts); обычный плеер и pillarbox — нет", () => {
+    expect(isNarrowBox(480, 850)).toBe(true);
+    expect(isNarrowBox(400, 400)).toBe(false);
+    expect(isNarrowBox(1280, 720)).toBe(false);
+    expect(isNarrowBox(0, 0)).toBe(false);
+    expect(isNarrowBox(-1, 500)).toBe(false);
+  });
+
+  it("базовый кегль бокса = формула plateFontSizeCss: по ширине в узком, по высоте в обычном", () => {
+    expect(plateBaseFontPx(480, 850)).toBeCloseTo(12.48, 5); // 2.6cqw < 4.6cqh
+    expect(plateBaseFontPx(1280, 720)).toBeCloseTo(33.12, 5); // 4.6cqh
+    expect(plateBaseFontPx(3000, 2000)).toBe(34); // потолок
+    expect(plateBaseFontPx(300, 150)).toBe(9); // пол
+    expect(plateFontSizeCss(112.5)).toBe("calc(clamp(9px, min(2.6cqw, 4.6cqh), 34px) * 1.13)");
+  });
+
+  it("кегль в % высоты бокса (вшивание): та же доля кадра, что при просмотре", () => {
+    expect(plateFontHeightPct(1280, 720, 75)).toBeCloseTo((33.12 * 0.75 * 100) / 720, 5);
+    expect(plateFontHeightPct(480, 850, 112.5)).toBeCloseTo((12.48 * 1.125 * 100) / 850, 5);
+    expect(plateFontHeightPct(0, 0, 75)).toBeUndefined();
+    expect(plateFontHeightPct(480, 0, 75)).toBeUndefined();
+  });
+});
 
 describe("mergeStyle — настройки отображения с клампами", () => {
   it("дефолт: Inter, низ, масштаб 75%, отступ 6%, подложка 0,55, фирменные цвета, обводка; рамка выкл, подложка вкл, поля 50% (duopulse-318)", () => {
@@ -44,6 +101,7 @@ describe("mergeStyle — настройки отображения с кламп
       plateFrame: false, // плотная рамка — выкл по умолчанию (duopulse-318; с 312 была вкл)
       plateEnabled: true,
       platePaddingPct: 50, // в два раза ближе к буквам, чем было (0.28em 0.65em)
+      shortsScalePct: 150, // в Shorts на 50% крупнее (duopulse-327)
     });
   });
 

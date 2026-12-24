@@ -895,6 +895,9 @@ pub struct SubtitlesStylePatch {
     /// Поля подложки, % прежних полей (0–200; duopulse-318).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plate_padding_pct: Option<u32>,
+    /// Множитель кегля в Shorts, % от обычного (50–300; duopulse-327).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shorts_scale_pct: Option<u32>,
 }
 
 /// subtitles.set_style: стиль плашки активной вкладки (размер/позиция
@@ -2620,6 +2623,7 @@ fn settings_apply(
                     "plateFrame": s.plate_frame,
                     "plateEnabled": s.plate_enabled,
                     "platePaddingPct": s.plate_padding_pct,
+                    "shortsScalePct": s.shorts_scale_pct,
                 }
             }),
         );

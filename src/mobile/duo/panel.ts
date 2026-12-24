@@ -12,13 +12,16 @@
 
 import { t } from "../../i18n";
 import { AUTO_TRANSLATION, GTX_TARGET_LANGS, parseTranslationChoice, type DuoMobileSettings } from "./state";
-import { SCALE_MAX_PCT, SCALE_MIN_PCT } from "../../../content/overlay/style";
+import { SCALE_MAX_PCT, SCALE_MIN_PCT, stepShortsScale } from "../../../content/overlay/style";
 import type { MobileTrackList } from "./session";
 import { LOCAL_MODELS, type LocalModelSizeId, type MobileAsrSettings, type MobileAsrSettingsPatch } from "./asr";
 import type { DuoStatus } from "./index";
 
 export interface DuoPanelCallbacks {
   onUpdate(patch: Partial<DuoMobileSettings>): void;
+  /** Плеер узкий (Shorts, duopulse-327): «−/+» кегля крутят множитель
+   *  shortsScalePct, а не общий кегль. */
+  isNarrowPlayer?(): boolean;
   onClose(): void;
   /** «Распознать речь» (кэш/скачивание/провайдер — решает контроллер). */
   onAsrRun(): void;
@@ -68,6 +71,15 @@ export class DuoPanel {
   private suppressChange = false;
   private lastList: MobileTrackList | null = null;
   private builtForOriginal: string | null | undefined;
+
+  /** «−/+» кегля (duopulse-327): в узком плеере — множитель Shorts. */
+  private stepFontSize(direction: number): void {
+    if (this.callbacks.isNarrowPlayer?.()) {
+      this.callbacks.onUpdate({ shortsScalePct: stepShortsScale(this.settings().shortsScalePct, direction) });
+    } else {
+      this.callbacks.onUpdate({ fontScalePct: stepScale(this.settings().fontScalePct, direction) });
+    }
+  }
 
   constructor(
     private readonly callbacks: DuoPanelCallbacks,
@@ -203,8 +215,8 @@ export class DuoPanel {
 
     this.root.querySelector(".m-duo-close")!.addEventListener("click", () => this.callbacks.onClose());
     this.toggleBtn.addEventListener("click", () => this.callbacks.onUpdate({ enabled: !this.settings().enabled }));
-    this.root.querySelector(".m-duo-scale-minus")!.addEventListener("click", () => this.callbacks.onUpdate({ fontScalePct: stepScale(this.settings().fontScalePct, -1) }));
-    this.root.querySelector(".m-duo-scale-plus")!.addEventListener("click", () => this.callbacks.onUpdate({ fontScalePct: stepScale(this.settings().fontScalePct, +1) }));
+    this.root.querySelector(".m-duo-scale-minus")!.addEventListener("click", () => this.stepFontSize(-1));
+    this.root.querySelector(".m-duo-scale-plus")!.addEventListener("click", () => this.stepFontSize(+1));
     this.root.querySelector(".m-duo-offset-minus")!.addEventListener("click", () => this.callbacks.onUpdate({ offsetMs: this.settings().offsetMs - 500 }));
     this.root.querySelector(".m-duo-offset-plus")!.addEventListener("click", () => this.callbacks.onUpdate({ offsetMs: this.settings().offsetMs + 500 }));
     this.posBottom.addEventListener("click", () => this.callbacks.onUpdate({ position: "bottom" }));
@@ -341,7 +353,10 @@ export class DuoPanel {
       this.transSel.value = choice;
     }
     this.suppressChange = false;
-    this.scaleVal.textContent = `${s.fontScalePct}%`;
+    // duopulse-327: в узком плеере показываем итоговый кегль (кегль × множитель Shorts)
+    this.scaleVal.textContent = this.callbacks.isNarrowPlayer?.()
+      ? `${Math.round((s.fontScalePct * s.shortsScalePct) / 100)}%`
+      : `${s.fontScalePct}%`;
     this.offsetVal.textContent = fmtOffset(s.offsetMs);
     this.posBottom.classList.toggle("m-on", s.position === "bottom");
     this.posTop.classList.toggle("m-on", s.position === "top");

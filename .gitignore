@@ -71,6 +71,7 @@ e2e/tabs/mem-hang-last-run.json
 e2e/tabs/lazy-wake-last-run.json
 e2e/subtitles/ass-last-run.json
 e2e/subtitles/ass-last-run.png
+e2e/subtitles/shorts-327-last-run.json
 
 # Рантайм-артефакт стенда duopulse-066 (e2e/subtitles/altd-default.mjs)
 e2e/subtitles/altd-timeline.log

@@ -1783,6 +1783,11 @@ fn parse_set_state(value: &serde_json::Value) -> subtitles::service::TabSubtitle
                 .as_u64()
                 .map(|n| n as u32)
                 .unwrap_or(defaults.plate_padding_pct),
+            // Множитель Shorts (duopulse-327): старый бандл не шлёт — дефолт 150.
+            shorts_scale_pct: style["shortsScalePct"]
+                .as_u64()
+                .map(|n| n as u32)
+                .unwrap_or(defaults.shorts_scale_pct),
         };
         if st.style.original_color.is_empty() {
             st.style.original_color = defaults.original_color;

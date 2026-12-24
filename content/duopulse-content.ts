@@ -1324,6 +1324,8 @@ type ContentVideo = DetectedVideo & { frameProxy?: FrameVideoProxy };
       getOffsetMs: () => engine.getOffset(),
       // duopulse-316: вид вшитых субтитров — как при просмотре
       getStyle: () => overlay.styleInfo(),
+      // duopulse-327: кегль живой плашки относительно кадра и пропорции видео
+      getPlateMetrics: () => overlay.metrics(),
     },
   );
 

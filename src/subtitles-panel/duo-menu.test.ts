@@ -19,6 +19,7 @@ const style: SubtitlesStyleInfo = {
   plateFrame: false,
   plateEnabled: true,
   platePaddingPct: 50,
+  shortsScalePct: 150,
 };
 
 const base: BaseTrackInfo[] = [

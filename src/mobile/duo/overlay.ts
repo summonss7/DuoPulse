@@ -9,6 +9,8 @@ import type { ActiveRow } from "../../../content/engine/subtitles-engine";
 import { defaultDuoSettings, mobilePlateStyle, type DuoMobileSettings } from "./state";
 import {
   cssFontFamily,
+  effectiveScalePct,
+  isNarrowBox,
   plateCss,
   plateFontSizeCss,
   rowDisplayOrder,
@@ -32,6 +34,8 @@ export class DuoOverlay {
   readonly root: HTMLDivElement;
   private readonly plate: HTMLDivElement;
   private style: SubtitleStyle = mobilePlateStyle(defaultDuoSettings());
+  /** Контейнер узкий (Shorts, duopulse-327): кегль — × shortsScalePct. */
+  private narrow = false;
   private lastTexts: string[] = [];
 
   constructor(container: HTMLElement) {
@@ -57,14 +61,29 @@ export class DuoOverlay {
     ps.borderRadius = look.borderRadius;
     ps.boxShadow = look.boxShadow;
     ps.backdropFilter = look.backdropFilter;
-    this.plate.style.fontSize = plateFontSizeCss(this.style.fontScalePct);
+    this.applyFontSize();
     this.plate.style.fontFamily = cssFontFamily(this.style.fontFamily);
     this.lastTexts = []; // перекраска строк новым стилем
     this.plate.textContent = "";
   }
 
+  /** Кегль плашки (duopulse-327): ручной масштаб, в узком контейнере
+   *  (бокс выше своей ширины — вертикальный ролик/Shorts) — × shortsScalePct.
+   *  Геометрию контейнера читаем в момент применения и показа строк. */
+  private applyFontSize(): void {
+    const box = this.root.parentElement;
+    this.narrow = !!box && isNarrowBox(box.clientWidth, box.clientHeight);
+    this.plate.style.fontSize = plateFontSizeCss(effectiveScalePct(this.style, this.narrow));
+  }
+
+  /** Контейнер узкий (Shorts): кнопки «−/+» панели крутят множитель Shorts. */
+  get isNarrow(): boolean {
+    return this.narrow;
+  }
+
   /** Строки активного набора ([] — скрыть). */
   setRows(rows: ActiveRow[]): void {
+    this.applyFontSize(); // ориентация/размер контейнера могли измениться
     this.root.hidden = rows.length === 0;
     // duopulse-216 (паритет десктопу duopulse-206): ПЕРЕВОД — верхняя
     // строка при любом языке видео (русское/украинское видео — английская
