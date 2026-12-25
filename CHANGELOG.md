@@ -10940,4 +10940,4 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
 - Как проверено: e2e/popups/google-pay-live.mjs на релизном exe 2.0.16 (финальный прогон) — 9/9; debug-exe (cargo build чистого дерева, без warnings) — 9/9; референсы Edge --edge и --edge-nopr — оба доходят до входа Google; cargo test/vitest/typecheck не гонялись — код продукта не менялся (git diff по src-tauri/ пуст).
 - Сборки/релиз: не требуется (менялись только стенд и документация)
 - Документация: AGENTS.md (стенд google-pay-live — механика pay.js, снятие диагноза, грабли); карточка 322 — журнал и критерии
-- Коммит: COMMIT_PLACEHOLDER
+- Коммит: 43f56a7 (25.12.2026 03:07, main, запушен в GitHub; стенд e2e/popups/google-pay-live.mjs, AGENTS.md, CHANGELOG, карточка). Докоммит с хешом карточки — следующим коммитом
