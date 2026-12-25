@@ -128,6 +128,10 @@ pub fn build_args(spec: &RunSpec) -> Vec<String> {
     a.push("dl:@%(progress._percent_str)s@%(progress._speed_str)s@%(progress._eta_str)s".into());
     a.push("--print".into());
     a.push("after_move:filepath".into());
+    // duopulse-330: тот же путь ASCII-безопасной JSON-строкой — печатная
+    // строка выше сминается кодировкой канала (символы вне ANSI пропадают)
+    a.push("--print".into());
+    a.push(PATH_PRINT_JSON.into());
     a.push("--no-mtime".into());
     // duopulse-150: чистим поля имени до подстановки шаблона
     for (re, repl) in clean_name_rules() {
@@ -246,6 +250,10 @@ pub fn build_subs_args(url: &str, lang: &str, out_dir: &str, ffmpeg_dir: Option<
     }
     a.push("--print".into());
     a.push("after_move:filepath".into());
+    // duopulse-330: тот же путь ASCII-безопасной JSON-строкой — печатная
+    // строка выше сминается кодировкой канала (символы вне ANSI пропадают)
+    a.push("--print".into());
+    a.push(PATH_PRINT_JSON.into());
     a.push("--no-mtime".into());
     // duopulse-224: чистим поля имени до подстановки шаблона — как у media
     for (re, repl) in clean_name_rules() {
@@ -283,6 +291,78 @@ pub fn is_filepath_line(line: &str) -> bool {
         && !t.starts_with('[')
         && !t.starts_with("dl:@")
         && (t.starts_with(r"\\") || t.as_bytes()[1] == b':' || t.starts_with('/'))
+}
+
+/// Печать пути файла yt-dlp БЕЗ кодировки канала (duopulse-330): `--print
+/// after_move:filepath` yt-dlp кодирует в кодировке канала (на Windows без
+/// системного UTF-8 — ANSI, cp1251) с errors='ignore' — символы вне её МОЛЧА
+/// пропадают: yt-dlp заменяет в имени `|` на полноширинную `｜`, она в cp1251
+/// нет, и печать давала «Road  Darkwave.webm» вместо «Road ｜｜ Darkwave.webm»
+/// — ffmpeg не находил файл («No such file or directory»). JSON-строка
+/// (`\uXXXX`-эскейпы, ensure_ascii) — чистый ASCII при любой кодировке.
+pub const PATH_PRINT_JSON: &str = "after_move:%(filepath)j";
+
+/// Путь файла из JSON-строки `--print "…%(filepath)j"`: `"C:\\…\\\uff5c….webm"`
+/// → путь. Не JSON-строка/мусор — None.
+pub fn json_path_line(line: &str) -> Option<String> {
+    let t = line.trim();
+    if !t.starts_with('"') {
+        return None;
+    }
+    serde_json::from_str::<String>(t).ok().filter(|p| !p.is_empty())
+}
+
+/// Строка stdout yt-dlp — кандидат в итоговый путь (duopulse-330): JSON-строка
+/// — точный путь (заменяет прежний), печатная строка пути — только пока
+/// точного нет (она может быть смята кодировкой канала).
+pub fn take_path(line: &str, slot: &mut Option<String>) {
+    if let Some(p) = json_path_line(line) {
+        *slot = Some(p);
+    } else if slot.is_none() && is_filepath_line(line) {
+        *slot = Some(line.trim().to_string());
+    }
+}
+
+/// Одна строка вывода дочернего процесса (duopulse-330): UTF-8, иначе —
+/// системная ANSI-кодировка, иначе — lossy. yt-dlp пишет путь файла и
+/// диагностику в кодировке канала: на Windows без системного UTF-8 это ANSI
+/// (cp1251) — строгий `BufRead::lines` на первой такой строке обрывал чтение,
+/// и итог процесса (путь файла, хвост ошибки) не доходил до панели.
+pub fn next_line<R: std::io::BufRead>(r: &mut R) -> Option<String> {
+    next_raw_line(r).map(|b| decode_output_line(&b))
+}
+
+/// Байты строки → текст: UTF-8 → ANSI (Windows) → lossy.
+pub fn decode_output_line(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    if let Some(s) = decode_ansi(bytes) {
+        return s;
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Системная ANSI-кодировка (MultiByteToWideChar, CP_ACP): cp1251 на
+/// русской/украинской Windows, 1252 на западной.
+#[cfg(windows)]
+fn decode_ansi(bytes: &[u8]) -> Option<String> {
+    use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+    if bytes.is_empty() {
+        return None;
+    }
+    unsafe {
+        let len = MultiByteToWideChar(CP_ACP, Default::default(), bytes, None);
+        if len <= 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        if MultiByteToWideChar(CP_ACP, Default::default(), bytes, Some(&mut buf)) != len {
+            return None;
+        }
+        String::from_utf16(&buf).ok()
+    }
 }
 
 /// Аргументы ffmpeg для вшивания субтитров (duopulse-289): кадр уходит на
@@ -361,14 +441,20 @@ pub fn parse_probe_duration(out: &str) -> Option<f64> {
 /// до панели, хотя Core их уже считал. Читает до первого разделителя (EOF
 /// с начатой строкой — отдаёт её; пустой буфер на EOF — None).
 pub fn next_crlf_line<R: std::io::BufRead>(r: &mut R) -> Option<String> {
+    next_raw_line(r).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Байты одной строки — той же нарезкой (`\r`, `\n` или `\r\n` — один
+/// разделитель), без декодирования: как декодировать, решает вызывающий.
+pub fn next_raw_line<R: std::io::BufRead>(r: &mut R) -> Option<Vec<u8>> {
     let mut out: Vec<u8> = Vec::new();
     loop {
         let buf = match r.fill_buf() {
             Ok(b) => b,
-            Err(_) => return (!out.is_empty()).then(|| lossy_line(&mut out)),
+            Err(_) => return (!out.is_empty()).then_some(out),
         };
         if buf.is_empty() {
-            return (!out.is_empty()).then(|| lossy_line(&mut out));
+            return (!out.is_empty()).then_some(out);
         }
         match buf.iter().position(|&b| b == b'\r' || b == b'\n') {
             Some(i) => {
@@ -383,7 +469,7 @@ pub fn next_crlf_line<R: std::io::BufRead>(r: &mut R) -> Option<String> {
                         r.consume(1);
                     }
                 }
-                return Some(lossy_line(&mut out));
+                return Some(out);
             }
             None => {
                 let n = buf.len();
@@ -392,13 +478,6 @@ pub fn next_crlf_line<R: std::io::BufRead>(r: &mut R) -> Option<String> {
             }
         }
     }
-}
-
-/// Буфер → строка (некорректный UTF-8 — lossy, вывод ffmpeg не паникует).
-fn lossy_line(buf: &mut Vec<u8>) -> String {
-    let s = String::from_utf8_lossy(buf).into_owned();
-    buf.clear();
-    s
 }
 
 #[cfg(test)]
@@ -566,6 +645,43 @@ mod tests {
         assert!(!is_filepath_line("dl:@ 42.1%@ @ "));
         assert!(!is_filepath_line("[download] Destination: x"));
         assert!(!is_filepath_line("Deleting original file"));
+    }
+
+    #[test]
+    fn json_path_line_decodes_exact_unicode() {
+        // duopulse-330: путь с «｜» (замена | в имени файла yt-dlp) и эмодзи
+        // приходит JSON-эскейпами — survives любая кодировка канала
+        let p = json_path_line(r#""C:\\Users\\A\\Downloads\\Anne Bloom - The Road \uff5c\uff5c Darkwave \u2603.webm""#).unwrap();
+        assert_eq!(p, "C:\\Users\\A\\Downloads\\Anne Bloom - The Road \u{ff5c}\u{ff5c} Darkwave \u{2603}.webm");
+        // печатная строка пути, прогресс и мусор — не JSON-путь
+        assert!(json_path_line(r"C:\\x\\y.webm").is_none());
+        assert!(json_path_line("dl:@ 42.1%@ 1.2MiB/s@ 00:31").is_none());
+        assert!(json_path_line(r#""""#).is_none());
+        assert!(json_path_line(r#"["a"]"#).is_none());
+        assert!(json_path_line(r#""C:\\x\\y.webm""#).unwrap().contains("y.webm"));
+        // и в аргументах — обе печати пути
+        assert!(build_args(&spec(MediaMode::Video)).windows(2).any(|w| {
+            w[0] == "--print" && w[1] == PATH_PRINT_JSON
+        }));
+        assert!(build_subs_args("u", "ru", "D:/x", None).windows(2).any(|w| {
+            w[0] == "--print" && w[1] == PATH_PRINT_JSON
+        }));
+    }
+
+    #[test]
+    fn output_lines_decode_utf8_then_ansi() {
+        // UTF-8 как есть; не-UTF-8 (кодировка канала yt-dlp на Windows без
+        // системного UTF-8) — системной ANSI, а не обрыв чтения
+        assert_eq!(decode_output_line("Привет".as_bytes()), "Привет");
+        let cp1251 = b"Where \xa6\xa6 Darkwave";
+        let decoded = decode_output_line(cp1251);
+        assert!(decoded.starts_with("Where ") && decoded.ends_with(" Darkwave"), "{decoded:?}");
+        assert!(!decode_output_line(&[0xff, 0xfe]).is_empty());
+        // нарезка байтов: \r, \n и \r\n — по разделителю, хвост без него — строка
+        use std::io::Cursor;
+        let mut c = Cursor::new(b"a\r\nb\ncccd\r\ne".to_vec());
+        let lines: Vec<String> = std::iter::from_fn(|| next_line(&mut c)).collect();
+        assert_eq!(lines, ["a", "b", "cccd", "e"]);
     }
 
     // --- вшивание субтитров (duopulse-289) -------------------------------------

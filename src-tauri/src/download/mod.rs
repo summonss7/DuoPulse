@@ -764,6 +764,9 @@ fn run_media_job(
         let Some(input) = path else {
             return fail("скачанный файл не найден на диске".into());
         };
+        if !std::path::Path::new(&input).is_file() {
+            return fail(format!("скачанный файл не найден на диске: {input}"));
+        }
         let name = format!("duopulse_hardsub_{id}.ass");
         let ass_path = tools::bin_dir(&profile_dir).join(&name);
         if let Err(e) = std::fs::write(&ass_path, content) {
@@ -891,10 +894,10 @@ fn run_ytdlp_job(
         let diag2 = Arc::clone(&diag);
         let path2 = Arc::clone(&last_path);
         readers.push(std::thread::spawn(move || {
-            use std::io::BufRead;
-            let reader = std::io::BufReader::new(out);
+            let mut reader = std::io::BufReader::new(out);
             let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(2);
-            for line in reader.lines().map_while(|l| l.ok()) {
+            // duopulse-330: вывод читается до конца при любой кодировке канала
+            while let Some(line) = runner::next_line(&mut reader) {
                 if let Some(p) = runner::parse_progress(&line) {
                     if last_emit.elapsed() >= std::time::Duration::from_millis(400) {
                         last_emit = std::time::Instant::now();
@@ -934,9 +937,8 @@ fn run_ytdlp_job(
                                 },
                             );
                         }
-                    } else if runner::is_filepath_line(&line) {
-                        *path2.lock().expect("download: лок не отравлен") =
-                            Some(line.trim().to_string());
+                    } else {
+                        runner::take_path(&line, &mut path2.lock().expect("download: лок не отравлен"));
                     }
                 }
             }
@@ -945,8 +947,8 @@ fn run_ytdlp_job(
     if let Some(err) = stderr {
         let diag2 = Arc::clone(&diag);
         readers.push(std::thread::spawn(move || {
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(err).lines().map_while(|l| l.ok()) {
+            let mut err = std::io::BufReader::new(err);
+            while let Some(line) = runner::next_line(&mut err) {
                 note_diag(&diag2, &line);
             }
         }));
@@ -961,7 +963,10 @@ fn run_ytdlp_job(
         .map(std::process::Child::wait);
     match status {
         Some(Ok(st)) if st.success() => {
-            Ok(last_path.lock().expect("download: лок не отравлен").clone().or_else(|| newest_file(&spec.out_dir)))
+            Ok(resolve_downloaded_file(
+                last_path.lock().expect("download: лок не отравлен").clone(),
+                &spec.out_dir,
+            ))
         }
         Some(Ok(_)) => Err(diag_tail(&diag)),
         _ => Err("процесс yt-dlp завершился аварийно".into()),
@@ -1118,10 +1123,61 @@ fn newest_file_with_marker(dir: &str, marker: &str) -> Option<String> {
     best.map(|(_, n)| n)
 }
 
+/// Итоговый файл задания по пути, напечатанному yt-dlp (duopulse-330):
+/// путь существует — он и есть; нет — печатная строка смята кодировкой канала
+/// (yt-dlp пишет её с errors='ignore': «Road  Darkwave.webm» вместо «Road ｜｜
+/// Darkwave.webm»), ищем в каталоге файл с тем же именем без символов вне
+/// ASCII; нет и его — самый свежий файл каталога (прежнее правило, для
+/// параллельных заданий — без временных имён yt-dlp).
+fn resolve_downloaded_file(printed: Option<String>, out_dir: &str) -> Option<String> {
+    if let Some(p) = &printed {
+        if std::path::Path::new(p).is_file() {
+            return Some(p.clone());
+        }
+        if let Some(found) = match_by_normalized_name(out_dir, p) {
+            return Some(found);
+        }
+    }
+    newest_file(out_dir)
+}
+
+/// Ключ имени для сверки: только ASCII-символы, строчными — смятая кодировкой
+/// печатная строка и настоящее имя с диска дают один ключ.
+fn name_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// Файл каталога с тем же ключом имени (самый свежий при нескольких).
+fn match_by_normalized_name(dir: &str, printed: &str) -> Option<String> {
+    let want = name_key(printed);
+    if want.is_empty() {
+        return None;
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && name_key(&p.display().to_string()) == want)
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .map(|p| p.display().to_string())
+}
+
+/// Временное имя yt-dlp (незаконченная загрузка другого параллельного
+/// задания): `.part`, `.ytdl`, `.temp.<ext>`.
+fn is_temp_download_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".part")
+        || lower.ends_with(".ytdl")
+        || lower.rsplit_once(".temp.").is_some_and(|(_, tail)| !tail.contains('/'))
+}
+
 fn newest_file(dir: &str) -> Option<String> {
     let entries = std::fs::read_dir(dir).ok()?;
     let mut best: Option<(std::time::SystemTime, String)> = None;
     for e in entries.flatten() {
+        if is_temp_download_name(&e.file_name().to_string_lossy()) {
+            continue;
+        }
         let Ok(meta) = e.metadata() else { continue };
         if !meta.is_file() {
             continue;
@@ -1410,20 +1466,20 @@ fn run_subs_job(
         let d2 = Arc::clone(&diag);
         let p2 = Arc::clone(&last_path);
         readers.push(std::thread::spawn(move || {
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(o).lines().map_while(|l| l.ok()) {
+            let mut o = std::io::BufReader::new(o);
+            // duopulse-330: чтение до конца при любой кодировке канала; точный
+            // путь — JSON-строка, печатная — только пока её нет
+            while let Some(line) = runner::next_line(&mut o) {
                 note_diag(&d2, &line);
-                if runner::is_filepath_line(&line) {
-                    *p2.lock().expect("download: лок не отравлен") = Some(line.trim().to_string());
-                }
+                runner::take_path(&line, &mut p2.lock().expect("download: лок не отравлен"));
             }
         }));
     }
     if let Some(e) = err {
         let d2 = Arc::clone(&diag);
         readers.push(std::thread::spawn(move || {
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(e).lines().map_while(|l| l.ok()) {
+            let mut e = std::io::BufReader::new(e);
+            while let Some(line) = runner::next_line(&mut e) {
                 note_diag(&d2, &line);
             }
         }));
@@ -1463,6 +1519,14 @@ fn run_subs_job(
                     },
                 );
             }
+            // duopulse-330: напечатанный путь может быть смят кодировкой канала
+            // (символы вне ANSI пропали) — сверяем с диском: нет файла — ищем в
+            // каталоге файл с тем же именем без не-ASCII символов
+            let path = match path {
+                Some(p) if std::path::Path::new(&p).is_file() => Some(p),
+                Some(p) => match_by_normalized_name(&dir.display().to_string(), &p),
+                None => None,
+            };
             match path {
                 // plain-режим (duopulse-130): снятые yt-dlp .srt переписываем
                 // в чистый текст — реплики без тайм-кодов и счётчиков
@@ -1592,5 +1656,205 @@ mod tests {
         let txt = srt_to_plain_txt(&p.display().to_string()).unwrap();
         let _ = std::fs::remove_file(&p);
         assert_eq!(txt, "Привет\nМир\n");
+    }
+
+    #[test]
+    fn downloaded_file_resolves_by_ascii_name_key() {
+        // duopulse-330: печатная строка пути смята кодировкой канала — «｜»
+        // (замена | в имени файла yt-dlp) в cp1251 нет и она пропала; на диске
+        // файл с ней
+        let dir = std::env::temp_dir().join(format!("duopulse-330-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.display().to_string();
+        let real = dir.join("Anne Bloom - The Road \u{ff5c}\u{ff5c} Darkwave.webm");
+        std::fs::write(&real, b"x").unwrap();
+        let mangled = dir.join("Anne Bloom - The Road  Darkwave.webm").display().to_string();
+        assert!(!std::path::Path::new(&mangled).exists(), "смятая строка файла не находит");
+        assert_eq!(name_key(&mangled), name_key(&real.display().to_string()));
+        assert_eq!(resolve_downloaded_file(Some(mangled), &dir_s), Some(real.display().to_string()));
+        // существующий путь — как есть
+        let other = dir.join("Other.webm");
+        std::fs::write(&other, b"x").unwrap();
+        assert_eq!(
+            resolve_downloaded_file(Some(other.display().to_string()), &dir_s),
+            Some(other.display().to_string())
+        );
+        // ничему не соответствует / ничего не напечатано — самый свежий файл
+        // каталога, временные имена yt-dlp (чье-то незаконченное) не в счёт
+        std::fs::write(dir.join("In progress.webm.part"), b"x").unwrap();
+        std::fs::write(dir.join("Merge.temp.m4a"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let fresh = dir.join("Fresh.webm");
+        std::fs::write(&fresh, b"x").unwrap();
+        assert_eq!(newest_file(&dir_s), Some(fresh.display().to_string()));
+        assert_eq!(
+            resolve_downloaded_file(Some(dir.join("Nowhere.webm").display().to_string()), &dir_s),
+            Some(fresh.display().to_string())
+        );
+        assert_eq!(resolve_downloaded_file(None, &dir_s), Some(fresh.display().to_string()));
+        assert!(is_temp_download_name("Clip.temp.m4a") && is_temp_download_name("a.webm.part"));
+        assert!(is_temp_download_name("v.ytdl") && !is_temp_download_name("Clip.webm"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Микро-HTTP стенда: один файл, 200 целиком / 206 по Range — смоук
+    /// yt-dlp без сети (duopulse-330).
+    fn serve_file(listener: std::net::TcpListener, body: Vec<u8>) -> std::thread::JoinHandle<()> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                let range = req
+                    .lines()
+                    .find_map(|l| l.strip_prefix("range: bytes="))
+                    .map(|r| r.trim().to_string());
+                let (status, from, len) = match &range {
+                    Some(r) => {
+                        let (a, b) = r.split_once('-').unwrap_or(("0", ""));
+                        let from: usize = a.trim().parse().unwrap_or(0);
+                        let to: usize =
+                            b.trim().parse().unwrap_or(usize::MAX).min(body.len().saturating_sub(1));
+                        ("206 Partial Content", from, to.saturating_sub(from) + 1)
+                    }
+                    None => ("200 OK", 0, body.len()),
+                };
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: video/webm\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n"
+                );
+                if range.is_some() {
+                    head.push_str(&format!("Content-Range: bytes {from}-{}/{}\r\n", from + len - 1, body.len()));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body[from..from + len]);
+                let _ = stream.flush();
+            }
+        })
+    }
+
+    #[test]
+    #[ignore = "смоук duopulse-330: DUOPULSE_330_YTDLP=<yt-dlp.exe из pip> (PyInstaller-сборка не читает PYTHONIOENCODING) — настоящий yt-dlp с каналом cp1251, как на Windows без системного UTF-8: печатная строка пути с «｜» сминается, а точный путь (JSON) находится; DUOPULSE_330_FFMPEG=<ffmpeg.exe> добавляет шаг открытия файла ffmpeg"]
+    fn ytdlp_ansi_pipe_path_resolves_to_real_file() {
+        let Ok(ytdlp) = std::env::var("DUOPULSE_330_YTDLP") else { return };
+        let ffmpeg = std::env::var("DUOPULSE_330_FFMPEG").ok();
+        let dir = std::env::temp_dir().join(format!("duopulse-330-ytdlp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.display().to_string();
+        // клип: настоящий webm (ffmpeg из профиля) либо просто байты
+        let clip = dir.join("clip.webm");
+        match &ffmpeg {
+            Some(ff) => {
+                let st = std::process::Command::new(ff)
+                    .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:d=2", "-c:v", "libvpx", "-an"])
+                    .arg(&clip)
+                    .status()
+                    .unwrap();
+                assert!(st.success());
+            }
+            None => std::fs::write(&clip, vec![0u8; 64 * 1024]).unwrap(),
+        }
+        let body = std::fs::read(&clip).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _server = serve_file(listener, body);
+        let url = format!("http://127.0.0.1:{port}/clip.webm");
+        // аргументы — как у приложения, но заголовок видео — с «||» как в жалобе
+        let spec = RunSpec {
+            url: url.clone(),
+            mode: MediaMode::Video,
+            quality: "best".into(),
+            audio_mp3: false,
+            range: None,
+            out_dir: dir_s.clone(),
+            ffmpeg_dir: None,
+            proxy: None,
+            cookies: None,
+            name_suffix: None,
+        };
+        let mut args = runner::build_args(&spec);
+        args.pop();
+        args.extend(["--replace-in-metadata".into(), "title".into(), "^.*$".into(), "Anne Bloom - The Road || Darkwave".into()]);
+        args.push(url);
+        let mut cmd = std::process::Command::new(&ytdlp);
+        cmd.args(&args)
+            // машина без системного UTF-8: канал yt-dlp в ANSI-кодировке
+            .env("PYTHONUTF8", "0")
+            .env("PYTHONIOENCODING", "cp1251")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let err_reader = std::thread::spawn(move || {
+            let mut e = std::io::BufReader::new(stderr);
+            let mut n = 0usize;
+            while let Some(_l) = runner::next_line(&mut e) {
+                n += 1;
+            }
+            n
+        });
+        let mut slot: Option<String> = None;
+        let mut plain: Option<String> = None;
+        let mut reader = std::io::BufReader::new(stdout);
+        while let Some(line) = runner::next_line(&mut reader) {
+            if plain.is_none() && runner::is_filepath_line(&line) && !line.starts_with('"') {
+                plain = Some(line.trim().to_string());
+            }
+            runner::take_path(&line, &mut slot);
+        }
+        let status = child.wait().unwrap();
+        err_reader.join().unwrap();
+        assert!(status.success(), "yt-dlp: {:?}", std::fs::read_dir(&dir).map(|d| d.count()));
+        // ЖАЛОБА воспроизведена: печатная строка пути смята (｜ выпала) и файла
+        // с таким именем нет — прежний код нёс её в ffmpeg («No such file»)
+        let plain = plain.expect("печатная строка пути");
+        assert!(plain.contains("Road  Darkwave") && !plain.contains('\u{ff5c}'), "{plain:?}");
+        assert!(!std::path::Path::new(&plain).exists(), "смятая строка не должна находить файл");
+        // ФИКС: JSON-строка дала точный путь — файл на диске, с «｜｜» в имени
+        let slot = slot.expect("путь из JSON-строки");
+        assert!(slot.contains("Road \u{ff5c}\u{ff5c} Darkwave.webm"), "{slot:?}");
+        let resolved = resolve_downloaded_file(Some(plain.clone()), &dir_s).unwrap();
+        assert_eq!(resolved, slot, "смятая строка разворачивается в файл каталога");
+        assert!(std::path::Path::new(&slot).is_file());
+        if let Some(ff) = ffmpeg {
+            let out = dir.join("frame.png");
+            let st = std::process::Command::new(ff)
+                .args(["-y", "-v", "error", "-i"])
+                .arg(&slot)
+                .args(["-frames:v", "1"])
+                .arg(&out)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .unwrap();
+            assert!(st.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&st.stderr));
+            assert!(out.is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

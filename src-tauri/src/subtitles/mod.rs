@@ -26,6 +26,7 @@ pub mod fonts;
 // lib его не тянет (duopulse-082); парсеры ниже — общие.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod service;
+pub mod arial_metrics;
 pub mod ass;
 pub mod srt;
 pub mod timedtext;

@@ -1,6 +1,6 @@
 [package]
 name = "duopulse"
-version = "2.0.18"
+version = "2.0.19"
 description = "DuoPulse M0 spike: Tauri 2 + WebView2 против YouTube"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -126,6 +126,9 @@ windows = { version = "0.62", features = [
     # — SHGetPropertyStoreForHWND резолвим рантаймом (статический импорт shell32
     # убивал процесс до main: точки входа там нет)
     "Win32_System_LibraryLoader",
+    # декодирование вывода yt-dlp в ANSI-кодировке канала (MultiByteToWideChar,
+    # duopulse-330: Windows без системного UTF-8 пишет путь файла cp1251)
+    "Win32_Globalization",
 ] }
 # SQLite + FTS5: история и закладки (задачи 1.3–1.4) — файл duopulse.db
 # в профиле (docs/02 §8), FTS5-индекс для omnibox-подсказок и поиска.
