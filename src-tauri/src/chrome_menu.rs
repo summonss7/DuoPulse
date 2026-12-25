@@ -18,9 +18,9 @@
 //! (x/y — клиентские логические координаты UI-webview → физические через
 //! scale_factor). Выбор пункта приходит в on_menu_event (main.rs) и
 //! пересылается событием «menu-action» в UI — транспорт совпадает с
-//! прежним оверлеем, фронтенд (tabbar.ts/star.ts) не зависит от бэкенда.
-//! Идентификаторы пунктов: «tab:<act>» и «star:g:<id группы>» /
-//! «star:newgroup», «bmchip:rename:<url>» / «bmchip:delete:<url>» /
+//! прежним оверлеем, фронтенд (tabbar.ts) не зависит от бэкенда.
+//! Идентификаторы пунктов: «tab:<act>» и «bmchip:rename:<url>» /
+//! «bmchip:delete:<url>» /
 //! «bmchip:opentab:<url>» / «bmchip:openwin:<url>» (duopulse-268) /
 //! «bmgroup:rename:<id группы>» (строка закладок, duopulse-149/160),
 //! «bmbar:newgroup» (правый клик по пустому месту строки, duopulse-160),
@@ -36,6 +36,10 @@
 //! Содержимое папки строки закладок — панель-webview bmfolder
 //! (chrome_panel.rs, duopulse-147): список не сделать нативным меню —
 //! drag&drop и подсветка доменов; контекстные меню строк — нативные.
+//! Выбор папки звёздочкой (duopulse-328) — тоже панель-webview star
+//! (chrome_panel.rs; src/chrome/star-panel.ts): дереву групп нужны отступы
+//! и направляющие, нативное меню их не рисует; выбор панель шлёт тем же
+//! событием «menu-action».
 
 use serde_json::Value;
 use tauri::menu::{CheckMenuItem, ContextMenu, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -94,71 +98,6 @@ fn build_tab_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, 
     for it in items {
         menu.append(&it).map_err(|e| format!("меню: {e}"))?;
     }
-    Ok(menu)
-}
-
-/// Меню звёздочки: строка «что закладываем» (заголовок и адрес страницы,
-/// duopulse-187 — «хочу добавить в избранное, а там адреса нет») + группы
-/// избранного + «Новая группа…» (без текстового ввода в нативном меню —
-/// ведёт на страницу управления закладками).
-fn build_star_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, String> {
-    let menu = Menu::new(app).map_err(|e| format!("меню: {e}"))?;
-    if let Some(page) = payload.get("page") {
-        let title = page.get("title").and_then(Value::as_str);
-        let url = page.get("url").and_then(Value::as_str).unwrap_or("?");
-        // длинный адрес — с многоточием посередине (по границам символов,
-        // не байтов), чтобы меню не растягивалось
-        let count = url.chars().count();
-        let short = if count > 80 {
-            let head: String = url.chars().take(40).collect();
-            let tail: String = url.chars().skip(count - 36).collect();
-            format!("{head}…{tail}")
-        } else {
-            url.to_string()
-        };
-        if let Some(t) = title.filter(|t| !t.is_empty()) {
-            let it = item(app, "star:page:title", t, false, None)?;
-            menu.append(&it).map_err(|e| format!("меню: {e}"))?;
-        }
-        let it = item(app, "star:page:url", &short, false, None)?;
-        menu.append(&it).map_err(|e| format!("меню: {e}"))?;
-        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
-            .map_err(|e| format!("меню: {e}"))?;
-    }
-    let groups = payload
-        .get("groups")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for g in &groups {
-        let id = g.get("id").and_then(Value::as_i64).unwrap_or(-1);
-        // label — с путём вложенности («Родитель › Ребёнок», duopulse-151);
-        // остался name — плоский список (старый payload)
-        let label = g
-            .get("label")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or_else(|| g.get("name").and_then(Value::as_str).map(String::from))
-            .unwrap_or_else(|| "?".into());
-        let is_default = g.get("isDefault").and_then(Value::as_bool).unwrap_or(false);
-        let label = if is_default {
-            format!("{label} · по умолчанию")
-        } else {
-            label
-        };
-        menu.append(&item(app, &format!("star:g:{id}"), &label, true, None)?)
-            .map_err(|e| format!("меню: {e}"))?;
-    }
-    menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
-        .map_err(|e| format!("меню: {e}"))?;
-    menu.append(&item(
-        app,
-        "star:newgroup",
-        "Новая группа… (в управлении)",
-        true,
-        None,
-    )?)
-    .map_err(|e| format!("меню: {e}"))?;
     Ok(menu)
 }
 
@@ -758,7 +697,6 @@ pub async fn ui_menu_open(
     let payload = payload.unwrap_or(Value::Null);
     let menu = match kind.as_str() {
         "tab" => build_tab_menu(&app, &payload)?,
-        "star" => build_star_menu(&app, &payload)?,
         "duo" => build_duo_menu(&app, &payload)?,
         "bmchip" => build_bm_item_menu(
             &app,
@@ -812,13 +750,9 @@ pub async fn ui_menu_open(
 /// Переслать выбор пункта в UI (подписка main.rs на on_menu_event).
 pub fn emit_action(app: &AppHandle, id: &str) {
     use tauri::Emitter;
-    // «tab:<act>» / «star:g:<id>» / «star:newgroup» / «duo:<act>[:<парам>]»
+    // «tab:<act>» / «duo:<act>[:<парам>]»
     let action = if let Some(act) = id.strip_prefix("tab:") {
         serde_json::json!({ "menu": "tab", "act": act })
-    } else if let Some(g) = id.strip_prefix("star:g:") {
-        serde_json::json!({ "menu": "star", "groupId": g.parse::<i64>().unwrap_or(-1) })
-    } else if id == "star:newgroup" {
-        serde_json::json!({ "menu": "star", "newGroup": true })
     } else if let Some(url) = id.strip_prefix("bmchip:rename:") {
         serde_json::json!({ "menu": "bmchip", "act": "rename", "url": url })
     } else if let Some(url) = id.strip_prefix("bmchip:delete:") {

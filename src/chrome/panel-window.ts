@@ -29,7 +29,8 @@ export type PanelKind =
   | "auth"
   | "bmfolder"
   | "bmsub"
-  | "webapp";
+  | "webapp"
+  | "star";
 
 /** Хост-элемент панели в разметке index.html (панельный режим показывает его). */
 export const PANEL_HOST: Record<PanelKind, string> = {
@@ -44,6 +45,7 @@ export const PANEL_HOST: Record<PanelKind, string> = {
   auth: "authDialog",
   bmfolder: "bmFolder",
   bmsub: "bmSubFly",
+  star: "starPanel",
 };
 
 const PANEL_KINDS: readonly PanelKind[] = [
@@ -58,6 +60,7 @@ const PANEL_KINDS: readonly PanelKind[] = [
   "auth",
   "bmfolder",
   "bmsub",
+  "star",
 ];
 
 /** Этот webview — панель? (панельный режим UI-бандла, ?panel=<kind>). */

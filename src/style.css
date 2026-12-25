@@ -2136,46 +2136,237 @@ body.internal-page {
   box-shadow: inset 0 -2px 0 var(--accent-neon);
 }
 
-/* --- Мини-меню звёздочки: выбор группы при добавлении (карточка 058) --- */
-.star-menu {
-  position: fixed;
-  z-index: 60;
+/* --- Панель звёздочки «Добавить в избранное» (duopulse-328; заменила нативное
+   плоское меню карточки 058 — пожелание «выбор папок не красиво отображается,
+   сложно понять, что к чему относится — сделай как в мобильной версии»):
+   шапка «что закладываем», дерево групп с отступами, направляющими и иконками
+   — как шит мобильной ветки (309), прокрутка длинного списка, «Новая группа…»
+   с вводом имени прямо в панели. Хост — child-webview панели (kind=star). --- */
+.star-panel {
+  --tree-step: 18px; /* отступ за уровень глубины */
+  --tree-line: rgba(157, 177, 208, 0.5); /* направляющие дерева */
   display: flex;
   flex-direction: column;
-  min-width: 220px;
-  max-width: 300px;
-  padding: 6px;
+  width: 340px;
+  padding: 8px;
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-panel);
   background: var(--bg-elevated);
-  border: 1px solid var(--line-soft);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
-}
-.star-menu button {
-  padding: 8px 10px;
-  border-radius: var(--radius-control);
-  text-align: start;
   color: var(--text-primary);
   font-size: 13px;
-  white-space: nowrap;
+}
+.star-panel[hidden] {
+  /* display:flex перебивает UA-стиль [hidden] — возвращаем (грабля 227) */
+  display: none;
+}
+.star-panel-head {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 10px 9px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.star-panel-caption {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.star-panel-page,
+.star-panel-url {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.star-menu button:hover {
+.star-panel-page {
+  font-weight: 600;
+}
+.star-panel-url {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.star-panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0; /* длинное дерево скроллится списком, шапка/низ закреплены */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.star-panel-list::-webkit-scrollbar {
+  width: 8px;
+}
+.star-panel-list::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--line-soft);
+}
+.star-panel-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 10px 0 calc(8px + 22px + (var(--d) - 1) * var(--tree-step));
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.star-panel-row:not([data-depth="1"]) {
+  /* подгруппы — чуть тише корней (как в мобильном шите) */
+  color: color-mix(in srgb, var(--text-primary) 84%, var(--bg-elevated));
+}
+.star-panel-row:hover,
+.star-panel-row:focus-visible {
+  background: var(--hover-neutral);
+  color: var(--text-primary);
+  outline: none; /* подсветка строке заменяет кольцо — как у пунктов меню */
+}
+.star-panel-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.star-panel-badge {
+  color: var(--accent-neon);
+  font-size: 12px;
+}
+.star-panel-row::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(8px + (var(--d) - 1) * var(--tree-step));
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%239db1d0' d='M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.star-panel-row[data-default]::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BDFE4F' d='M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z'/%3E%3C/svg%3E");
+}
+.star-tree {
+  position: absolute;
+  /* заходит в промежуток между строками (gap) — вертикали не рвутся */
+  top: -2px;
+  bottom: 0;
+  left: 8px;
+  width: calc((var(--d) - 1) * var(--tree-step));
+  pointer-events: none;
+}
+.star-tree > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--tree-line);
+}
+.star-tree > i.e {
+  bottom: 50%;
+}
+.star-tree > i::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: var(--tree-line);
+}
+.star-tree > i.t::after {
+  top: calc(50% + 0.25px);
+}
+.star-tree > i.e::after {
+  top: calc(100% - 0.75px);
+}
+.star-panel-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  margin-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+.star-panel-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--accent-neon); /* создание — акцент, §3 */
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.star-panel-new:hover {
   background: var(--hover-neutral);
 }
-.star-menu-new {
-  color: var(--accent-neon) !important; /* создание — акцент, §3 */
+.star-panel-new[hidden] {
+  display: none;
 }
-.star-menu-input {
+.star-panel-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px; /* ровно строка «Новой группы…» — панель не прыгает */
+}
+.star-panel-form[hidden] {
+  display: none;
+}
+.star-panel-form input {
+  flex: 1 1 auto;
+  min-width: 0;
   height: 28px;
-  margin: 2px;
-  padding: 0 10px;
+  padding: 0 8px;
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-control);
-  border: 1px solid var(--accent-neon);
-  background: var(--bg-base);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 13px;
+  font: inherit;
+}
+.star-panel-form input:focus {
+  border-color: var(--accent-neon);
   outline: none;
+}
+.star-panel-form button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.star-panel-form button:hover {
+  background: var(--hover-neutral);
+}
+.star-panel-form button.primary {
+  border: none;
+  background: var(--accent-neon);
+  color: #0b0f07;
+  font-weight: 600;
+}
+.star-panel-form button.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.star-panel-error {
+  color: var(--danger, #e57373);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.star-panel-error[hidden] {
+  display: none;
 }
 
 /* --- Внутренняя страница «Новая вкладка» (задача 1.5, duopulse://newtab; §7) ---
@@ -3664,6 +3855,12 @@ html[data-panel] .bm-menu,
 html[data-panel] .webapp-install {
   max-height: 100vh;
   overflow-y: auto;
+}
+html[data-panel] .star-panel {
+  /* окно панели точного размера (замер в UI-webview до открытия, star.ts):
+     не влезающее дерево скроллится списком, шапка и «Новая группа…» закреплены */
+  max-height: 100vh;
+  overflow: hidden;
 }
 html[data-panel] #suggest {
   /* в хроме ширину/позицию задаёт omnibox (inline); в окне — на всю ширину */

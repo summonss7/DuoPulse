@@ -52,6 +52,27 @@
       <!-- Вылет подпапки по наведению (duopulse-313): панель-webview bmsub рядом
            с меню папки, содержимое строит тот же src/chrome/bm-folder-panel.ts -->
       <div id="bmSubFly" class="bm-menu" hidden role="menu" aria-label="Меню папки закладок" data-i18n-aria-label="Меню папки закладок"></div>
+      <!-- Панель звёздочки «Добавить в избранное» (duopulse-328): выбор папки
+           деревом с отступами и направляющими — как шит мобильной ветки
+           (duopulse-309); хост child-webview-панели (kind=star), содержимое
+           строит src/chrome/star-panel.ts -->
+      <div id="starPanel" class="star-panel" hidden role="dialog" aria-label="Добавить в избранное" data-i18n-aria-label="Добавить в избранное">
+        <div class="star-panel-head">
+          <div class="star-panel-caption" data-i18n="Добавить в избранное">Добавить в избранное</div>
+          <div class="star-panel-page" id="starPanelPage"></div>
+          <div class="star-panel-url" id="starPanelUrl"></div>
+        </div>
+        <div class="star-panel-list" id="starPanelList"></div>
+        <div class="star-panel-foot">
+          <button type="button" class="star-panel-new" id="starPanelNew"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span data-i18n="Новая группа…">Новая группа…</span></button>
+          <form class="star-panel-form" id="starPanelForm" hidden autocomplete="off">
+            <input type="text" id="starPanelName" maxlength="80" placeholder="Имя группы" data-i18n-placeholder="Имя группы" spellcheck="false" />
+            <button type="submit" class="primary" data-i18n="Создать группу">Создать группу</button>
+            <button type="button" id="starPanelCancel" data-i18n="Отмена">Отмена</button>
+          </form>
+          <div class="star-panel-error" id="starPanelError" role="alert" hidden></div>
+        </div>
+      </div>
       <div id="proxyMenu" class="proxy-menu" hidden>
         <div class="proxy-row proxy-head">
           <span class="proxy-title">Прокси</span>

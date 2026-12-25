@@ -343,6 +343,7 @@ export const dict: Record<string, string> = {
   "Обновить сохранённый пароль на {site}?": "Update the saved password on {site}?",
   "(без логина)": "(no login)",
   "Убрать из избранного (Ctrl+D)": "Remove from favorites (Ctrl+D)",
+  "Добавить в избранное": "Add to favorites",
   "Добавить в избранное — выбор группы (Ctrl+D — в «Избранное»)": "Add to favorites — choose a group (Ctrl+D — to “Favorites”)",
   "Пароли": "Passwords",
   // этап 3: панели (субтитры, VPN, загрузки) и внутренние страницы (duopulse-137)

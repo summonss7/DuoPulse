@@ -32,7 +32,9 @@ window.addEventListener(
     if (kind === "suggest" && t.closest("#omnibox, #go, #suggest")) return;
     // папка строки закладок — тоже тумблер (duopulse-310): её меню ведёт сама
     // строка — клик по открытому наведением закрепляет меню, а не гасит
-    if (t.closest("#mainBtn, #proxyBtn, #vpnBtn, #duoBtn, #dlBtn, #bmbar .bm-folder")) return; // тумблеры
+    // звёздочка — тоже тумблер своей панели (duopulse-328): повторный клик
+    // закрывает её в star.ts, а не переоткрывает
+    if (t.closest("#mainBtn, #proxyBtn, #vpnBtn, #duoBtn, #dlBtn, #starBtn, #bmbar .bm-folder")) return; // тумблеры
     closePanel();
   },
   true,

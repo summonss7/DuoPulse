@@ -131,4 +131,11 @@ export function bootPanel(kind: PanelKind): void {
       () => import("./chrome/bm-folder-panel"),
       "/src/chrome/bm-folder-panel.ts",
     ).then((m) => m?.openBmFolderPanel());
+  if (kind === "star")
+    // Панель звёздочки «Добавить в избранное» (duopulse-328): дерево групп
+    // как в мобильном шите; страница — из ?url=/?title= (передал star.ts),
+    // группы — из Core, выбор — событием menu-action в UI-webview.
+    void importPanel("звёздочка", () => import("./chrome/star-panel"), "/src/chrome/star-panel.ts").then(
+      (m) => m?.openStarPanel(),
+    );
 }

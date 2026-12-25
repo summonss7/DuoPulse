@@ -133,7 +133,7 @@ pub async fn ui_panel_open(
 ) -> Result<(), String> {
     if !matches!(
         kind.as_str(),
-        "main" | "proxy" | "vpn" | "duo" | "download" | "suggest" | "pwsave" | "auth" | "bmfolder" | "webapp"
+        "main" | "proxy" | "vpn" | "duo" | "download" | "suggest" | "pwsave" | "auth" | "bmfolder" | "webapp" | "star"
     ) {
         return Err(format!("неизвестная панель: {kind}"));
     }

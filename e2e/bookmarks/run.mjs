@@ -253,10 +253,11 @@ try {
   await uiWs.evalIn(`${H}.groupRename(${JSON.stringify({ id: WORK_ID, name: "Проекты" })})`);
 
   // --- 4. меню звёздочки на внешней странице ---------------------------------
-  // Карточка duopulse-086: меню нативное (popup muda поверх контентных
-  // webview — DOM-меню под страницей не было видно), из CDP не кликается:
-  // выбор группы эмулируем событием «menu-action» (тот же вид, что шлёт
-  // Core из on_menu_event).
+  // С duopulse-086 меню было нативным (popup muda), с duopulse-328 выбор
+  // папки — панель-webview ?panel=star (дерево групп; сама панель и живые
+  // клики — стенд e2e/bookmarks/star-panel.mjs). Здесь проверяем приёмник
+  // выбора: добавление по событию «menu-action» {menu:"star", groupId} —
+  // тот же вид, что шлёт панель.
   await uiWs.evalIn(`document.getElementById('omnibox').blur()`);
   const starHidden = await uiWs.evalIn(`document.getElementById('starBtn').hidden`, false);
   check("звёздочка видна на внешней странице", starHidden === false, String(starHidden));
