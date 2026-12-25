@@ -363,24 +363,39 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   инкогнито читает отчёт заголовком вкладки. Результат —
   e2e/popups/popup-window-last-run.json (gitignore, рантайм-артефакт).
 - `e2e/popups/google-pay-live.mjs` — живой стенд НАСТОЯЩЕЙ кнопки Google Pay TEST
-  (карточка duopulse-322, диагноз №2): debug-exe + CDP (порт 9278) + локальный
-  «магазин» (8968: pay.js, обёртка window.open); браузерный CDP
-  (Target.setDiscoverTargets + attach к каждой новой цели) ставит наблюдатель
-  сообщений (кому/от кого) в магазин, пейфрейм (OOPIF — из /json/list) и окно
-  оплаты в момент их создания; 6 проверок + снимок окна, ресурсы, отчёт
-  `jserror` самой страницы. Итог: после фикса №1 окно оплаты — настоящее
-  popup-окно 600×600 с opener и именем, но Google Pay в WebView2 идёт устаревшим
-  popup-потоком (`/gp/p/loading`) и падает внутри своего скрипта (TypeError
-  загрузки модуля): в WebView2 нет `window.PaymentRequest` → pay.js (Yi/Zi)
-  выбирает mode 2; в Edge API есть → «hosted»-поток (payment handler: лист
-  оплаты открывает сам браузер по `paymentRequest.show()`). Режимы:
-  `DP322_LISTS=" "` — пустые списки адблока (A/B: списки ни при чём),
-  `DP322_PR=1` — опыт с PaymentRequest-шимом (canMakePayment → true
-  переключает на hosted, но без браузерного листа поток стоит), `--edge` —
-  референс в настоящем Edge (headless; по умолчанию страница лишается
-  PaymentRequest и показывает тот же падающий popup-протокол;
-  `DP322_EDGE_KEEPPR=1` — hosted-поток Edge). Результат —
-  e2e/popups/google-pay-live-last-run.json (gitignore, рантайм-артефакт).
+  (карточка duopulse-322, жалоба «окно оплаты не загрузилось, OR_BIBED_15»):
+  debug-exe или релизный exe + CDP (порт 9278) + локальный «магазин» (8968: pay.js,
+  кнопка, в её onClick — loadPaymentData, как у настоящего магазина). 9 проверок:
+  кнопка отрисована/isReadyToPay; pay.js предоткрыл экран загрузки /gp/p/loading с
+  фичами окна (window.open width=600,height=600, имя gp-js-popup-*); магазин вызвал
+  loadPaymentData; окно — popup-ОКНО с window.opener и именем; ушло с /loading на
+  лист оплаты (/gp/p/ui/pay) или вход в Google (accounts.google.com — финал для
+  незалогиненного профиля, дальше стенду без аккаунта хода нет); финальная страница
+  отрисована и без маркеров ошибки (OR_BIBED / «A apărut o eroare»); opener жив
+  после перехода; журнал магазина без loadPaymentData REJECT; консоль окна без
+  исключений. Снимки: окно — CDP, экран через 4 с и 12 с после клика (окно
+  приложения на переднем плане — ALT-трюк, паттерн bm-hover).
+  МЕХАНИКА pay.js (чтение исходников 25.12.2026): кнопка при клике только зовёт
+  onClick — поток покупки стартует ВЫЗОВОМ магазина loadPaymentData; без него окно
+  стоит на /loading и через ~5,5 с само показывает ошибку (jserror ha`pB6Zqd).
+  ГРАБЛЯ 24.12–25.12: стенд не звал loadPaymentData → «Google Pay падает внутри
+  скрипта Google, ограничение платформы WebView2 без Payment Request API» — НЕВЕРНО;
+  popup-фикс 322 (2.0.15) жалобу решил: релиз 2.0.16 — 9/9 (окно через 0,36 с,
+  лист через 0,2 с). Payment Request API в WebView2 нет — pay.js идёт
+  popup-потоком (mode 2), как Firefox/Safari; «hosted»-поток (mode 5, лист браузера
+  по paymentRequest.show()) — только Edge/Chrome. Тупик проверен: флаг
+  --enable-blink-features=PaymentRequest API в WebView2 включает, canMakePayment →
+  true, mode 5, но листа (UI браузера) нет — в продукте не используется.
+  Референсы: `--edge` — настоящий Edge (hosted, mode 5), `--edge-nopr` — Edge с
+  отнятым PaymentRequest (popup-поток, тот же вход в Google, что DuoPulse).
+  ГРАБЛИ стенда: headless-Edge после прогона может остаться живым (taskkill /T не
+  гарантирован) и держать 9278 — следующий прогон цеплялся к чужому браузеру; Edge
+  берёт свободный порт на прогон, свои экземпляры убиваются по маркеру профиля
+  dp322-live-* (обычный Edge пользователя не трогается); в Edge auto-attach
+  (waitForDebuggerOnStart) — сниппет встаёт раньше скриптов окна, слушатель
+  подписывается ДО setAutoAttach (иначе цель «магазина» теряется); идентичность
+  браузера (UA, client hints, window.chrome) на выбор потока не влияет — проверено.
+  Результат — e2e/popups/google-pay-live-last-run.json (gitignore, рантайм-артефакт).
 
 - `e2e/mobile/header-live-smoke.mjs` — стенд ЖИВОГО ОБНОВЛЕНИЯ ШАПКИ
   web-оверлея (карточка 212): debug-APK + CDP 9223 + wg-stand; состав ряда 1
