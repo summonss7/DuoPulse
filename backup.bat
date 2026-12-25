@@ -20,7 +20,15 @@ rem  "build" itself is the gradle output (src-tauri/gen/android/app/build,
 rem  gen/android/build), and the /XD flag does not understand paths with
 rem  a trailing slash, so it is impossible to "not touch" other build dirs -
 rem  there are none in the source tree (cargo is target/, npm is dist/).
-robocopy "%~dp0." "%DEST%" /E /XD backups node_modules target dist .git builds e2e duopulse-updates test-results build /XF *.log /NFL /NDL /NJH /NJS /NP >nul
+rem  duopulse-333: + /XD jniLibs + /R:2 /W:2 - tauri android build leaves
+rem  SYMLINKS in src-tauri/gen/android/app/src/main/jniLibs/<abi>/
+rem  libduopulse_lib.so -> src-tauri/target/<triple>/.../libduopulse_lib.so;
+rem  after a nightly target clean they dangle, and robocopy followed the
+rem  link and retried the missing target forever (default /R:1000000 /W:30):
+rem  backup hung 15+ minutes on a 77-byte link. jniLibs is a regenerable
+rem  build output (gitignored *.so); /R:2 /W:2 - a locked file is skipped
+rem  after two quick retries instead of hanging the backup.
+robocopy "%~dp0." "%DEST%" /E /XD backups node_modules target dist .git builds e2e duopulse-updates test-results build jniLibs /XF *.log /R:2 /W:2 /NFL /NDL /NJH /NJS /NP >nul
 if %ERRORLEVEL% LEQ 7 (
     echo Backup OK: %DEST%
 ) else (

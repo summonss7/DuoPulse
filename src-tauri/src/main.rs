@@ -314,6 +314,46 @@ pub(crate) fn ensure_main_window(
     Ok(window)
 }
 
+/// Поднять окно браузера к пользователю — ответ живого экземпляра на второй
+/// старт (duopulse-333, жалоба «открываю видео/изображение — DuoPulse не
+/// раскрывается, а стоит свёрнутым; открываю сам — файл внутри уже
+/// открыт»). До правки обработчик звал show()+set_focus(): SW_SHOW свёрнутое
+/// окно не разворачивает, а tao set_focus для свёрнутого — пустая операция
+/// (`if is_visible && !is_minimized && !is_foreground`) — вкладка файла
+/// открывалась в невидимом окне.
+///
+/// Порядок: свернутое развернуть → показать → фокус (set_focus у tao сам
+/// снимает foreground-lock фонового процесса — Alt-трюк). Разворачиваем
+/// только СВЁРНУТОЕ: SW_RESTORE развёрнутого на весь экран окна вернул бы
+/// его в нормальный размер — «раскрыться» значит вернуться в то состояние,
+/// в котором пользователь окно оставил (свёрнутое развёрнутым — снова
+/// развёрнуто, это делает сама Windows). Спрятанное ИЗВНЕ окно (утилиты
+/// «свернуть в трей» зовут SW_HIDE мимо tao; своего трея у DuoPulse нет)
+/// show() не поднимает — tao помнит флаг «видимо» и не делает ничего:
+/// такого показываем напрямую Win32.
+pub(crate) fn activate_main_window(window: &tauri::Window<tauri::Wry>) {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, ShowWindow, SW_SHOW,
+        };
+        if let Ok(raw) = window.hwnd() {
+            let hwnd = HWND(raw.0);
+            if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+            }
+        }
+    }
+    let _ = window.set_focus();
+}
+
 /// Запомнить нормальные границы окна (duopulse-271, п.4): только когда окно
 /// не развёрнуто и не свёрнуто — под разворотом inner_size это размер экрана
 /// (после рестарта «свернуть» дало бы гиганта), свёрнутое шлёт Resized(0×0)
@@ -2556,8 +2596,7 @@ fn main() {
                             // экземпляра» (ярлык устарел: приложения нет)
                             eprintln!("[webapps] окно приложения из второго экземпляра: {e}");
                             if let Some(w) = app.get_window("main") {
-                                let _ = w.show();
-                                let _ = w.set_focus();
+                                activate_main_window(&w);
                             } else {
                                 // браузера в этом экземпляре нет (сессия
                                 // только app-окон) — поднимаем (duopulse-255)
@@ -2567,24 +2606,33 @@ fn main() {
                     });
                     return;
                 }
-                if let Some(url) = shell_arg_url(&argv, &cwd) {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let manager = app.state::<tabs::TabManager>();
-                        if let Err(e) = manager.open(&app, Some(url.to_string()), None, false) {
-                            eprintln!("[shell-open] открыть из второго экземпляра: {e}");
+                let file_url = shell_arg_url(&argv, &cwd);
+                match app.get_window("main") {
+                    // Живое окно: файл — вкладкой (создание webview — блокирующий
+                    // round-trip, нельзя на потоке цикла — как tabs.open), окно —
+                    // к пользователю (duopulse-333: свернутое разворачивается)
+                    Some(w) => {
+                        if let Some(url) = file_url {
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let manager = app.state::<tabs::TabManager>();
+                                if let Err(e) =
+                                    manager.open(&app, Some(url.to_string()), None, false)
+                                {
+                                    eprintln!("[shell-open] открыть из второго экземпляра: {e}");
+                                }
+                            });
                         }
-                    });
-                }
-                // Без PDF в argv — просто поднять окно живого экземпляра;
-                // сессия только app-окон (main закрыт) — поднимаем браузер
-                // (duopulse-255: раньше окно «main» просто не находилось
-                // и второй запуск молча ничего не делал)
-                if let Some(w) = app.get_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                } else {
-                    let _ = ensure_main_window(&app, None);
+                        activate_main_window(&w);
+                    }
+                    // Без файла — просто поднять окно живого экземпляра; main
+                    // закрыт (сессия только app-окон) — поднимаем браузер, файл
+                    // — его первой вкладкой (duopulse-255: раньше окно «main»
+                    // просто не находилось и второй запуск молча ничего не
+                    // делал; файл открывался в закрытое окно и терялся)
+                    None => {
+                        let _ = ensure_main_window(&app, file_url.map(|u| u.to_string()));
+                    }
                 }
             }))
         };

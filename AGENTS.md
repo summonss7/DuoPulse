@@ -397,6 +397,38 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   браузера (UA, client hints, window.chrome) на выбор потока не влияет — проверено.
   Результат — e2e/popups/google-pay-live-last-run.json (gitignore, рантайм-артефакт).
 
+- `e2e/shell/file-open-activate.mjs` — стенд ПОДНЯТИЯ ОКНА ПРИ ОТКРЫТИИ ФАЙЛА
+  ИЗ ПРОВОДНИКА (карточка duopulse-333, жалоба «открываю видео/изображение —
+  DuoPulse не раскрывается, а стоит свёрнутым в трее; открываю сам — файл
+  внутри уже открыт»): трея у DuoPulse нет — окно просто СВЁРНУТО, а второй
+  экземпляр (duopulse.exe <файл>) форвардил argv живому, тот открывал вкладку
+  и звал show()+set_focus(): SW_SHOW свёрнутое окно не разворачивает, а tao
+  set_focus для свёрнутого — пустая операция (`if is_visible && !is_minimized
+  && !is_foreground`); спрятанное ИЗВНЕ окно (утилиты «свернуть в трей» зовут
+  SW_HIDE мимо tao) show() тоже не поднимал — флаг «видимо» у tao остаётся.
+  Фикс — activate_main_window (main.rs): свернутое unminimize → show →
+  спрятанное ShowWindow напрямую → set_focus; при закрытом main файл —
+  первой вкладкой. Стенд: релизный exe аргументом (UI вшит, vite не нужен;
+  по умолчанию src-tauri/target/release/duopulse.exe), single-instance ВКЛЮЧЁН
+  (чужой duopulse.exe держит мьютекс → SKIP всего стенда, duopulse-163), живой
+  экземпляр в изолированном APPDATA + CDP (порт 9266, DUOPULSE_CDP_PORT);
+  состояние окна и команды — Win32-помощник e2e/shell/win-state.ps1 (find по
+  pid+заголовку, state = IsIconic/IsWindowVisible/IsZoomed/
+  GetForegroundWindow/rect, min — WM_SYSCOMMAND SC_MINIMIZE как кнопка,
+  max/restore/hide, form — окно PowerShell «чужой передний план»); второй
+  экземпляр — PNG с кириллицей и пробелом в имени. 13 проверок: фон (окно сзади
+  → на переднем плане), свёрнутое (→ развёрнуто, видимо, впереди, геометрия
+  прежняя), развёрнутое на весь экран и свёрнутое (→ снова IsZoomed + впереди),
+  спрятанное SW_HIDE (→ видимо, впереди), все 4 файла — вкладками живого
+  экземпляра (цели CDP /json с file:-адресом), второй процесс не поднимался,
+  чистка. A/B: на exe 2.0.21 краснеют 6–10. ГРАБЛИ: у свёрнутого окна
+  GetWindowRect = -25600 (не геометрия — до сворачивания запоминаем отдельно);
+  ps()-вызовы — с таймаутом. Попутно (первый прогон стенда): backup.bat висел
+  намертво на битых симлинках jniLibs/*/libduopulse_lib.so после ночной
+  чистки target (robocopy повторял чтение до 1 000 000 раз по 30 с) —
+  `/XD jniLibs /R:2 /W:2`, копия снова проходит за секунды. Результат —
+  e2e/shell/file-open-activate-last-run.json (gitignore, рантайм-артефакт).
+
 - `e2e/mobile/header-live-smoke.mjs` — стенд ЖИВОГО ОБНОВЛЕНИЯ ШАПКИ
   web-оверлея (карточка 212): debug-APK + CDP 9223 + wg-stand; состав ряда 1
   (бейдж вкладок/«⬇»/щит VPN — нативные Kotlin-вьюхи, читаются uiautomator-
