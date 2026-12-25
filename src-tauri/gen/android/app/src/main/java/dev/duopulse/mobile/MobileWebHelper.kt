@@ -1796,6 +1796,11 @@ object MobileWebHelper {
       Log.d(TAG, "diia-poll: ${msg.removePrefix("DPDIIA:")}")
       return
     }
+    // duopulse-323: сайт без своего фона — холст рисует пейлоад canvas-default
+    if (msg.startsWith("DPCANVAS:")) {
+      Log.d(TAG, "canvas-default: холст ${msg.removePrefix("DPCANVAS:")} (сайт без фона)")
+      return
+    }
     // duopulse-315: доклад преролл-детектора (пейлоад ad-learn.js, паритет
     // десктопа duopulse-314) — выучить хосты в Core: learned-движок режет
     // сеть без пересборки списков, правила в filesDir/profile/filters/
@@ -2255,6 +2260,7 @@ object MobileWebHelper {
       injectPageVideoLate(view, url) // duopulse-294: фолбэк без DOCUMENT_START_SCRIPT
       injectDiiaPollRetryLate(view, url) // duopulse-308: фолбэк без DOCUMENT_START_SCRIPT
       injectAdLearnLate(view) // duopulse-315: фолбэк без DOCUMENT_START_SCRIPT
+      injectCanvasDefaultLate(view) // duopulse-323: фолбэк без DOCUMENT_START_SCRIPT
       // duopulse-250: мета «установить как приложение» — фолбэк без
       // DOCUMENT_START_SCRIPT + probe для подписи пункта меню (один на
       // документ: имя сайта пункт «⋮» знает до своего открытия)
@@ -3455,6 +3461,7 @@ object MobileWebHelper {
     installPageVideo(wv) // duopulse-294: адрес видео страницы (Instagram-эмбед)
     installDiiaPollRetry(wv) // duopulse-308: живучий опрос подписи Дія.Підпис (id.gov.ua)
     installAdLearn(wv) // duopulse-315: преролл-детектор самообучения адблока
+    installCanvasDefault(wv) // duopulse-323: холст страницы по умолчанию (как в Chrome)
     // duopulse-285: navigator.platform как у Chrome — вход Google читает
     installChromePlatform(wv)
     return WebTab(++tabSeq, wv, client, external = external)
@@ -4039,6 +4046,53 @@ object MobileWebHelper {
     } catch (e: Exception) {
       Log.d(TAG, "page-video: document-start не зарегистрирован (${e.message})")
     }
+  }
+
+  /** Регистрация холста страницы по умолчанию (duopulse-323, жалоба «на
+   *  некоторых сайтах дизайн открывается не так, как предусмотрен: шрифт
+   *  сливается с фоном, в Chrome всё нормально», пример notino.ua): WebView
+   *  оверлея непрозрачно тёмный (duopulse-202 — без белой вспышки до первой
+   *  отрисовки сайта), и Chromium этим цветом рисует ХОЛСТ страницы, если
+   *  сайт не задал фон <html>/<body> — такие сайты (в Chrome холст белый)
+   *  стояли тёмным текстом на тёмном. Пейлоад assets/duopulse/
+   *  canvas-default.js document-start'ом на всяком документе рисует холст
+   *  цветом браузера по умолчанию, пока сайт не задал фон сам; верхний
+   *  документ и не about: — проверяет сам скрипт. */
+  private fun installCanvasDefault(wv: WebView) {
+    try {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+      val js = canvasDefaultScript(wv)
+      if (js.isEmpty()) return
+      WebViewCompat.addDocumentStartJavaScript(wv, js, setOf("*"))
+    } catch (e: Exception) {
+      Log.d(TAG, "canvas-default: document-start не зарегистрирован (${e.message})")
+    }
+  }
+
+  /** Пейлоад assets/duopulse/canvas-default.js (кэш на процесс). */
+  private var canvasDefaultJs: String? = null
+
+  private fun canvasDefaultScript(wv: WebView): String {
+    canvasDefaultJs?.let { return it }
+    val js = try {
+      wv.context.assets.open("duopulse/canvas-default.js")
+        .use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (e: Exception) {
+      Log.d(TAG, "canvas-default: пейлоад не прочитан (${e.message})")
+      ""
+    }
+    canvasDefaultJs = js
+    return js
+  }
+
+  /** duopulse-323: фолбэк рантайма без DOCUMENT_START_SCRIPT — тот же
+   *  пейлоад после загрузки (идемпотентен, маркер __dpCanvasDefault): первая
+   *  отрисовка успевает пройти на подложке, дальше холст как в Chrome. */
+  private fun injectCanvasDefaultLate(wv: WebView) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    val js = canvasDefaultScript(wv)
+    if (js.isEmpty()) return
+    wv.evaluateJavascript(js, null)
   }
 
   /** Регистрация пейлоада повтора опроса подписи (duopulse-308, жалоба «не
