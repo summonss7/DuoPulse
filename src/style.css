@@ -973,6 +973,28 @@ body {
 .bm-row.bm-empty:hover {
   background: none;
 }
+/* duopulse-331: строка сортировки внизу панели папки (и её вылета) — живой
+   режим группы; клик и правый клик — нативное меню пяти режимов */
+.bm-row.bm-sort {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.bm-row.bm-sort:hover {
+  color: var(--text-primary);
+}
+.bm-row.bm-sort svg {
+  display: block;
+  flex: none;
+  color: var(--text-muted);
+  transition: color 0.12s ease;
+}
+.bm-row.bm-sort:hover svg {
+  color: var(--accent-neon);
+}
+.bm-row.bm-sort .bm-chev {
+  margin-left: auto;
+  opacity: 0.7;
+}
 .bm-sep {
   flex: none;
   height: 1px;

@@ -18,6 +18,7 @@ import {
   chipView,
   folderReorderAllowed,
   bmFolderPanelHeight,
+  bmSortRowInPanel,
   dropEdge,
   folderPlacement,
   isExternalBmDrag,
@@ -190,12 +191,27 @@ describe("duopulse-147: переупорядочивание drag&drop", () => {
 describe("duopulse-155: высота панели папки", () => {
   it("bmFolderPanelHeight: точная по строкам (крошка 26, строки 30, сеп 11, паддинги 12, зазоры 1)", () => {
     // жалоба Артёма: 2 закладки давали панель 148px при контенте 73px
-    expect(bmFolderPanelHeight(false, 0, 2)).toBe(12 + 2 * 30 + 1);
+    // duopulse-331: при ≥2 закладках внизу панели разделитель и строка
+    // сортировки (+30 +11 и два зазора = +43)
+    expect(bmFolderPanelHeight(false, 0, 2)).toBe(12 + 2 * 30 + 1 + 43);
     expect(bmFolderPanelHeight(false, 0, 1)).toBe(12 + 30); // одна — без зазора
     expect(bmFolderPanelHeight(false, 0, 0)).toBe(12 + 30); // пустая папка — строка «Папка пуста»
     expect(bmFolderPanelHeight(true, 0, 1)).toBe(12 + 26 + 30 + 1); // крошка + закладка
-    expect(bmFolderPanelHeight(false, 2, 3)).toBe(12 + 5 * 30 + 11 + 5); // 2 подгруппы + сеп + 3
+    expect(bmFolderPanelHeight(false, 2, 3)).toBe(12 + 6 * 30 + 2 * 11 + 7); // 2 подгруппы + сеп + 3 + сеп + сортировка
     expect(bmFolderPanelHeight(false, 2, 0)).toBe(12 + 2 * 30 + 1); // только подгруппы — без сепа
+  });
+
+  it("bmFolderPanelHeight: строка сортировки (duopulse-331) — только при ≥2 закладках", () => {
+    // жалоба Артёма: «добавить возможность отсортировать закладки» — в панели
+    // появилась строка сортировки; одной закладке сортировать нечего
+    expect(bmSortRowInPanel(0)).toBe(false);
+    expect(bmSortRowInPanel(1)).toBe(false);
+    expect(bmSortRowInPanel(2)).toBe(true);
+    expect(bmFolderPanelHeight(true, 0, 1)).toBe(12 + 26 + 30 + 1); // одна — как раньше
+    // крошка + подгруппа + 2 закладки + разделитель + строка сортировки
+    expect(bmFolderPanelHeight(true, 1, 2)).toBe(12 + 26 + 4 * 30 + 2 * 11 + 6);
+    // та же папка без крошки (вылет подпапки)
+    expect(bmFolderPanelHeight(false, 1, 2)).toBe(12 + 4 * 30 + 2 * 11 + 5);
   });
 });
 

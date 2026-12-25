@@ -34,6 +34,8 @@
 // duopulse-219: правый клик по пустому месту — ещё и «Сортировать…»
 // (алфавит/обратный/по дате добавления; порядок пишет bmbar_reorder),
 // меню папки — режим живой сортировки группы (group_set_sort).
+// duopulse-331: то же подменю — в меню чипа (заполненной строке пустого
+// места нет), строка сортировки — в самой панели папки; ядро то же.
 // duopulse-242: дроп папки на папку — КРАЕВЫЕ зоны (левая треть «рядом
 // слева», правая «рядом справа», середина «внутрь») — раньше вся папка
 // считалась «внутрь», и «поставить рядом» вкладывало папку внутрь соседки
@@ -417,8 +419,19 @@ export function applyFavicon(ico: HTMLElement, url: string): void {
 export function bmFolderPanelHeight(back: boolean, kids: number, bookmarks: number): number {
   const rows = (back ? 1 : 0) + kids + (bookmarks > 0 || kids > 0 ? bookmarks : 1);
   const sep = kids > 0 && bookmarks > 0 ? 1 : 0;
-  const children = rows + sep;
-  return 12 + (back ? 26 : 0) + (rows - (back ? 1 : 0)) * 30 + sep * 11 + (children - 1);
+  // duopulse-331: строка сортировки внизу панели — разделитель (11px) и
+  // строка (30px), два лишних зазора; bmSortRowInPanel — тот же факт, что у
+  // рендера панели
+  const sort = bmSortRowInPanel(bookmarks) ? 1 : 0;
+  const children = rows + sep + sort * 2;
+  const seps = sep + sort;
+  return 12 + (back ? 26 : 0) + (rows - (back ? 1 : 0) + sort) * 30 + seps * 11 + (children - 1);
+}
+
+/** Строка сортировки в панели папки (duopulse-331): в папке с ≥2 закладками
+ *  — одной сортировать нечего. Единый факт для рендера панели и её высоты. */
+export function bmSortRowInPanel(bookmarks: number): boolean {
+  return bookmarks >= 2;
 }
 
 /** Сообщить Core фактическую высоту хрома (#app) — под неё кладутся

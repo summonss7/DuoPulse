@@ -51,6 +51,13 @@
 // клик по закладке — переход, средний — новая вкладка, правый — нативное
 // меню строки (ui_menu_open знает его позицию), drag&drop строк — как в
 // панели; крошки нет, клик по подпапке внутри вылета — спуск в ОСНОВНОЙ панели.
+// duopulse-331 (пожелание Артёма: «добавить возможность в закладках избранного
+// отсортировать по алфавиту по названию, в обратной последовательности и
+// прямой»): внизу панели (и вылета) — строка «⇅ Сортировка: <режим>» (в папке
+// с ≥2 закладками): клик и правый клик — нативное меню пяти режимов (bmsort),
+// подменю «Сортировка» — и в меню пустого места. Живой sort_by группы с
+// duopulse-219; панель перечитывает список уже в новом порядке. Прежде
+// сортировку можно было найти только правым кликом по папке НА СТРОКЕ.
 import { emit, listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark, HistoryFaviconChanged } from "../bridge";
@@ -62,6 +69,7 @@ import {
   badgeLetter,
   chipView,
   bmFolderPanelHeight,
+  bmSortRowInPanel,
   uniqueGroupName,
   BM_DRAG_MIME,
   BM_FOLDER_MIME,
@@ -256,6 +264,36 @@ function renderRows(
     row.title = view.tooltip;
     el.append(row);
   }
+  // duopulse-331: строка сортировки внизу панели (и вылета) — в папке с ≥2
+  // закладками (bmSortRowInPanel — тот же факт, что у высоты панели)
+  if (bmSortRowInPanel(bookmarks.length)) {
+    const sep2 = document.createElement("div");
+    sep2.className = "bm-sep";
+    const sort = document.createElement("button");
+    sort.type = "button";
+    sort.className = "bm-row bm-sort";
+    sort.dataset.sortBy = cur.sortBy;
+    sort.title = t("Сортировка");
+    sort.innerHTML =
+      '<svg class="bm-sort-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v10M5 13l-2.5-2.5M5 13l2.5-2.5M11 13V3M11 3 8.5 5.5M11 3l2.5 2.5"/></svg>' +
+      '<svg class="bm-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6l5 5 5-5"/></svg>';
+    const label = document.createElement("span");
+    label.className = "bm-label";
+    label.textContent = bmSortLabel(cur.sortBy);
+    sort.insertBefore(label, sort.querySelector(".bm-chev"));
+    sort.addEventListener("click", (e) => {
+      // клавиатурный активация (Enter/пробел) — точка (0,0): меню у строки
+      let x = e.clientX;
+      let y = e.clientY;
+      if (!x && !y) {
+        const r = sort.getBoundingClientRect();
+        x = r.left + 12;
+        y = r.bottom - 4;
+      }
+      showSortMenu(x, y);
+    });
+    el.append(sep2, sort);
+  }
 }
 
 /** Тянутая закладка (url) — маркеры вставки и подгруппы-цели. */
@@ -267,6 +305,22 @@ let dragSubId: number | null = null;
 let bmTitleByUrl = new Map<string, string>();
 /** Имена подпапок последнего рендера (правка из меню bmsub, duopulse-242). */
 let subNameById = new Map<number, string>();
+
+/** Подписи режимов сортировки папки (duopulse-331) — те же строки, что у
+ *  селекта группы страницы управления (словари общие). */
+const BM_SORT_LABELS: Record<string, string> = {
+  manual: "Вручную",
+  title: "По алфавиту",
+  title_desc: "По алфавиту (обратно)",
+  added: "По дате добавления (сначала новые)",
+  added_asc: "По дате добавления (сначала старые)",
+};
+
+/** Текст строки сортировки (чистая, тестится): «Сортировка: по алфавиту»;
+ *  неизвестный/пустой режим читается как ручной. */
+export function bmSortLabel(mode: string | null | undefined): string {
+  return `${t("Сортировка")}: ${t(BM_SORT_LABELS[mode ?? "manual"] ?? BM_SORT_LABELS.manual)}`;
+}
 
 /** Можно ли создать подгруппу в открытой папке (duopulse-173): дерево
  *  групп ≤ 3 уровней — внутри подгруппы 3-го уровня уже нельзя. */
@@ -290,7 +344,19 @@ function showRowMenu(url: string, x: number, y: number): void {
  *  пустое место, подгруппа, крошка «‹ родитель» — один пункт «Создать
  *  раздел…» для открытой папки (нативный popup, duopulse-189). */
 function showSectionMenu(x: number, y: number): void {
-  openOverlayMenu("bmsection", x, y, null);
+  openOverlayMenu("bmsection", x, y, sortPayload());
+}
+
+/** Открытая папка и её текущий режим сортировки — payload меню (duopulse-331):
+ *  Core строит чекбоксы по нему, id пункта несёт группу и режим. */
+function sortPayload(): { groupId: number; sortBy: string } {
+  return { groupId: stack[stack.length - 1] ?? -1, sortBy: openGroup?.sortBy ?? "manual" };
+}
+
+/** Меню СТРОКИ сортировки (duopulse-331): нативный popup пяти режимов
+ *  (kind bmsort) — клик и правый клик по строке. */
+function showSortMenu(x: number, y: number): void {
+  openOverlayMenu("bmsort", x, y, sortPayload());
 }
 
 /** Создать подгруппу внутри открытой папки (duopulse-173): уникальное имя
@@ -513,6 +579,22 @@ export function initBmFolderPanel(): void {
       }
       return;
     }
+    // duopulse-331: режим сортировки открытой папки (строка сортировки или
+    // подменю пустого места) — живой sort_by группы; панель перечитывает
+    // список уже в новом порядке
+    if (a.menu === "bmsection" && a.act === "sort") {
+      const gid = typeof a.groupId === "number" ? a.groupId : -1;
+      const mode = typeof a.sortBy === "string" ? a.sortBy : "manual";
+      if (gid < 0) return;
+      void bridge.history
+        .groupSetSort({ id: gid, sortBy: mode })
+        .then(renderPanel)
+        .catch((e2) => {
+          err(e2);
+          void renderPanel();
+        });
+      return;
+    }
     if (a.menu === "bmsection" || a.act === "section") {
       void createSection();
       return;
@@ -615,6 +697,13 @@ export function initBmFolderPanel(): void {
     if (row) {
       e.preventDefault();
       showRowMenu(row.dataset.url as string, e.clientX, e.clientY);
+      return;
+    }
+    // duopulse-331: правый клик по строке сортировки — её меню (на 3-м
+    // уровне дерева меню пустого места нет, а сортировать папку можно)
+    if ((e.target as HTMLElement).closest(".bm-sort")) {
+      e.preventDefault();
+      showSortMenu(e.clientX, e.clientY);
       return;
     }
     if (!canNestSections(openGroup?.depth)) return; // 3-й уровень — нельзя

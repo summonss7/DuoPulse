@@ -5,7 +5,9 @@
 // UI открывает меню командой ui_menu_open (kind + точка в клиентских
 // логических координатах + payload), выбор пункта возвращается событием
 // «menu-action». Вид «star» (меню звёздочки) с duopulse-328 — не нативное
-// меню, а панель-webview (star-panel.ts), шлющая то же событие.
+// меню, а панель-webview (star-panel.ts), шлющая то же событие. Вид «bmsort»
+// (duopulse-331) — меню строки сортировки панели папки: пять режимов
+// чекбоксами, выбор возвращается панели как «bmsection» act=sort.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -21,7 +23,8 @@ export interface MenuAction {
     | "bmbar"
     | "bmrow"
     | "bmsection"
-    | "bmsub";
+    | "bmsub"
+    | "bmsort";
   [k: string]: unknown;
 }
 
@@ -38,8 +41,9 @@ export function openOverlayMenu(
     | "bmbar"
     | "bmrow"
     | "bmsection"
-    | "bmsub",
-  x: number,
+    | "bmsub"
+    | "bmsort",
+    x: number,
   y: number,
   payload: unknown,
 ): void {

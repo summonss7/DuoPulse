@@ -24,14 +24,17 @@
 //! «bmchip:opentab:<url>» / «bmchip:openwin:<url>» (duopulse-268) /
 //! «bmgroup:rename:<id группы>» (строка закладок, duopulse-149/160),
 //! «bmbar:newgroup» (правый клик по пустому месту строки, duopulse-160),
-//! «bmbar:sort:<режим>» (сортировка чипов строки) и
+//! «bmbar:sort:<режим>» (сортировка чипов строки; duopulse-331 — ещё и
+//! подменю «Сортировать закладки» в меню чипа) и
 //! «bmgroup:sort:<id группы>:<режим>» (живая сортировка папки) — duopulse-219,
 //! а также меню ПАНЕЛИ папки: «bmrow:section» / «bmrow:rename:<url>» /
 //! «bmrow:delete:<url>» / «bmrow:opentab:<url>» / «bmrow:openwin:<url>»
 //! (duopulse-273 — паритет открытия с чипом строки 268) /
 //! «bmsection:new» (duopulse-189) и меню подпапки
 //! «bmsub:rename:<id>» / «bmsub:up:<id>» / «bmsub:delete:<id>» (duopulse-242)
-//! — их выбор
+//! / «bmsection:sort:<id группы>:<режим>» (живая сортировка открытой папки
+//! строкой сортировки панели — меню «bmsort» — и подменю меню пустого места,
+//! duopulse-331) — их выбор
 //! уходит не в UI-webview, а в панель-webview (emit_to chrome-panel).
 //! Содержимое папки строки закладок — панель-webview bmfolder
 //! (chrome_panel.rs, duopulse-147): список не сделать нативным меню —
@@ -101,6 +104,26 @@ fn build_tab_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, 
     Ok(menu)
 }
 
+/// Режимы сортировки чипов СТРОКИ закладок (duopulse-219): порядок пишется
+/// командой UI bmbar_reorder; duopulse-331 — те же пункты подменю
+/// «Сортировать закладки» в меню чипа.
+const BM_BAR_SORT: &[(&str, &str)] = &[
+    ("title", "Сортировать по алфавиту"),
+    ("title_desc", "Сортировать по алфавиту (обратный порядок)"),
+    ("added", "Сортировать по дате добавления (сначала новые)"),
+    ("added_asc", "Сортировать по дате добавления (сначала старые)"),
+];
+
+/// Режимы ЖИВОЙ сортировки папки (duopulse-219 — sort_by группы): меню папки
+/// строки; duopulse-331 — строка сортировки и меню пустого места панели папки.
+const BM_GROUP_SORT: &[(&str, &str)] = &[
+    ("manual", "Сортировка: вручную"),
+    ("title", "Сортировка: по алфавиту"),
+    ("title_desc", "Сортировка: по алфавиту (обратно)"),
+    ("added", "Сортировка: по дате (сначала новые)"),
+    ("added_asc", "Сортировка: по дате (сначала старые)"),
+];
+
 /// Меню закладки строки (duopulse-149: правый клик по чипу — «Переименовать…»,
 /// как в Chrome; duopulse-160 — ещё и «Удалить»: жалоба «могу только
 /// переименовывать») и папки строки (duopulse-163 — папке тоже «Удалить»:
@@ -160,15 +183,8 @@ fn build_bm_item_menu(app: &AppHandle, kind: &str, key: &str) -> Result<Menu<tau
     // применяется к содержимому папки на строке, в панели и на странице
     // управления; id несёт и группу, и режим — «bmgroup:sort:<id>:<mode>»
     if kind == "bmgroup" {
-        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
-            .map_err(|e| format!("меню: {e}"))?;
-        for (mode, label) in [
-            ("manual", "Сортировка: вручную"),
-            ("title", "Сортировка: по алфавиту"),
-            ("title_desc", "Сортировка: по алфавиту (обратно)"),
-            ("added", "Сортировка: по дате (сначала новые)"),
-            ("added_asc", "Сортировка: по дате (сначала старые)"),
-        ] {
+        menu.append(&separator(app)?).map_err(|e| format!("меню: {e}"))?;
+        for (mode, label) in BM_GROUP_SORT {
             menu.append(&item(
                 app,
                 &format!("bmgroup:sort:{key}:{mode}"),
@@ -178,6 +194,22 @@ fn build_bm_item_menu(app: &AppHandle, kind: &str, key: &str) -> Result<Menu<tau
             )?)
             .map_err(|e| format!("меню: {e}"))?;
         }
+    } else if kind == "bmchip" {
+        // duopulse-331 (пожелание Артёма: «добавить возможность в закладках
+        // избранного отсортировать по алфавиту по названию — в прямом и обратном
+        // порядке»): сортировка чипов строки жила только в меню ПУСТОГО места
+        // строки — заполненной строке такого места нет, правый клик по чипу
+        // давал только меню закладки. Подменю с теми же режимами (bmbar:sort —
+        // порядок пишет UI командой bmbar_reorder).
+        let mut modes: Vec<MenuItem<tauri::Wry>> = Vec::new();
+        for (mode, label) in BM_BAR_SORT {
+            modes.push(item(app, &format!("bmbar:sort:{mode}"), label, true, None)?);
+        }
+        let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+            modes.iter().map(|i| i as _).collect();
+        menu.append(&separator(app)?).map_err(|e| format!("меню: {e}"))?;
+        menu.append(&submenu(app, "bmchip:sortmenu", "Сортировать закладки", &refs)?)
+            .map_err(|e| format!("меню: {e}"))?;
     }
     Ok(menu)
 }
@@ -193,12 +225,7 @@ fn build_bmbar_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
         .map_err(|e| format!("меню: {e}"))?;
     menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
         .map_err(|e| format!("меню: {e}"))?;
-    for (mode, label) in [
-        ("title", "Сортировать по алфавиту"),
-        ("title_desc", "Сортировать по алфавиту (обратный порядок)"),
-        ("added", "Сортировать по дате добавления (сначала новые)"),
-        ("added_asc", "Сортировать по дате добавления (сначала старые)"),
-    ] {
+    for (mode, label) in BM_BAR_SORT {
         menu.append(&item(
             app,
             &format!("bmbar:sort:{mode}"),
@@ -271,13 +298,53 @@ fn build_bmrow_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>
     Ok(menu)
 }
 
-/// Меню пустого места панели папки (duopulse-173/189): один пункт —
-/// «Создать раздел…» внутри открытой папки; тоже нативное (единый механизм
-/// с меню строки, duopulse-189).
-fn build_bmsection_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
+/// Меню пустого места панели папки (duopulse-173/189): «Создать раздел…»
+/// внутри открытой папки — тоже нативное (единый механизм с меню строки,
+/// duopulse-189); duopulse-331 — подменю «Сортировка» с режимами открытой
+/// папки (пункты те же, что у строки сортировки панели).
+fn build_bmsection_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, String> {
     let menu = Menu::new(app).map_err(|e| format!("меню: {e}"))?;
     menu.append(&item(app, "bmsection:new", "Создать раздел…", true, None)?)
         .map_err(|e| format!("меню: {e}"))?;
+    menu.append(&separator(app)?).map_err(|e| format!("меню: {e}"))?;
+    let items = sort_check_items(app, payload)?;
+    let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = items.iter().map(|i| i as _).collect();
+    menu.append(&submenu(app, "bmsection:sortmenu", "Сортировка", &refs)?)
+        .map_err(|e| format!("меню: {e}"))?;
+    Ok(menu)
+}
+
+/// Пункты живой сортировки ОТКРЫТОЙ папки (duopulse-331): чекбоксы, текущий
+/// режим отмечен; id — «bmsection:sort:<id группы>:<режим>» (payload —
+/// группа и её sort_by от панели, которая их только что читала).
+fn sort_check_items(
+    app: &AppHandle,
+    payload: &Value,
+) -> Result<Vec<CheckMenuItem<tauri::Wry>>, String> {
+    let gid = payload.get("groupId").and_then(Value::as_i64).unwrap_or(-1);
+    let current = payload.get("sortBy").and_then(Value::as_str).unwrap_or("manual");
+    let mut items = Vec::new();
+    for (mode, label) in BM_GROUP_SORT {
+        items.push(check(
+            app,
+            &format!("bmsection:sort:{gid}:{mode}"),
+            label,
+            *mode == current,
+        )?);
+    }
+    Ok(items)
+}
+
+/// Меню СТРОКИ сортировки панели папки (duopulse-331, пожелание Артёма
+/// «добавить возможность в закладках избранного отсортировать по алфавиту
+/// по названию, в обратной последовательности и прямой»): сортировка с
+/// duopulse-219 жила только в правом клике по папке НА СТРОКЕ — в самой
+/// панели, где закладки видны списком, её не было. Те же пять режимов.
+fn build_bmsort_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>, String> {
+    let menu = Menu::new(app).map_err(|e| format!("меню: {e}"))?;
+    for it in sort_check_items(app, payload)? {
+        menu.append(&it).map_err(|e| format!("меню: {e}"))?;
+    }
     Ok(menu)
 }
 
@@ -714,7 +781,8 @@ pub async fn ui_menu_open(
         )?,
         "bmbar" => build_bmbar_menu(&app)?,
         "bmrow" => build_bmrow_menu(&app, &payload)?,
-        "bmsection" => build_bmsection_menu(&app)?,
+        "bmsection" => build_bmsection_menu(&app, &payload)?,
+        "bmsort" => build_bmsort_menu(&app, &payload)?,
         "bmsub" => build_bmsub_menu(&app, &payload)?,
         other => return Err(format!("неизвестное меню: {other}")),
     };
@@ -789,6 +857,22 @@ pub fn emit_action(app: &AppHandle, id: &str) {
         serde_json::json!({ "menu": "bmrow", "act": "opentab", "url": url })
     } else if let Some(url) = id.strip_prefix("bmrow:openwin:") {
         serde_json::json!({ "menu": "bmrow", "act": "openwin", "url": url })
+    } else if let Some(rest) = id.strip_prefix("bmsection:sort:") {
+        // duopulse-331: «bmsection:sort:<id группы>:<режим>» — живая
+        // сортировка открытой папки (панель зовёт group_set_sort)
+        let (g, mode) = rest.split_once(':').unwrap_or((rest, ""));
+        serde_json::json!({
+            "menu": "bmsection", "act": "sort",
+            "groupId": g.parse::<i64>().unwrap_or(-1), "sortBy": mode
+        })
+    } else if let Some(rest) = id.strip_prefix("bmsection:sort:") {
+        // duopulse-331: «bmsection:sort:<id группы>:<режим>» — живая
+        // сортировка открытой папки (панель зовёт group_set_sort)
+        let (g, mode) = rest.split_once(':').unwrap_or((rest, ""));
+        serde_json::json!({
+            "menu": "bmsection", "act": "sort",
+            "groupId": g.parse::<i64>().unwrap_or(-1), "sortBy": mode
+        })
     } else if id == "bmsection:new" {
         serde_json::json!({ "menu": "bmsection", "act": "section" })
     } else if let Some(g) = id.strip_prefix("bmsub:rename:") {

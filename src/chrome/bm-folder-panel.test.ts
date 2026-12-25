@@ -433,8 +433,9 @@ describe("duopulse-313: вылет подпапки по наведению (п�
     expect(subShows()).toHaveLength(0); // пролёт не раскрывает
     await vi.waitFor(() => expect(subShows()).toHaveLength(1), { timeout: 2000 });
     // высота — bmFolderPanelHeight без крошки: подпапка Manele + 2 закладки
-    // + разделитель = 12 + 3·30 + 11 + 3
-    expect(subShows()[0]?.args).toEqual({ groupId: 19, rowTop: 0, height: 116 });
+    // + разделитель = 12 + 3·30 + 11 + 3; duopulse-331: в подпапке с 2
+    // закладками внизу строка сортировки (+30 +11 + 2 зазора) = 159
+    expect(subShows()[0]?.args).toEqual({ groupId: 19, rowTop: 0, height: 159 });
   });
 
   it("курсор ушёл в вылет (доклад bm-sub-hover) — вылет живёт; покинул его — закрылся; строка-закладка панели — закрылся", async () => {
@@ -595,5 +596,165 @@ describe("duopulse-313: режим вылета (?panel=bmsub) — та же п�
     ]);
     // сама панель со своего места не ушла
     expect(document.querySelector('#bmSubFly .bm-row[data-url="https://r1.example/"]')).toBeTruthy();
+  });
+});
+
+
+describe("duopulse-331: сортировка закладок в панели папки", () => {
+  type G = {
+    id: number; name: string; parentId: number | null; depth: number;
+    position: number; sortBy: string; count: number; isDefault: boolean;
+  };
+  type Mark = { url: string; title: string; addedAt: number };
+  const marks: Mark[] = [
+    { url: "https://c.example/", title: "Вега", addedAt: 3 },
+    { url: "https://a.example/", title: "Альфа", addedAt: 1 },
+    { url: "https://b.example/", title: "Бета", addedAt: 2 },
+  ];
+  const rowsNow = () =>
+    [...document.querySelectorAll<HTMLElement>("#bmFolder .bm-row[data-url]")].map((r) => r.dataset.url);
+
+  /** Свежий экземпляр модуля (слушатели панели — на живом #bmFolder): папка
+   *  «Музыка» (7) с marks и режимом сортировки sortBy. */
+  const openFolder = async (list: Mark[], sortBy = "manual") => {
+    vi.resetModules();
+    invokes.length = 0;
+    menuCbs.length = 0;
+    const groups: G[] = [
+      { id: 7, name: "Музыка", parentId: null, depth: 1, position: 0, sortBy, count: list.length, isDefault: false },
+    ];
+    bm.groupList.mockImplementation(() => Promise.resolve({ groups }));
+    bm.bookmarkList.mockResolvedValue({ bookmarks: list, total: list.length });
+    bm.favicon.mockResolvedValue({ icon: null });
+    bm.groupSetSort.mockResolvedValue(undefined);
+    bm.groupAdd.mockReset();
+    document.body.innerHTML = '<div id="bmFolder"></div>';
+    window.history.replaceState(null, "", "/?panel=bmfolder&group=7");
+    const mod = await import("./bm-folder-panel");
+    mod.openBmFolderPanel();
+    await vi.waitFor(() => expect(rowsNow().length).toBe(list.length));
+    return { mod, groups };
+  };
+
+  it("bmSortLabel: пять режимов различимы, неизвестный — как ручной", async () => {
+    const { mod } = await openFolder(marks);
+    expect(mod.bmSortLabel("мусор")).toBe(mod.bmSortLabel("manual"));
+    expect(mod.bmSortLabel(undefined)).toBe(mod.bmSortLabel("manual"));
+    expect(new Set(["manual", "title", "title_desc", "added", "added_asc"].map(mod.bmSortLabel)).size).toBe(5);
+  });
+
+  it("в папке с ≥2 закладками внизу — разделитель и строка сортировки с текущим режимом; клик — меню bmsort", async () => {
+    const { mod } = await openFolder(marks, "title");
+    const el = document.getElementById("bmFolder")!;
+    const row = el.querySelector<HTMLElement>(".bm-sort");
+    expect(row).toBeTruthy();
+    expect(el.lastElementChild).toBe(row); // строка — последняя
+    expect(el.children[el.children.length - 2].className).toBe("bm-sep"); // перед ней разделитель
+    expect(row!.dataset.sortBy).toBe("title");
+    expect(row!.querySelector(".bm-label")?.textContent).toBe(mod.bmSortLabel("title"));
+    // bookmark-строки не пострадали
+    expect(rowsNow()).toHaveLength(3);
+    invokes.length = 0;
+    row!.click();
+    const m = [...invokes].reverse().find((i) => i.cmd === "ui_menu_open");
+    expect(m?.args).toMatchObject({ kind: "bmsort", payload: { groupId: 7, sortBy: "title" } });
+    // меню — не переход и не закрытие панели
+    expect(invokes.some((i) => i.cmd === "ui_panel_close")).toBe(false);
+  });
+
+  it("одной закладке и пустой папке строка сортировки не нужна", async () => {
+    await openFolder([{ url: "https://a.example/", title: "Альфа", addedAt: 1 }]);
+    expect(document.querySelector("#bmFolder .bm-sort")).toBeNull();
+    await openFolder([]);
+    expect(document.querySelector("#bmFolder .bm-row.bm-empty")).toBeTruthy();
+    expect(document.querySelector("#bmFolder .bm-sort")).toBeNull();
+  });
+
+  it("выбор режима (menu-action bmsection/sort) — group_set_sort и список в новом порядке; «Создать раздел…» не срабатывает", async () => {
+    const { groups } = await openFolder(marks, "manual");
+    expect(rowsNow()).toEqual(["https://c.example/", "https://a.example/", "https://b.example/"]);
+    expect(document.querySelector<HTMLElement>("#bmFolder .bm-sort")!.dataset.sortBy).toBe("manual");
+    // Core меняет sort_by — следующий group_list отдаёт его же, список — по алфавиту
+    bm.groupSetSort.mockImplementation(() => {
+      groups[0].sortBy = "title";
+      bm.bookmarkList.mockResolvedValue({ bookmarks: [marks[1], marks[2], marks[0]], total: 3 });
+      return Promise.resolve(undefined);
+    });
+    pickMenu({ menu: "bmsection", act: "sort", groupId: 7, sortBy: "title" });
+    await vi.waitFor(() => expect(bm.groupSetSort).toHaveBeenCalledWith({ id: 7, sortBy: "title" }));
+    await vi.waitFor(() =>
+      expect(rowsNow()).toEqual(["https://a.example/", "https://b.example/", "https://c.example/"]),
+    );
+    expect(document.querySelector<HTMLElement>("#bmFolder .bm-sort")!.dataset.sortBy).toBe("title");
+    expect(bm.groupAdd).not.toHaveBeenCalled(); // действие сортировки не ушло в ветку section
+    // обратный алфавит — тот же путь
+    bm.groupSetSort.mockImplementation(() => {
+      groups[0].sortBy = "title_desc";
+      bm.bookmarkList.mockResolvedValue({ bookmarks: [marks[0], marks[2], marks[1]], total: 3 });
+      return Promise.resolve(undefined);
+    });
+    pickMenu({ menu: "bmsection", act: "sort", groupId: 7, sortBy: "title_desc" });
+    await vi.waitFor(() => expect(bm.groupSetSort).toHaveBeenCalledWith({ id: 7, sortBy: "title_desc" }));
+    await vi.waitFor(() =>
+      expect(rowsNow()).toEqual(["https://c.example/", "https://b.example/", "https://a.example/"]),
+    );
+  });
+
+  it("провал group_set_sort виден в консоли, панель перечитана, режим прежний", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await openFolder(marks, "manual");
+    bm.groupSetSort.mockRejectedValue(new Error("группа 7 не найдена"));
+    pickMenu({ menu: "bmsection", act: "sort", groupId: 7, sortBy: "title" });
+    await vi.waitFor(() => expect(bm.groupSetSort).toHaveBeenCalledWith({ id: 7, sortBy: "title" }));
+    await vi.waitFor(() => expect(errSpy).toHaveBeenCalled());
+    expect(rowsNow()).toHaveLength(3);
+    expect(document.querySelector<HTMLElement>("#bmFolder .bm-sort")!.dataset.sortBy).toBe("manual");
+    errSpy.mockRestore();
+  });
+
+  it("мусорное действие сортировки (без группы) ничего не пишет", async () => {
+    await openFolder(marks, "manual");
+    bm.groupSetSort.mockClear();
+    pickMenu({ menu: "bmsection", act: "sort", sortBy: "title" });
+    pickMenu({ menu: "bmsection", act: "sort", groupId: -1, sortBy: "title" });
+    expect(bm.groupSetSort).not.toHaveBeenCalled();
+    expect(bm.groupAdd).not.toHaveBeenCalled();
+  });
+
+  it("правый клик по пустому месту — меню bmsection несёт группу и режим (подменю «Сортировка»); по строке сортировки — bmsort", async () => {
+    await openFolder(marks, "added");
+    const el = document.getElementById("bmFolder")!;
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    expect(lastMenu()?.args).toMatchObject({ kind: "bmsection", payload: { groupId: 7, sortBy: "added" } });
+    invokes.length = 0;
+    el.querySelector<HTMLElement>(".bm-sort")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 9, clientY: 9 }),
+    );
+    expect(lastMenu()?.args).toMatchObject({ kind: "bmsort", payload: { groupId: 7, sortBy: "added" } });
+  });
+
+  it("вылет подпапки (?panel=bmsub) — та же строка сортировки, меню bmsort группы вылета", async () => {
+    vi.resetModules();
+    invokes.length = 0;
+    menuCbs.length = 0;
+    const groups: G[] = [
+      { id: 7, name: "Румыния", parentId: 1, depth: 2, position: 0, sortBy: "added_asc", count: 2, isDefault: false },
+    ];
+    bm.groupList.mockImplementation(() => Promise.resolve({ groups }));
+    bm.bookmarkList.mockResolvedValue({ bookmarks: marks.slice(0, 2), total: 2 });
+    bm.favicon.mockResolvedValue({ icon: null });
+    bm.groupSetSort.mockResolvedValue(undefined);
+    document.body.innerHTML = '<div id="bmSubFly"></div>';
+    window.history.replaceState(null, "", "/?panel=bmsub&group=7");
+    const mod = await import("./bm-folder-panel");
+    mod.openBmFolderPanel();
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("#bmSubFly .bm-row[data-url]").length).toBe(2),
+    );
+    const row = document.querySelector<HTMLElement>("#bmSubFly .bm-sort");
+    expect(row).toBeTruthy();
+    expect(row!.dataset.sortBy).toBe("added_asc");
+    row!.click();
+    expect(lastMenu()?.args).toMatchObject({ kind: "bmsort", payload: { groupId: 7, sortBy: "added_asc" } });
   });
 });
