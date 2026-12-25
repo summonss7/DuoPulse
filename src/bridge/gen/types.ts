@@ -832,9 +832,10 @@ export interface HistoryFaviconHintParams {
   url: string;
 }
 /**
- * history.group_add: создать группу (имя уникально); parent — id группы, внутрь которой создаётся подгруппа (duopulse-151; null — корень).
+ * history.group_add: создать группу (имя уникально); parent — id группы, внутрь которой создаётся подгруппа (duopulse-151; null — корень); after — сестра того же родителя, сразу ПОД которой встаёт новая (duopulse-332: «создать раздел ниже того, на котором кликнули правой кнопкой»; null — в конец, как прежде).
  */
 export interface HistoryGroupAddParams {
+  afterId?: number | null;
   name: string;
   parentId?: number | null;
 }

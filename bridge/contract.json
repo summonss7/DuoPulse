@@ -1746,8 +1746,16 @@
       "handler": "history_group_add",
       "params": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "description": "history.group_add: создать группу (имя уникально); parent — id группы, внутрь которой создаётся подгруппа (duopulse-151; null — корень).",
+        "description": "history.group_add: создать группу (имя уникально); parent — id группы, внутрь которой создаётся подгруппа (duopulse-151; null — корень); after — сестра того же родителя, сразу ПОД которой встаёт новая (duopulse-332: «создать раздел ниже того, на котором кликнули правой кнопкой»; null — в конец, как прежде).",
         "properties": {
+          "afterId": {
+            "default": null,
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },

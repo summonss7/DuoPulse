@@ -246,13 +246,18 @@ pub struct HistoryGroupListResult {
 }
 
 /// history.group_add: создать группу (имя уникально); parent — id группы,
-/// внутрь которой создаётся подгруппа (duopulse-151; null — корень).
+/// внутрь которой создаётся подгруппа (duopulse-151; null — корень);
+/// after — сестра того же родителя, сразу ПОД которой встаёт новая
+/// (duopulse-332: «создать раздел ниже того, на котором кликнули правой
+/// кнопкой»; null — в конец, как прежде).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryGroupAddParams {
     pub name: String,
     #[serde(default)]
     pub parent_id: Option<i64>,
+    #[serde(default)]
+    pub after_id: Option<i64>,
 }
 
 /// history.group_move: переложить группу в другого родителя (duopulse-151):

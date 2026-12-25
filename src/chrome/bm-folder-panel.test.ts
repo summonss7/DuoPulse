@@ -300,6 +300,38 @@ describe("duopulse-242: меню подпапки и вынос из вложе�
     await vi.waitFor(() => expect(document.querySelector('.bm-sub[data-sub="19"]')).toBeNull());
   });
 
+  it("duopulse-332: «Создать раздел…» в меню подпапки — соседом ПОД ней (groupAdd с afterId), строка в той же папке", async () => {
+    const groups = await openWithSub();
+    bm.groupAdd.mockImplementation((p: { name: string; parentId: number | null }) => {
+      const g = { id: 31, name: p.name, parentId: p.parentId, depth: 2, position: 11, sortBy: "manual", count: 0, isDefault: false };
+      groups.push(g);
+      return Promise.resolve(g);
+    });
+    pickMenu({ menu: "bmsub", act: "section", groupId: 19 });
+    // родитель — папка подпапки (7), а не случайная открытая; afterId — сама подпапка
+    await vi.waitFor(() =>
+      expect(bm.groupAdd).toHaveBeenCalledWith({ name: "Новый раздел", parentId: 7, afterId: 19 }),
+    );
+    // новая строка отрисована под AI (по позиции) сразу с инлайн-правкой имени
+    await vi.waitFor(() => expect(document.querySelector('.bm-sub[data-sub="31"]')).toBeTruthy());
+    const order = [...document.querySelectorAll(".bm-sub")].map((el) => el.getAttribute("data-sub"));
+    expect(order.slice(-2)).toEqual(["19", "31"]);
+    expect(document.querySelector('.bm-sub[data-sub="31"] input')).toBeTruthy();
+  });
+
+  it("duopulse-332: действие меню исполняет только webview, открывший меню (caller)", async () => {
+    await openWithSub();
+    // событие приходит во все панели: чужая подпись (вылет) — тишина
+    pickMenu({ menu: "bmsub", act: "section", groupId: 19, caller: "chrome-panel-sub" });
+    pickMenu({ menu: "bmsub", act: "delete", groupId: 19, caller: "chrome-panel-sub" });
+    pickMenu({ menu: "bmsub", act: "up", groupId: 19, caller: "chrome-panel-sub" });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(bm.groupAdd).not.toHaveBeenCalled();
+    expect(bm.groupRemove).not.toHaveBeenCalled();
+    expect(bm.groupMove).not.toHaveBeenCalled();
+    expect(document.querySelector('.bm-sub[data-sub="19"]')).toBeTruthy();
+  });
+
   it("«Удалить папку» — groupRemove, строка подпапки уходит", async () => {
     const groups = await openWithSub();
     bm.groupRemove.mockImplementation((p: { id: number }) => {

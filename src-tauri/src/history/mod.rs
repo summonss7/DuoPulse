@@ -1200,7 +1200,24 @@ impl HistoryStore {
     /// Создать группу (имя уникально, пустое/дубликат — ошибка); новая —
     /// последняя, сортировка «вручную». parent (duopulse-151) — группа, внутрь
     /// которой создаётся подгруппа: её глубина должна быть < 3 уровней.
+    /// Продукт зовёт [`HistoryStore::group_add_at`] (duopulse-332); обёртка
+    /// без позиции — для тестов, вне тестов не компилируется (duopulse-231).
+    #[allow(dead_code)]
     pub fn group_add(&self, name: &str, parent: Option<i64>) -> Result<BookmarkGroupInfo, String> {
+        self.group_add_at(name, parent, None)
+    }
+
+    /// То же с позицией (duopulse-332 — «создать раздел ниже того, на котором
+    /// кликнул правой кнопкой»): `after` — сестра того же родителя, сразу ПОД
+    /// которой встаёт новая. Не сестра (дерево изменилось, пока было открыто
+    /// меню) — как прежде, в конец. Позиции — локальный выбор, синком не
+    /// переносятся.
+    pub fn group_add_at(
+        &self,
+        name: &str,
+        parent: Option<i64>,
+        after: Option<i64>,
+    ) -> Result<BookmarkGroupInfo, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("имя группы пустое".into());
@@ -1258,10 +1275,46 @@ impl HistoryStore {
         .map_err(err_sql)?;
         let id = tx.last_insert_rowid();
         tx.commit().map_err(err_sql)?;
+        // duopulse-332: новая группа получает MAX(position)+1 — конец списка;
+        // когда просили соседом ПОД `after`, переставляем её перед следующей
+        // сестрой того же родителя (последняя сестра — уже на месте). Неудача
+        // перестановки группу не отменяет — она просто останется в конце
+        // Следующая сестра — через УЖЕ держимый guard conn (повторный lock того же
+        // мьютекса в той же нити — дедлок: guard живёт до конца функции); сама
+        // перестановка group_reorder локает сама — зовём после drop(conn)
+        let next: Option<i64> = match after.filter(|a| *a != id) {
+            Some(after_id) => conn
+                .query_row(
+                    "SELECT n.id FROM bookmark_groups n
+                     JOIN bookmark_groups a ON a.id = ?2
+                     WHERE n.parent_id IS a.parent_id AND n.id != ?1 AND n.position > a.position
+                     ORDER BY n.position, n.id LIMIT 1",
+                    [id, after_id],
+                    |r| r.get(0),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    other => Err(other),
+                })
+                .map_err(err_sql)?,
+            None => None,
+        };
+        drop(conn);
+        let mut final_pos = position;
+        if next.is_some() {
+            let _ = self.group_reorder(id, next);
+            final_pos = self
+                .conn
+                .lock()
+                .expect("history: лок не отравлен")
+                .query_row("SELECT position FROM bookmark_groups WHERE id = ?1", [id], |r| r.get(0))
+                .map_err(err_sql)?;
+        }
         Ok(BookmarkGroupInfo {
             id,
             name: name.to_string(),
-            position: position as u32,
+            position: final_pos as u32,
             sort_by: "manual".into(),
             is_default: false,
             count: 0,
@@ -4687,6 +4740,49 @@ mod tests {
     /// duopulse-151: вложенность групп — подгруппы до 3 уровней, группу по
     /// умолчанию нельзя двигать, циклы и превышение глубины пресекаются,
     /// удаление родителя уносит поддерево (закладки живы).
+    /// duopulse-332: раздел соседом ПОД выбранной (меню «Создать раздел…»
+    /// папки строки и подпапки панели) — на любом уровне; последняя сестра и
+    /// чужая `after` — в конец, как прежде; дубль и глубина — те же правила.
+    #[test]
+    fn group_add_after_places_below_sibling() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        let names = |parent: Option<i64>| -> Vec<String> {
+            store
+                .group_list()
+                .unwrap()
+                .into_iter()
+                .filter(|g| g.parent_id == parent && !g.is_default)
+                .map(|g| g.name)
+                .collect()
+        };
+        let work = store.group_add("Работа", None).unwrap();
+        let yt = store.group_add("YT", None).unwrap();
+        let net = store.group_add("Network", None).unwrap();
+        // корень: сразу под «YT» — по центру списка
+        let docs = store.group_add_at("Документы", None, Some(yt.id)).unwrap();
+        assert_eq!(names(None), ["Работа", "YT", "Документы", "Network"]);
+        assert_eq!(docs.position, 3);
+        // последняя сестра — остаётся в конце
+        let _misc = store.group_add_at("Прочее", None, Some(net.id)).unwrap();
+        assert_eq!(names(None), ["Работа", "YT", "Документы", "Network", "Прочее"]);
+        // в подпапке — под её подпапкой; сосед 3-го уровня — можно
+        let a = store.group_add_at("A", Some(work.id), None).unwrap();
+        let b = store.group_add_at("B", Some(work.id), None).unwrap();
+        let c = store.group_add_at("C", Some(work.id), Some(a.id)).unwrap();
+        assert_eq!(names(Some(work.id)), ["A", "C", "B"]);
+        assert_eq!(c.position, 1);
+        // чужая `after` (другой родитель) — в конец, без ошибки
+        let _d = store.group_add_at("D", Some(work.id), Some(yt.id)).unwrap();
+        assert_eq!(names(Some(work.id)), ["A", "C", "B", "D"]);
+        // правила group_add прежние: дубль среди сестёр и потолок глубины
+        assert!(store.group_add_at("A", Some(work.id), Some(b.id)).is_err());
+        let deep = store.group_add_at("Глубоко", Some(c.id), None).unwrap();
+        assert!(store.group_add_at("X", Some(deep.id), None).is_err());
+        // без after — прежний конец списка
+        store.group_add_at("E", Some(work.id), None).unwrap();
+        assert_eq!(names(Some(work.id)), ["A", "C", "B", "D", "E"]);
+    }
+
     #[test]
     fn nested_subgroups_tree_limits_and_cascade() {
         let store = HistoryStore::open_in_memory().unwrap();

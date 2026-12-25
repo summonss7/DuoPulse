@@ -124,7 +124,8 @@ pub fn history_group_add(
     account: tauri::State<'_, std::sync::Arc<crate::aila::AilaAccount>>,
     params: HistoryGroupAddParams,
 ) -> Result<BookmarkGroupInfo, String> {
-    let group = history.group_add(&params.name, params.parent_id)?;
+    // afterId (duopulse-332) — сестра, сразу под которой создать раздел
+    let group = history.group_add_at(&params.name, params.parent_id, params.after_id)?;
     account.schedule_sync();
     Ok(group)
 }

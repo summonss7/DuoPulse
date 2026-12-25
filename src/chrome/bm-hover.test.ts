@@ -128,20 +128,94 @@ describe("duopulse-310: меню папки по наведению — прав
     expect(out).toEqual([{ act: "open", id: 1, byHover: false }]);
   });
 
-  it("drag&drop: во время тяги и до ухода курсора со строки наведение молчит", () => {
+  it("drag&drop: во время тяги наведение молчит; после дропа — пока курсор стоит в точке дропа", () => {
     const { menu, out } = mk();
     menu.enter(1);
     vi.advanceTimersByTime(100);
     menu.dragging(true);
     vi.advanceTimersByTime(1000);
     expect(out).toEqual([]); // armed-таймер тяги не дождался
+    menu.dragAt(100, 100); // dragover над папкой
     menu.dragging(false);
-    menu.enter(1); // ре-рендер после дропа: синтетический pointerover
+    // ре-рендер после дропа: синтетический pointerover В ТОЧКЕ дропа
+    menu.enter(1, { x: 100, y: 100 });
     vi.advanceTimersByTime(1000);
     expect(out).toEqual([]);
     menu.leave();
     hoverOpen(menu, 1);
     expect(out).toEqual([{ act: "open", id: 1, byHover: true }]);
+  });
+
+  // --- duopulse-332: жалоба «после перетаскивания из папки в папку при
+  // наведении на подраздел список не открывается — нужно зайти по-новой»:
+  // тишина после тяги держалась до ухода курсора со строки, а после дропа
+  // курсор остаётся на строке (в панели) — ухода нет, наведение молчало.
+  it("duopulse-332: после дропа реальный сдвиг курсора на соседнюю папку открывает её меню без ухода со строки", () => {
+    const { menu, out } = mk();
+    menu.dragging(true);
+    menu.dragAt(100, 100); // dragover над папкой 2
+    menu.dragging(false); // дроп на папку 2 — курсор остался на строке
+    menu.enter(2, { x: 100, y: 100 }); // синтетический pointerover приёмника
+    vi.advanceTimersByTime(10 * HOVER_OPEN_MS);
+    expect(out).toEqual([]); // без движения курсора меню не вскакивает
+    menu.enter(3, { x: 140, y: 100 }); // повёл курсор на соседнюю папку
+    vi.advanceTimersByTime(HOVER_OPEN_MS);
+    expect(out).toEqual([{ act: "open", id: 3, byHover: true }]);
+  });
+
+  it("duopulse-332: возврат на папку-приёмник после ухода с неё тоже открывает её меню", () => {
+    const { menu, out } = mk();
+    menu.dragging(true);
+    menu.dragAt(100, 100);
+    menu.dragging(false);
+    menu.enter(2, { x: 100, y: 100 });
+    menu.enter(null, { x: 160, y: 120 }); // ушли на чип строки
+    menu.enter(2, { x: 101, y: 99 }); // вернулись на папку-приёмник
+    vi.advanceTimersByTime(HOVER_OPEN_MS);
+    expect(out).toEqual([{ act: "open", id: 2, byHover: true }]);
+  });
+
+  it("duopulse-332: курсор в точке дропа на ДРУГОЙ папке — открытое наведением меню уходит (без зомби)", () => {
+    const { menu, out } = mk();
+    hoverOpen(menu, 1);
+    menu.dragging(true);
+    menu.dragAt(100, 100);
+    menu.dragging(false); // дроп на папку 2 при открытом меню папки 1
+    menu.panel(false);
+    menu.enter(2, { x: 100, y: 100 }); // синтетический pointerover приёмника
+    vi.advanceTimersByTime(HOVER_CLOSE_MS);
+    expect(out).toEqual([{ act: "open", id: 1, byHover: true }, { act: "close" }]); // меню 1 ушло, меню 2 не открылось
+    expect(menu.opened).toBeNull();
+  });
+
+  it("duopulse-332: дроп на панель — открытое меню живёт; возврат на строку настоящим движением открывает папку", () => {
+    const { menu, out } = mk();
+    hoverOpen(menu, 1);
+    menu.leave();
+    menu.panel(true); // курсор на панели
+    menu.dragging(true); // тяга панели
+    menu.dragging(false); // дроп в панель: у строки точки тяги нет
+    vi.advanceTimersByTime(10 * HOVER_CLOSE_MS);
+    expect(out).toHaveLength(1); // панель держит
+    menu.panel(false); // курсор ушёл с панели на строку
+    menu.enter(2, { x: 30, y: 8 }); // настоящий вход (сравнивать не с чем)
+    vi.advanceTimersByTime(HOVER_SWITCH_MS);
+    expect(out[out.length - 1]).toEqual({ act: "open", id: 2, byHover: true });
+    expect(out).toHaveLength(2); // переключение без промежуточного закрытия
+  });
+
+  it("duopulse-332: во время самой тяги настоящий вход тишину не снимает", () => {
+    const { menu, out } = mk();
+    menu.dragging(true);
+    menu.dragAt(100, 100);
+    menu.enter(3, { x: 300, y: 300 });
+    menu.dragging(false);
+    menu.enter(3, { x: 100, y: 100 }); // синтетический pointerover в точке дропа
+    vi.advanceTimersByTime(10 * HOVER_OPEN_MS);
+    expect(out).toEqual([]); // вход во время тяги тишину не снял
+    menu.enter(3, { x: 112, y: 100 }); // сдвиг курсора — наведение снова действует
+    vi.advanceTimersByTime(HOVER_OPEN_MS);
+    expect(out).toEqual([{ act: "open", id: 3, byHover: true }]);
   });
 
   it("duopulse-317: тяга не гасит наведённое меню — close-таймер, взведённый на хвате, снят", () => {
@@ -186,8 +260,9 @@ describe("duopulse-310: меню папки по наведению — прав
     const { menu, out } = mk();
     menu.dragging(true);
     menu.leave(); // drag-сессия стреляет pointerleave по документу-источнику
+    menu.dragAt(50, 50); // dragover над папкой 2
     menu.dragging(false);
-    menu.enter(2); // синтетический pointerover ре-рендера после дропа
+    menu.enter(2, { x: 50, y: 50 }); // синтетический pointerover ре-рендера после дропа
     vi.advanceTimersByTime(10 * HOVER_OPEN_MS);
     expect(out).toEqual([]); // тихо
     menu.leave(); // настоящий уход со строки — наведение снова действует

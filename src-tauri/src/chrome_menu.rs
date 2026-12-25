@@ -160,6 +160,23 @@ fn build_bm_item_menu(app: &AppHandle, kind: &str, key: &str) -> Result<Menu<tau
         menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
             .map_err(|e| format!("меню: {e}"))?;
     }
+    // duopulse-332 (пожелание Артёма: «чтобы в общем меню было создать раздел
+    // и оно появлялось бы ниже того раздела, на котором я нажал правой
+    // кнопкой»): папке строки — «Создать раздел…» соседом сразу под ней.
+    // Раздел в подпапке и раньше создавался правым кликом по ПУСТОМУ месту
+    // панели — «нужно попасть мышкой между закладками — очень сложно»
+    if kind == "bmgroup" {
+        menu.append(&item(
+            app,
+            &format!("bmgroup:section:{key}"),
+            "Создать раздел…",
+            true,
+            None,
+        )?)
+        .map_err(|e| format!("меню: {e}"))?;
+        menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
+            .map_err(|e| format!("меню: {e}"))?;
+    }
     menu.append(&item(
         app,
         &format!("{kind}:rename:{key}"),
@@ -364,6 +381,13 @@ fn build_bmsub_menu(app: &AppHandle, payload: &Value) -> Result<Menu<tauri::Wry>
         .and_then(Value::as_i64)
         .unwrap_or(-1)
         .to_string();
+    // duopulse-332: «Создать раздел…» соседом сразу под этой подпапкой (та
+    // же папка панели/вылета) — жалоба «очень сложно создать новый раздел в
+    // подразделе избранного»
+    menu.append(&item(app, &format!("bmsub:section:{key}"), "Создать раздел…", true, None)?)
+        .map_err(|e| format!("меню: {e}"))?;
+    menu.append(&PredefinedMenuItem::separator(app).map_err(|e| format!("меню: {e}"))?)
+        .map_err(|e| format!("меню: {e}"))?;
     menu.append(&item(app, &format!("bmsub:rename:{key}"), "Переименовать…", true, None)?)
         .map_err(|e| format!("меню: {e}"))?;
     menu.append(&item(app, &format!("bmsub:up:{key}"), "Переместить на уровень выше", true, None)?)
@@ -833,6 +857,9 @@ pub fn emit_action(app: &AppHandle, id: &str) {
         serde_json::json!({ "menu": "bmgroup", "act": "rename", "groupId": g.parse::<i64>().unwrap_or(-1) })
     } else if let Some(g) = id.strip_prefix("bmgroup:delete:") {
         serde_json::json!({ "menu": "bmgroup", "act": "delete", "groupId": g.parse::<i64>().unwrap_or(-1) })
+    } else if let Some(g) = id.strip_prefix("bmgroup:section:") {
+        // duopulse-332: раздел соседом сразу под папкой строки
+        serde_json::json!({ "menu": "bmgroup", "act": "section", "groupId": g.parse::<i64>().unwrap_or(-1) })
     } else if let Some(rest) = id.strip_prefix("bmgroup:sort:") {
         // duopulse-219: «bmgroup:sort:<id группы>:<режим>» — живая сортировка
         // группы (group_set_sort); порядок аргументов не путать с bmbar:sort
@@ -875,6 +902,9 @@ pub fn emit_action(app: &AppHandle, id: &str) {
         })
     } else if id == "bmsection:new" {
         serde_json::json!({ "menu": "bmsection", "act": "section" })
+    } else if let Some(g) = id.strip_prefix("bmsub:section:") {
+        // duopulse-332: раздел соседом сразу под подпапкой панели/вылета
+        serde_json::json!({ "menu": "bmsub", "act": "section", "groupId": g.parse::<i64>().unwrap_or(-1) })
     } else if let Some(g) = id.strip_prefix("bmsub:rename:") {
         serde_json::json!({ "menu": "bmsub", "act": "rename", "groupId": g.parse::<i64>().unwrap_or(-1) })
     } else if let Some(g) = id.strip_prefix("bmsub:up:") {
@@ -918,6 +948,20 @@ pub fn emit_action(app: &AppHandle, id: &str) {
     } else {
         return;
     };
+    // duopulse-332: «menu-action» доходит ВООБЩЕ всем webview с listen()
+    // (Tauri: слушатель с целью Any получает любое событие с этим именем —
+    // emit_to конкретного webview его не отсекает). При открытой панели И
+    // вылете пункт меню вылета исполнялся в обеих: раздел создавался дважды
+    // («подпапка уже есть»), откат ошибки перерисовывал вылет и закрывал поле
+    // имени; «Открыть в новой вкладке» из вылета открывал две вкладки.
+    // Подписываем действие меткой webview, открывшего меню (caller) —
+    // исполняет только он.
+    let mut action = action;
+    if let Some(label) = MENU_CALLER.lock().unwrap().clone() {
+        if let Some(obj) = action.as_object_mut() {
+            obj.insert("caller".into(), Value::String(label));
+        }
+    }
     // Меню панели папки (duopulse-189; bmsub — duopulse-242) открывается
     // ТОЛЬКО из панель-webview
     // — выбор уходит туда; UI-webview такие события не ждёт (его обработчики

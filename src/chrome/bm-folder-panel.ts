@@ -59,6 +59,7 @@
 // duopulse-219; панель перечитывает список уже в новом порядке. Прежде
 // сортировку можно было найти только правым кликом по папке НА СТРОКЕ.
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { bridge } from "../bridge";
 import type { BookmarkGroupInfo, HistoryBookmark, HistoryFaviconChanged } from "../bridge";
 import {
@@ -363,8 +364,18 @@ function showSortMenu(x: number, y: number): void {
  *  «Новый раздел» (group_add отклоняет дубликаты), после рендера — сразу
  *  инлайн-правка имени на новой строке (Enter — сохранить, Escape —
  *  оставить имя по умолчанию, как у новой папки строки). */
-async function createSection(): Promise<void> {
-  const gid = stack[stack.length - 1];
+async function createSection(afterId?: number): Promise<void> {
+  // duopulse-332: с afterId раздел создаётся соседом ПОД подпапкой afterId
+  // (меню подпапки bmsub:section) — родитель её, а не открытая папка
+  let gid: number | null | undefined = stack[stack.length - 1];
+  if (afterId !== undefined) {
+    const sub = allGroups.find((g) => g.id === afterId);
+    if (!sub) return; // строка ушла (дерево изменилось, пока было открыто меню)
+    gid = sub.parentId;
+    // сосед той же глубины — потолок вложенности мешает лишь папке 3-го уровня
+    const parent = allGroups.find((g) => g.id === gid);
+    if (!parent || !canNestSections(parent.depth)) return;
+  }
   if (gid == null) return;
   try {
     const { groups } = await bridge.history.groupList();
@@ -374,7 +385,9 @@ async function createSection(): Promise<void> {
       t("Новый раздел"),
       groups.filter((g) => g.parentId === gid).map((g) => g.name),
     );
-    const g = await bridge.history.groupAdd({ name, parentId: gid });
+    const g = await bridge.history.groupAdd(
+      afterId === undefined ? { name, parentId: gid } : { name, parentId: gid, afterId },
+    );
     await renderPanel();
     const row = panel().querySelector<HTMLElement>(`.bm-sub[data-sub="${g.id}"]`);
     row &&
@@ -424,8 +437,15 @@ function initSubHover(): void {
     const sub = (e.target as HTMLElement).closest<HTMLElement>(".bm-sub");
     if (sub === hoverSub) return;
     hoverSub = sub;
-    subHover?.enter(sub ? Number(sub.dataset.sub) : null);
+    // координаты — машине: pointerover в точке дропа после dragend
+    // синтетический, вылета не открывает (duopulse-332)
+    subHover?.enter(sub ? Number(sub.dataset.sub) : null, { x: e.clientX, y: e.clientY });
   });
+  // точка курсора тяги (свой drag или внешний — со строки) — машине вылета:
+  // по ней после dragend отличаем синтетический pointerover приёмника дропа
+  // от настоящего движения (duopulse-332; раньше вылет после тяги молчал,
+  // пока курсор не уходил из панели — а после дропа он остаётся в ней)
+  document.addEventListener("dragover", (e) => subHover?.dragAt(e.clientX, e.clientY));
   // прокрутка панели уводит строки из-под вылета — гасим (вернётся по новому
   // наведению); перерисовка гасит в renderPanel
   panel().addEventListener("scroll", closeSubFlyout, { passive: true });
@@ -469,6 +489,16 @@ function closeSubFlyout(): void {
 
 /** Обработчики панели: клики/средний клик, drag&drop (вешаются один раз —
  *  панель перерисовывает только детей). */
+/** Метка этого webview (панель папки либо её вылет) — сверка с подписью
+ *  действия меню (`caller`, duopulse-332). */
+const ownLabel = (): string => {
+  try {
+    return getCurrentWebview().label;
+  } catch {
+    return ""; // тесты без Tauri-метаданных
+  }
+};
+
 let inited = false;
 export function initBmFolderPanel(): void {
   if (inited) return;
@@ -544,13 +574,28 @@ export function initBmFolderPanel(): void {
   // фильтр оставляем — слушатель общий у UI-бандла.
   onOverlayMenuAction((a) => {
     if (a.menu !== "bmrow" && a.menu !== "bmsection" && a.menu !== "bmsub") return;
+    // duopulse-332: «menu-action» приходит ВООБЩЕ всем webview с listen()
+    // (Tauri: слушатель с целью Any получает любое событие с этим именем —
+    // emit_to конкретного webview его не отсекает). При открытой панели И
+    // вылете пункт меню вылета исполнялся в обеих: раздел создавался дважды
+    // («подпапка уже есть»), откат ошибки перерисовывал вылет и закрывал поле
+    // имени; «Открыть в новой вкладке» из вылета открывал две вкладки. Core
+    // подписывает действие меткой webview, открывшего меню — исполняет только он
+    if (typeof a.caller === "string" && a.caller !== ownLabel()) return;
     // меню подпапки (duopulse-242): «Переместить на уровень выше» — главный
     // выход из вложенности без drag&drop (жалоба: «не могу забрать папку
     // назад»); «Переименовать…» — инлайн; «Удалить папку» — как у папок строки
     if (a.menu === "bmsub") {
       const id = typeof a.groupId === "number" ? a.groupId : -1;
+      // строка обязана быть в ЭТОЙ панели (подпись caller выше — первичный фильтр)
+      if (!panel().querySelector(`.bm-sub[data-sub="${id}"]`)) return;
       if (a.act === "up") {
         void moveSubUp(id);
+        return;
+      }
+      // duopulse-332: «Создать раздел…» соседом сразу под этой подпапкой
+      if (a.act === "section") {
+        void createSection(id);
         return;
       }
       if (a.act === "delete") {
@@ -865,7 +910,7 @@ export function initBmFolderPanel(): void {
     dragUrl = "";
     dragSubId = null;
     clearMarks();
-    subHover?.dragging(false); // duopulse-313: снова лишь после ухода курсора
+    subHover?.dragging(false); // duopulse-313/332: снова после сдвига курсора с точки дропа
     // duopulse-317: тяга панели кончилась — строка снова живёт по правилам
     // наведения (курсор ни на папке, ни на панели — меню уходит само)
     void emit("bm-folder-drag", false).catch(err);

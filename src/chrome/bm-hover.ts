@@ -18,7 +18,7 @@
 //    mousedown-обработчик хрома закрывал панель до клика, и «навёл, нажал»
 //    оставало строку без меню); клик по закреплённому той же папки — закрывает
 //    (тумблер, как у нативного);
-//  • во время drag&drop строки и до ухода курсора со строки после него меню
+//  • во время drag&drop строки и пока курсор не сдвинулся с точки дропа меню
 //    наведением не открывается (ре-рендер после дропа даёт синтетический
 //    pointerover на папке-приёмнике);
 //  • duopulse-317: открытое наведением меню ПЕРЕЖИВАЕТ тягу — захват чипа
@@ -27,6 +27,16 @@
 //    гасло посреди перетаскивания (жалоба «указатель появляется, но
 //    исчезает само окно»). Тяга кончилась мимо меню — обычное правило
 //    ухода курсора.
+//  • duopulse-332 (жалоба «после перетаскивания из папки в папку при
+//    наведении на подраздел список не открывается — нужно зайти по-новой»):
+//    тишина после тяги держалась «до ухода курсора со строки» — но после
+//    дропа курсор ОСТАЁТСЯ там же, ухода нет, и наведение молчало, пока не
+//    покинешь строку и не вернёшься. Теперь тишина держится, лишь пока
+//    курсор стоит в точке дропа: браузер обновляет hover под неподвижным
+//    курсором (синтетический pointerover с координатами последнего dragover)
+//    — его глотаем; первый же pointerover с ДРУГИМИ координатами (реальное
+//    движение) наведение возвращает, а открытое наведением меню другой
+//    папки при этом уходит по правилу ухода.
 
 export const HOVER_OPEN_MS = 250;
 export const HOVER_SWITCH_MS = 80;
@@ -54,9 +64,14 @@ export class FolderHoverMenu {
   private openTimer: number | null = null;
   private closeTimer: number | null = null;
   private drag = false;
-  /** После drag&drop наведение снова действует лишь когда курсор уйдёт со
-   *  строки и вернётся. */
+  /** После drag&drop наведение снова действует, лишь когда курсор реально
+   *  сдвинулся с точки дропа (duopulse-332) либо ушёл со строки. */
   private quiet = false;
+  /** Точка курсора в последний момент тяги (dragover/drop — dragAt):
+   *  pointerover с теми же координатами сразу после dragend — синтетический
+   *  (duopulse-332). null — тяга мимо этого документа не шла, сравнивать
+   *  не с чем: любой вход считается настоящим. */
+  private dragPoint: { x: number; y: number } | null = null;
 
   constructor(
     private readonly clock: HoverClock,
@@ -68,18 +83,31 @@ export class FolderHoverMenu {
     return this.openId === null ? null : { id: this.openId, byHover: this.byHover };
   }
 
-  /** Курсор вошёл на папку строки (null — ушёл с папок на фон строки). */
-  enter(id: number | null): void {
+  /** Тяга над этим документом (каждый dragover): точка курсора — по ней после
+   *  dragend узнаём синтетический pointerover приёмника дропа. */
+  dragAt(x: number, y: number): void {
+    this.dragPoint = { x, y };
+  }
+
+  /** Курсор вошёл на папку строки (null — ушёл с папок на фон строки);
+   *  `at` — координаты события (клиентские). */
+  enter(id: number | null, at?: { x: number; y: number }): void {
     this.overId = id;
     this.cancelOpen();
-    if (id === null) {
+    // тишина после тяги держится, лишь пока курсор стоит в точке дропа
+    // (duopulse-332): уход с папок либо сдвиг — настоящее движение; во время
+    //  самой тяги pointer-событий нет, тишина не снимается
+    if (this.quiet && !this.drag && (id === null || !this.synthetic(at))) this.quiet = false;
+    if (id === null || this.quiet) {
+      // курсор на папке-приёмнике дропа при затихшем наведении — для открытого
+      // меню он «ушёл»: переключения не будет, действует правило ухода
       this.armClose();
       return;
     }
     this.cancelClose();
     // закреплённое кликом меню наведением не переключается (живёт до клика
     // мимо/Esc — как меню Chrome); открытая та же папка не переоткрывается
-    if (this.drag || this.quiet || (this.openId !== null && (!this.byHover || this.openId === id))) {
+    if (this.openId !== null && (!this.byHover || this.openId === id)) {
       return;
     }
     const ms = this.byHover && this.openId !== null ? HOVER_SWITCH_MS : HOVER_OPEN_MS;
@@ -131,6 +159,7 @@ export class FolderHoverMenu {
     this.drag = on;
     if (on) {
       this.quiet = true;
+      this.dragPoint = null; // точка прошлой тяги не годится для новой
       this.cancelOpen();
       this.cancelClose(); // duopulse-317: захват после схода с папки — таймер ухода гасим
     } else {
@@ -166,10 +195,12 @@ export class FolderHoverMenu {
   }
 
   /** Наведённое меню закрывается, когда курсор ни на папке, ни на панели — не
-   *  сразу: HOVER_CLOSE_MS даёт дойти вниз до панели. */
+   *  сразу: HOVER_CLOSE_MS даёт дойти вниз до панели. После тяги (тишина,
+   *  duopulse-332) курсор на ДРУГОЙ папке для открытого меню — тоже «ушёл»:
+   *  переключения не будет. */
   private armClose(): void {
-    if (this.drag || !this.byHover || this.openId === null || this.overPanel || this.overId !== null)
-      return;
+    if (this.drag || !this.byHover || this.openId === null || this.overPanel) return;
+    if (this.overId !== null && !this.away()) return;
     if (this.closeTimer !== null) return;
     this.closeTimer = this.clock.set(() => {
       this.closeTimer = null;
@@ -177,12 +208,25 @@ export class FolderHoverMenu {
         this.byHover &&
         this.openId !== null &&
         !this.overPanel &&
-        this.overId === null &&
+        (this.overId === null || this.away()) &&
         !this.drag // duopulse-317: arm→dragstart→350мс — тяга держит окно
       ) {
         this.hide();
       }
     }, HOVER_CLOSE_MS);
+  }
+
+  /** Курсор после тяги стоит на папке, отличной от открытой (наведение
+   *  затихло — меню этой папки не откроется). */
+  private away(): boolean {
+    return this.quiet && this.overId !== null && this.overId !== this.openId;
+  }
+
+  /** pointerover в точке последнего dragover — синтетический (браузер
+   *  обновляет hover под неподвижным курсором после дропа), не движение. */
+  private synthetic(at?: { x: number; y: number }): boolean {
+    const p = this.dragPoint;
+    return !!at && !!p && Math.abs(at.x - p.x) <= 1 && Math.abs(at.y - p.y) <= 1;
   }
 
   private cancelOpen(): void {

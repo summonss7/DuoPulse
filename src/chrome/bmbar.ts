@@ -634,7 +634,9 @@ export function initBmBar(): void {
     if (folder === hoverFolder) return;
     hoverFolder = folder;
     const id = folder ? Number(folder.dataset.folder) : NaN;
-    folderHover.enter(Number.isFinite(id) ? id : null);
+    // координаты — машине: pointerover в точке дропа после dragend
+    // синтетический, наведения не открывает (duopulse-332)
+    folderHover.enter(Number.isFinite(id) ? id : null, { x: e.clientX, y: e.clientY });
   });
   bar().addEventListener("pointerleave", () => {
     hoverFolder = null;
@@ -720,6 +722,11 @@ export function initBmBar(): void {
       beginFolderRename(a.groupId);
     else if (a.menu === "bmgroup" && a.act === "delete" && typeof a.groupId === "number")
       deleteFolder(a.groupId);
+    // duopulse-332: «Создать раздел…» в меню папки строки — соседом СРАЗУ
+    // ПОД выбранной (жалоба: попасть в пустое место панели ради единственного
+    // пункта «Создать раздел…» между закладками очень сложно)
+    else if (a.menu === "bmgroup" && a.act === "section" && typeof a.groupId === "number")
+      createGroupAfter(a.groupId);
     else if (a.menu === "bmbar" && a.act === "newgroup") createGroupFromBar();
     // duopulse-219: сортировка чипов строки (bmbar:sort) и живая сортировка
     // папки (bmgroup:sort — режим группы, панель папки следует сама)
@@ -762,6 +769,14 @@ export function initBmBar(): void {
       if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
     }
   });
+  // точка курсора тяги — машине наведения: после dragend браузер обновляет
+  // hover под неподвижным курсором, и синтетический pointerover приёмника
+  // отличаем от настоящего движения (duopulse-332)
+  bar().addEventListener("dragover", (e) => folderHover.dragAt(e.clientX, e.clientY));
+  // точка курсора тяги — машине наведения: после dragend браузер обновляет
+  // hover под неподвижным курсором, и синтетический pointerover приёмника
+  // отличаем от настоящего движения (duopulse-332)
+  bar().addEventListener("dragover", (e) => folderHover.dragAt(e.clientX, e.clientY));
   bar().addEventListener("dragover", (e) => {
     // внешний drag (панель папки — другой webview): закладка (duopulse-160)
     // ходит только в папку-цель; папка (duopulse-242) — как своя: краевые
@@ -1095,6 +1110,33 @@ function createGroupFromBar(): void {
         groups.filter((g) => g.parentId == null).map((g) => g.name),
       );
       const g = await bridge.history.groupAdd({ name });
+      await refreshBmBar();
+      beginFolderRename(g.id);
+    } catch (e) {
+      err(e);
+      bmSaveError(e); // duopulse-303: тихий откат правки — видимо
+      void refreshBmBar();
+    }
+  })();
+}
+
+/** Создать раздел соседом ПОД папкой строки `afterId` (menu-action
+ *  bmgroup:section, duopulse-332 — пожелание Артёма: «чтобы в общем меню было
+ *  создать раздел и оно появлялось бы ниже того раздела, на котором я нажал
+ *  правой кнопкой»): тот же родитель, позиция — сразу после выбранной (её
+ *  задаёт Core: groupAdd с afterId), сразу инлайн-правка имени. У корневой
+ *  папки новая появляется на строке ниже выбранной. */
+function createGroupAfter(afterId: number): void {
+  void (async () => {
+    try {
+      const { groups } = await bridge.history.groupList();
+      const parentId = groups.find((g) => g.id === afterId)?.parentId ?? null;
+      // duopulse-306: уникальность — среди сестёрских
+      const name = uniqueGroupName(
+        t("Новая группа"),
+        groups.filter((g) => g.parentId === parentId).map((g) => g.name),
+      );
+      const g = await bridge.history.groupAdd({ name, parentId, afterId });
       await refreshBmBar();
       beginFolderRename(g.id);
     } catch (e) {
