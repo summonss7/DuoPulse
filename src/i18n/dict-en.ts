@@ -444,7 +444,7 @@ export const dict: Record<string, string> = {
   "Декодирование аудио…": "Decoding audio…",
   "Диагностика — DuoPulse": "Diagnostics — DuoPulse",
   "Диагностика производительности": "Performance diagnostics",
-  "Диапазон: укажите начало (и конец позже начала) в формате мм:сс, например 1:23 — 5:40": "Range: set the start (and an end after the start) as mm:ss, e.g. 1:23 — 5:40",
+  "Диапазон: формат мм:сс (например 1:23 — 5:40); пустое начало — с самого начала, пустой конец — до конца": "Range: mm:ss format (for example 1:23 — 5:40); empty start — from the very beginning, empty end — to the end",
   "до 3 строк": "up to 3 lines",
   "до конца": "to the end",
   "Добавить в группу": "Add to group",

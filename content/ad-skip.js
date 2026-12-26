@@ -17,6 +17,10 @@
      повторно (0/150/400/700 мс от начала рекламы), не один раз через 400 мс;
    - ЗАТЕМНЕНИЕ+ТИШИНА (089): на время ad-showing все <video> в плеере
      скрываются (фон плеера чёрный) и мутируются — ни кадра, ни звука рекламы;
+   - ПОДТВЕРЖДЕНИЕ КОНТЕНТА (duopulse-338): затемнение снимается не в миг
+     ухода ad-showing, а когда реклама не вернулась и таймлайн пошёл —
+     между роликами пода класс снимается на мгновение, и следующая реклама
+     успевала показать кадр и звук («в начале видео реклама проскакивает»);
    - РАЗГОН (089): playbackRate=16 на время рекламы — USDAI-секция (seekTo
      её не берёт, диагностика 089) прожигается в ~16 раз быстрее: 60-сек
      ролик гаснет за ~4 с под чёрным экраном;
@@ -101,10 +105,12 @@
       autoInterval = null;
     }
   };
-  // реклама кончилась (снята/прошла/плеер сменился) — фазы и затемнение долой
-  var clearAuto = function () {
+  // реклама кончилась (снята/прошла/плеер сменился) — фазы долой, затемнение
+  // снимается с подтверждением контента (blackoutOff); `now` — сразу: плеер
+  // сменился, старые <video> уже не на экране
+  var clearAuto = function (now) {
     stopTimers();
-    blackoutOff();
+    blackoutOff(now);
   };
   // конец ТЕКУЩЕЙ секции прогресса: во время рекламы duration = длина секции
   var adSectionEnd = function () {
@@ -176,7 +182,34 @@
     } catch (e) {}
     return false;
   };
-  var blackoutOff = function () {
+  // ── подтверждение контента (duopulse-338) ──────────────────────────────────
+  // Жалоба «в начале видео реклама несколько раз проскакивает»: между роликами
+  // пода YouTube снимает ad-showing на мгновение — затемнение гасло, и
+  // следующий ролик успевал показать кадр и звук до нового ad-showing. Теперь
+  // скорость возвращаем сразу (контент не должен идти разгоном), а картинку и
+  // звук открываем, лишь когда реклама не вернулась, а таймлайн сдвинулся;
+  // вернулась — остаёмся затемнёнными, без мигания.
+  var REVEAL_MIN_MS = 300; // минимум после снятия ad-showing
+  var REVEAL_MAX_MS = 1500; // страховка: прогресс не распознан — открываем
+  var revealTimer = null;
+  // самая дальняя позиция живых <video> (−1 — видео нет)
+  var maxVideoTime = function () {
+    var t = -1;
+    try {
+      var vs = player.querySelectorAll("video");
+      for (var i = 0; i < vs.length; i++)
+        if (vs[i].currentTime > t) t = vs[i].currentTime;
+    } catch (e) {}
+    return t;
+  };
+  var stopRevealWatch = function () {
+    if (revealTimer) {
+      clearInterval(revealTimer);
+      revealTimer = null;
+    }
+  };
+  var revealNow = function () {
+    stopRevealWatch();
     if (!avSaved) return;
     for (var i = 0; i < avSaved.length; i++) {
       var s = avSaved[i];
@@ -187,6 +220,31 @@
       } catch (e) {}
     }
     avSaved = null;
+  };
+  // `now` — открыть сразу (плеер сменился); сработавшая страховка застоя — тоже
+  var blackoutOff = function (now) {
+    if (!avSaved) return;
+    // скорость — сразу: контент не должен играть разгоном
+    for (var i = 0; i < avSaved.length; i++) {
+      try {
+        avSaved[i].el.playbackRate = avSaved[i].rate;
+      } catch (e) {}
+    }
+    if (now || avGiveUp) return revealNow();
+    if (revealTimer) return; // уже ждём подтверждения
+    var gone = Date.now();
+    var start = maxVideoTime();
+    revealTimer = setInterval(function () {
+      if (!player || adShowing()) return stopRevealWatch(); // реклама вернулась — скрыты
+      var elapsed = Date.now() - gone;
+      // сдвиг таймлайна в любую сторону — контент пошёл (после преролла
+      // позиция падает в начало ролика)
+      if (
+        (elapsed >= REVEAL_MIN_MS && Math.abs(maxVideoTime() - start) >= 0.1) ||
+        elapsed >= REVEAL_MAX_MS
+      )
+        revealNow();
+    }, 50);
   };
 
   // ── родной скип YouTube (089): кнопка «Пропустить» / закрыть оверлей ────────
@@ -210,6 +268,7 @@
   // прерывать идущий прожиг (20-сек секция гасится за ~1,3 с) себе дороже.
   var startAuto = function () {
     stopTimers(); // фазы прошлого запуска — без снятия затемнения (089)
+    stopRevealWatch(); // реклама вернулась до подтверждения — остаёмся скрытыми
     stopHandoffWatch(); // новая реклама — хендофф-фаза не актуальна
     avGiveUp = false;
     var born = Date.now();
@@ -436,7 +495,7 @@
   // ── наблюдатели: плеер + его классы (ad-showing приходит и уходит) ──────────
   var mo = null; // классы текущего плеера
   var attachPlayer = function (cur) {
-    clearAuto(); // фазы старого плеера (в т.ч. его затемнение) не нужны
+    clearAuto(true); // фазы старого плеера (в т.ч. его затемнение) не нужны
     stopHandoffWatch();
     player = cur;
     if (mo) mo.disconnect();

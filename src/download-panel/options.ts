@@ -37,10 +37,21 @@ export function fmtSec(sec: number): string {
 }
 
 /** Валиден ли диапазон: старт обязателен, конец — либо пуст, либо позже старта. */
+/** Начало диапазона: пустое поле, «0», «0:00» — с самого начала (duopulse-338:
+ *  прежде ноль не проходил парсер и панель требовала хотя бы одну секунду). */
+export function parseRangeStart(value: string): number | null {
+  const v = value.trim();
+  if (!v) return 0;
+  return parseTimeInput(v) ?? (/^0{1,3}(:0{1,2}){0,2}$/.test(v) ? 0 : null);
+}
+
+/** Диапазон целиком (duopulse-338): начало — пустое/нулевое (с самого
+ *  начала) либо позже нуля; конец — позже начала, пустой — «до конца»; оба
+ *  пустых — весь ролик, диапазона нет. */
 export function rangeValid(start: string, end: string): boolean {
-  const s = parseTimeInput(start);
+  const s = parseRangeStart(start);
   if (s === null) return false;
-  if (!end.trim()) return true;
+  if (!end.trim()) return s > 0;
   const e = parseTimeInput(end);
   return e !== null && e > s;
 }

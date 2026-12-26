@@ -65,6 +65,7 @@ import {
   isJobActive,
   jobHasPercent,
   jobRowText,
+  parseRangeStart,
   parseTimeInput,
   phaseLabel,
   rangeValid,
@@ -778,11 +779,11 @@ async function startDownloadAsync(): Promise<void> {
       const end = ($("dlRangeEnd") as HTMLInputElement).value;
       if (!rangeValid(start, end)) {
         showError(
-          t("Диапазон: укажите начало (и конец позже начала) в формате мм:сс, например 1:23 — 5:40"),
+          t("Диапазон: формат мм:сс (например 1:23 — 5:40); пустое начало — с самого начала, пустой конец — до конца"),
         );
         return;
       }
-      params.rangeStartSec = parseTimeInput(start);
+      params.rangeStartSec = parseRangeStart(start) ?? 0;
       params.rangeEndSec = end.trim() ? parseTimeInput(end) : null;
     }
   } else if (!params.trackId) {

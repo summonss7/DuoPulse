@@ -2120,6 +2120,9 @@ impl HistoryStore {
                 .iter()
                 .map(|(id, p)| (p.clone(), *id))
                 .collect();
+            // duopulse-338: родитель группы старого документа — корневая по
+            // path-ключу (path == имя) либо единственная с таким именем
+            let mut unique_names = unique_name_ids(&tx)?;
             let mut name_count: std::collections::HashMap<String, usize> =
                 std::collections::HashMap::new();
             for (_, p) in paths.iter() {
@@ -2127,14 +2130,14 @@ impl HistoryStore {
                 *name_count.entry(name).or_default() += 1;
             }
             let mut ordered: Vec<&SyncGroup> = remote.groups.iter().collect();
-            if doc_v2 {
-                ordered.sort_by_key(|g| {
-                    g.path
-                        .as_deref()
-                        .map(|p| p.split('\u{1f}').count())
-                        .unwrap_or(1)
-                });
-            }
+            // duopulse-338: родители раньше детей и у старых документов —
+            // родитель одноимённой подпапки разрешается по уже вставленному корню
+            ordered.sort_by_key(|g| {
+                g.path
+                    .as_deref()
+                    .map(|p| p.split('\u{1f}').count())
+                    .unwrap_or(1 + usize::from(g.parent.is_some()))
+            });
             // duopulse-306: одноимённые группы одной миллисекунды различаются
             // path-ключом; in-place-сопоставление (имя + created_at) не должно
             // их склеивать — каждая запись документа может занять максимум
@@ -2149,6 +2152,14 @@ impl HistoryStore {
                     .path
                     .clone()
                     .unwrap_or_else(|| name.to_string());
+                // duopulse-338: одноимённая папка документа под другим
+                // родителем — имён два, имя не адресует (см. ветку v1 ниже)
+                let namesake_elsewhere = remote.groups.iter().any(|o| {
+                    !std::ptr::eq(o, g)
+                        && o.name.trim() == name
+                        && o.parent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                            != g.parent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                });
                 // надгробие: path-ключ; легаси-голое-имя — при уникальности
                 // (не различить, какую из одноимённых сносили, — не воскресаем
                 // ни одну, но и не гасим чужую)
@@ -2163,19 +2174,50 @@ impl HistoryStore {
                     continue;
                 }
                 if !doc_v2 {
+                    // duopulse-338: в документе есть ОДНОИМЁННАЯ папка под другим
+                    // родителем (телефон старой сборки: «AI» внутри «AI») — имя
+                    // здесь места не указывает: «такая же» ищется только под тем
+                    // же родителем. Прежде подпапка считалась «уже есть по имени»,
+                    // не создавалась, а её закладки падали в корневую. Родитель
+                    // документа не разрешается — прежнее правило по имени
+                    let claimed: Option<Option<i64>> = if namesake_elsewhere {
+                        match g.parent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            None => Some(None),
+                            Some(pn) => path_to_id
+                                .get(pn)
+                                .copied()
+                                .or_else(|| unique_names.get(pn).copied())
+                                .map(Some),
+                        }
+                    } else {
+                        None
+                    };
                     // прежнее поведение v1: есть такая по имени — настройки
                     // локальные; нет — вставляем корнем
-                    let exists: bool = tx
-                        .query_row(
-                            "SELECT 1 FROM bookmark_groups WHERE name = ?1",
-                            [name],
-                            |_| Ok(true),
-                        )
-                        .or_else(|e| match e {
-                            rusqlite::Error::QueryReturnedNoRows => Ok(false),
-                            other => Err(other),
-                        })
-                        .map_err(err_sql)?;
+                    let exists: bool = match claimed {
+                        Some(parent) => tx
+                            .query_row(
+                                "SELECT 1 FROM bookmark_groups WHERE name = ?1 AND parent_id IS ?2",
+                                rusqlite::params![name, parent],
+                                |_| Ok(true),
+                            )
+                            .or_else(|e| match e {
+                                rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                                other => Err(other),
+                            })
+                            .map_err(err_sql)?,
+                        None => tx
+                            .query_row(
+                                "SELECT 1 FROM bookmark_groups WHERE name = ?1",
+                                [name],
+                                |_| Ok(true),
+                            )
+                            .or_else(|e| match e {
+                                rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                                other => Err(other),
+                            })
+                            .map_err(err_sql)?,
+                    };
                     if exists {
                         continue;
                     }
@@ -2209,12 +2251,53 @@ impl HistoryStore {
                             |r| r.get(0),
                         )
                         .map_err(err_sql)?;
+                    if let Some(parent) = claimed {
+                        // под заявленным родителем (глубина — как у добавить
+                        // подпапку: потолок дерева); времени переноса документ
+                        // не несёт — parent_at остаётся 0
+                        let parents = parents_map(&tx)?;
+                        if parent.is_some_and(|pid| chain_depth(&parents, pid) >= MAX_GROUP_DEPTH) {
+                            continue;
+                        }
+                        tx.execute(
+                            "INSERT INTO bookmark_groups(name, position, sort_by, is_default, created_at,
+                                                         parent_id, parent_at)
+                             VALUES (?1, ?2, ?3, 0, ?4, ?5, 0)",
+                            rusqlite::params![
+                                name,
+                                position,
+                                normalize_sort_by(&g.sort_by),
+                                g.created_at,
+                                parent
+                            ],
+                        )
+                        .map_err(err_sql)?;
+                        // корневая (родитель NULL): её path == имени — карта
+                        // для одноимённых заявок ниже
+                        let new_id = tx.last_insert_rowid();
+                        if parent.is_none() {
+                            path_to_id.insert(name.to_string(), new_id);
+                            if !name_count.contains_key(name) {
+                                unique_names.insert(name.to_string(), new_id);
+                            }
+                        }
+                        *name_count.entry(name.to_string()).or_default() += 1;
+                        stats.applied += 1;
+                        continue;
+                    }
                     tx.execute(
                         "INSERT INTO bookmark_groups(name, position, sort_by, is_default, created_at)
                          VALUES (?1, ?2, ?3, 0, ?4)",
                         rusqlite::params![name, position, normalize_sort_by(&g.sort_by), g.created_at],
                     )
                     .map_err(err_sql)?;
+                    // корневая: её path == имени — карта для одноимённых заявок ниже
+                    let new_id = tx.last_insert_rowid();
+                    path_to_id.insert(name.to_string(), new_id);
+                    if !name_count.contains_key(name) {
+                        unique_names.insert(name.to_string(), new_id);
+                    }
+                    *name_count.entry(name.to_string()).or_default() += 1;
                     stats.applied += 1;
                     continue;
                 }
@@ -2541,7 +2624,15 @@ impl HistoryStore {
                         unique_names.get(pk.rsplit('\u{1f}').next().unwrap_or(pk))
                             .copied()
                     }),
-                    None => unique_names.get(gname.as_str()).copied(),
+                    // duopulse-338: без path документ адресует КОРНЕВУЮ группу
+                    // (её path == имени) — берём её по path-ключу, даже если имя
+                    // уже не уникально: одноимённая подпапка «AI» внутри «AI»
+                    // отбирала членства у корневой. Уникальное имя — запасной
+                    // выход (легаси-документы без path у вложенных групп)
+                    None => path_to_id
+                        .get(gname.as_str())
+                        .copied()
+                        .or_else(|| unique_names.get(gname.as_str()).copied()),
                 };
                 let Some(gid) = gid else {
                     continue;
@@ -5153,6 +5244,176 @@ mod tests {
             .bookmark_list("", GroupFilter::Group(survived[0].id), 0, 10)
             .unwrap();
         assert_eq!(marks.len(), 0, "членство снято path-надгробием");
+    }
+
+    /// duopulse-338 (п.2): папка «AI» и ОДНОИМЁННАЯ подпапка «AI» в ней (жалоба
+    /// «дублирующая папка на компьютер не перенеслась, а ярлыки перекинуло
+    /// наверх») — подпапка доезжает отдельной папкой, закладки — по своим.
+    #[test]
+    fn sync_child_named_as_parent_arrives_as_own_folder() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let root = a.group_add("AI", None).unwrap();
+        let inner = a.group_add("AI", Some(root.id)).unwrap();
+        a.bookmark_add_to("https://root.example/", "R", Some(root.id))
+            .unwrap();
+        a.bookmark_add_to("https://inner.example/", "I", Some(inner.id))
+            .unwrap();
+        let doc = a.export_sync_doc().unwrap();
+        assert!(doc
+            .groups
+            .iter()
+            .any(|g| g.path.as_deref() == Some("AI\u{1f}AI")));
+        b.merge_sync_doc(&doc).unwrap();
+        let groups = b.group_list().unwrap();
+        let b_root = groups
+            .iter()
+            .find(|g| g.name == "AI" && g.parent_id.is_none())
+            .expect("корневая AI");
+        let b_inner: Vec<_> = groups
+            .iter()
+            .filter(|g| g.name == "AI" && g.parent_id == Some(b_root.id))
+            .collect();
+        assert_eq!(b_inner.len(), 1, "подпапка AI внутри AI на месте: {groups:?}");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_inner[0].id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 1, "закладка подпапки — в подпапке");
+        assert_eq!(marks[0].url, "https://inner.example/");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_root.id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 1, "закладка корневой — в корневой");
+        assert_eq!(marks[0].url, "https://root.example/");
+    }
+
+    /// duopulse-338 (п.2), сценарий хозяина: папка «AI» лежала в «Music», на
+    /// телефоне её переложили В корневую «AI» — на компьютере она переезжает
+    /// туда же со своими закладками, а не «высыпает их наверх».
+    #[test]
+    fn sync_same_named_folder_moved_under_same_named_root() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let root = a.group_add("AI", None).unwrap();
+        // время создания корневой и одноимённой подпапки должны разойтись:
+        // слияние узнаёт «ту же папку под другим path» по имени + времени
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let music = a.group_add("Music", None).unwrap();
+        let inner = a.group_add("AI", Some(music.id)).unwrap();
+        a.bookmark_add_to("https://root.example/", "R", Some(root.id))
+            .unwrap();
+        a.bookmark_add_to("https://inner.example/", "I", Some(inner.id))
+            .unwrap();
+        // компьютер получил состояние «AI внутри Music»
+        b.merge_sync_doc(&a.export_sync_doc().unwrap()).unwrap();
+        // телефон: переложить «AI» в корневую «AI» (позже первого слияния —
+        // арбитр переноса parent_at различает их)
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        a.group_move(inner.id, Some(root.id)).unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap()).unwrap();
+        let groups = b.group_list().unwrap();
+        let b_root = groups
+            .iter()
+            .find(|g| g.name == "AI" && g.parent_id.is_none())
+            .expect("корневая AI");
+        let b_inner: Vec<_> = groups
+            .iter()
+            .filter(|g| g.name == "AI" && g.parent_id == Some(b_root.id))
+            .collect();
+        assert_eq!(b_inner.len(), 1, "AI внутри AI на месте: {groups:?}");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_inner[0].id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 1, "закладка подпапки — в подпапке");
+        assert_eq!(marks[0].url, "https://inner.example/");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_root.id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 1, "закладка корневой — в корневой");
+        assert_eq!(marks[0].url, "https://root.example/");
+    }
+
+    /// duopulse-338 (п.2): документ СТАРОЙ версии (без path — телефон на сборке
+    /// до duopulse-306) с папкой «AI» и одноимённой подпапкой: раньше
+    /// подпапка «уже есть по имени» и не создавалась, а закладки обеих папок
+    /// сваливались в корневую. Теперь структура доезжает: подпапка «AI»
+    /// появляется внутри корневой «AI» (членства старого документа адресованы
+    /// голым именем и различить нельзя — они уходят в корневую).
+    #[test]
+    fn sync_legacy_doc_same_named_child_gets_its_folder() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let root = a.group_add("AI", None).unwrap();
+        let inner = a.group_add("AI", Some(root.id)).unwrap();
+        a.bookmark_add_to("https://root.example/", "R", Some(root.id))
+            .unwrap();
+        a.bookmark_add_to("https://inner.example/", "I", Some(inner.id))
+            .unwrap();
+        let mut legacy = a.export_sync_doc().unwrap();
+        for g in &mut legacy.groups {
+            g.path = None;
+        }
+        for bm in &mut legacy.bookmarks {
+            bm.members.clear();
+        }
+        b.merge_sync_doc(&legacy).unwrap();
+        let groups = b.group_list().unwrap();
+        let b_root = groups
+            .iter()
+            .find(|g| g.name == "AI" && g.parent_id.is_none())
+            .expect("корневая AI");
+        let b_inner: Vec<_> = groups
+            .iter()
+            .filter(|g| g.name == "AI" && g.parent_id == Some(b_root.id))
+            .collect();
+        assert_eq!(b_inner.len(), 1, "подпапка AI внутри AI создана: {groups:?}");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_root.id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 2, "членства старого документа — голым именем в корневую");
+        // повторное слияние того же документа — без дублей
+        b.merge_sync_doc(&legacy).unwrap();
+        let groups = b.group_list().unwrap();
+        assert_eq!(groups.iter().filter(|g| g.name == "AI").count(), 2);
+        // а новая версия телефона (документ с path) раскладывает по своим
+        b.merge_sync_doc(&a.export_sync_doc().unwrap()).unwrap();
+        let groups = b.group_list().unwrap();
+        let b_inner: Vec<_> = groups
+            .iter()
+            .filter(|g| g.name == "AI" && g.parent_id == Some(b_root.id))
+            .collect();
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_inner[0].id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].url, "https://inner.example/");
+    }
+
+    /// То же, когда на компьютере корневая «AI» уже была (другое время создания).
+    #[test]
+    fn sync_child_named_as_parent_into_existing_root() {
+        let a = HistoryStore::open_in_memory().unwrap();
+        let b = HistoryStore::open_in_memory().unwrap();
+        let b_root = b.group_add("AI", None).unwrap();
+        let root = a.group_add("AI", None).unwrap();
+        let inner = a.group_add("AI", Some(root.id)).unwrap();
+        a.bookmark_add_to("https://inner.example/", "I", Some(inner.id))
+            .unwrap();
+        b.merge_sync_doc(&a.export_sync_doc().unwrap()).unwrap();
+        let groups = b.group_list().unwrap();
+        let b_inner: Vec<_> = groups
+            .iter()
+            .filter(|g| g.name == "AI" && g.parent_id == Some(b_root.id))
+            .collect();
+        assert_eq!(b_inner.len(), 1, "подпапка AI внутри AI на месте: {groups:?}");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_inner[0].id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 1, "закладка подпапки — в подпапке");
+        let (marks, _) = b
+            .bookmark_list("", GroupFilter::Group(b_root.id), 0, 10)
+            .unwrap();
+        assert_eq!(marks.len(), 0, "в корневой AI чужих закладок нет");
     }
 
     /// duopulse-306: переименование РОДИТЕЛЯ доезжает на другую машину НА

@@ -117,6 +117,10 @@ pub fn clean_media_name(title: &str) -> String {
     s
 }
 
+/// Строка `--print` с длительностью ролика (duopulse-338): у диапазона без
+/// конца она отличает «метки с начала диапазона» от «меток с начала ролика».
+pub const DURATION_PRINT: &str = "dpdur:%(duration)j";
+
 /// Аргументы командной строки yt-dlp для спецификации.
 pub fn build_args(spec: &RunSpec) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
@@ -132,6 +136,8 @@ pub fn build_args(spec: &RunSpec) -> Vec<String> {
     // строка выше сминается кодировкой канала (символы вне ANSI пропадают)
     a.push("--print".into());
     a.push(PATH_PRINT_JSON.into());
+    a.push("--print".into());
+    a.push(DURATION_PRINT.into());
     a.push("--no-mtime".into());
     // duopulse-334: недоступный фрагмент — ошибка, а не молчаливый пропуск
     // (дыра в файле = заморозка и рассинхрон звука); попытки — с нарастающей
@@ -197,6 +203,11 @@ pub fn build_args(spec: &RunSpec) -> Vec<String> {
     }
     a.push(spec.url.clone());
     a
+}
+
+/// Строка `dpdur:253.25` (--print dpdur:%(duration)j) → длительность ролика, сек.
+pub fn parse_duration(line: &str) -> Option<f64> {
+    line.trim().strip_prefix("dpdur:")?.trim().parse().ok()
 }
 
 /// Одна строка прогресса из stdout yt-dlp.
@@ -536,6 +547,17 @@ mod tests {
         assert!(!a.iter().any(|x| x.contains("[%(id)s]")));
         assert_eq!(a.last().unwrap(), "https://www.youtube.com/watch?v=abc");
         assert!(a.contains(&"--no-playlist".into()));
+    }
+
+    #[test]
+    fn args_duration_print_and_parse() {
+        // duopulse-338: длительность ролика едет строкой dpdur:
+        let a = build_args(&spec(MediaMode::Video));
+        assert!(a.windows(2).any(|w| w[0] == "--print" && w[1] == DURATION_PRINT));
+        assert_eq!(parse_duration("dpdur:253.25"), Some(253.25));
+        assert_eq!(parse_duration(" dpdur:253 "), Some(253.0));
+        assert_eq!(parse_duration("dpdur:NA"), None);
+        assert_eq!(parse_duration("dl:@ 42.1%@ 1.2MiB/s@ 00:31"), None);
     }
 
     #[test]

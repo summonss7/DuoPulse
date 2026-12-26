@@ -430,7 +430,7 @@ export const dict: Record<string, string> = {
   "Декодирование аудио…": "Se decodează audio…",
   "Диагностика — DuoPulse": "Diagnostice — DuoPulse",
   "Диагностика производительности": "Diagnostica performanței",
-  "Диапазон: укажите начало (и конец позже начала) в формате мм:сс, например 1:23 — 5:40": "Interval: indicați începutul (și un sfârșit după început) în format mm:ss, de ex. 1:23 — 5:40",
+  "Диапазон: формат мм:сс (например 1:23 — 5:40); пустое начало — с самого начала, пустой конец — до конца": "Interval: format mm:ss (de exemplu 1:23 — 5:40); început gol — de la începutul videoclipului, sfârșit gol — până la capăt",
   "до 3 строк": "până la 3 rânduri",
   "до конца": "până la sfârșit",
   "Добавить в группу": "Adaugă în grup",

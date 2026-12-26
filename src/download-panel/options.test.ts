@@ -15,6 +15,7 @@ import {
   jobRowText,
   modeLabel,
   newestActiveJob,
+  parseRangeStart,
   parseTimeInput,
   phaseLabel,
   rangeValid,
@@ -71,10 +72,29 @@ describe("rangeValid", () => {
   it("старт обязателен, конец опционален и позже старта", () => {
     expect(rangeValid("1:23", "2:00")).toBe(true);
     expect(rangeValid("1:23", "")).toBe(true);
-    expect(rangeValid("", "2:00")).toBe(false);
+    // duopulse-338: пустое начало — с самого начала (жалоба «хочет хотя бы одну секунду»)
+    expect(rangeValid("", "2:00")).toBe(true);
+    expect(rangeValid("0", "2:00")).toBe(true);
+    expect(rangeValid("0:00", "2:00")).toBe(true);
+    // оба пустых — весь ролик, диапазона нет
+    expect(rangeValid("", "")).toBe(false);
+    expect(rangeValid("0:00", "")).toBe(false);
     expect(rangeValid("2:00", "1:23")).toBe(false);
     expect(rangeValid("2:00", "2:00")).toBe(false);
     expect(rangeValid("x", "y")).toBe(false);
+  });
+});
+
+describe("parseRangeStart", () => {
+  it("пустое поле и нули — 0 (с самого начала), мусор — null", () => {
+    expect(parseRangeStart("")).toBe(0);
+    expect(parseRangeStart("  ")).toBe(0);
+    expect(parseRangeStart("0")).toBe(0);
+    expect(parseRangeStart("0:00")).toBe(0);
+    expect(parseRangeStart("00:00:00")).toBe(0);
+    expect(parseRangeStart("1:23")).toBe(83);
+    expect(parseRangeStart("abc")).toBeNull();
+    expect(parseRangeStart("-5")).toBeNull();
   });
 });
 

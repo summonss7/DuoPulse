@@ -21,6 +21,7 @@ pub mod filedl;
 pub mod integrity;
 pub mod runner;
 pub mod tools;
+pub mod trim;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -707,6 +708,8 @@ fn run_media_job(
             return finish_canceled();
         }
     }
+    // duopulse-338: длительность ролика из yt-dlp — точный рез «до конца»
+    let mut total_sec: Option<f64> = None;
     if got.is_none() {
         let need_ffmpeg = failure.is_some() || !is_audio || spec.audio_mp3 || spec.range.is_some();
         if let Err(e) = tools::ensure_ytdlp(&profile_dir, &mut tools_progress_cb(&app, id)) {
@@ -732,7 +735,7 @@ fn run_media_job(
         if tools::ffmpeg_ready(&profile_dir) {
             spec.ffmpeg_dir = Some(tools::bin_dir(&profile_dir).display().to_string());
         }
-        match run_ytdlp_job(&app, id, &mut spec, &profile_dir) {
+        match run_ytdlp_job(&app, id, &mut spec, &profile_dir, &mut total_sec) {
             Ok(p) => got = Some(p),
             Err(e) => {
                 // запасной путь (duopulse-297): yt-dlp сайт не взял, а на
@@ -775,11 +778,29 @@ fn run_media_job(
     // duopulse-334: путь yt-dlp — файл мог потерять фрагменты (integrity.rs);
     // прямой путь проверен внутри direct::run_direct_job
     let path = match path {
-        Some(p) if !verified => match ensure_intact_ytdlp(&app, id, &mut spec, &profile_dir, p) {
+        Some(p) if !verified => match ensure_intact_ytdlp(&app, id, &mut spec, &profile_dir, p, &mut total_sec) {
             Ok(p) => Some(p),
             Err(e) => return fail(e),
         },
         other => other,
+    };
+    // duopulse-338: путь yt-dlp резал фрагмент по опорному кадру (webm —
+    // «сначала и до конца диапазона») — подрезаем скачанное точно (trim.rs);
+    // рез невозможен — файл остаётся как скачался
+    let path = match (path, spec.range) {
+        (Some(p), Some(range)) if !verified => {
+            match trim::trim_fragment(
+                &tools::bin_dir(&profile_dir),
+                std::path::Path::new(&p),
+                range,
+                total_sec,
+                is_audio,
+            ) {
+                Ok(out) => Some(out.display().to_string()),
+                Err(_) => Some(p),
+            }
+        }
+        (rest, _) => rest,
     };
     let mode: &'static str = if is_audio { "audio" } else { "video" };
     // 2) duopulse-289: вшивание — вместо «готово» перекодируем видео с .ass
@@ -879,6 +900,7 @@ fn run_ytdlp_job(
     id: u64,
     spec: &mut RunSpec,
     profile_dir: &std::path::Path,
+    total: &mut Option<f64>,
 ) -> Result<Option<String>, String> {
     let service = app.state::<DownloadService>();
     if let Some(cookies) = cookies::export_for_ytdlp(&tools::bin_dir(profile_dir)) {
@@ -914,6 +936,9 @@ fn run_ytdlp_job(
     // хвост диагностики для ошибок (кольцо на 8 строк) + итоговый путь файла
     let diag: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let last_path: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    // duopulse-338: длительность ролика (строка dpdur: точного реза — trim.rs)
+    let dur: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
+    let dur2 = Arc::clone(&dur);
     let mut readers = Vec::new();
     if let Some(out) = stdout {
         let app2 = app.clone();
@@ -945,6 +970,10 @@ fn run_ytdlp_job(
                         );
                     }
                 } else {
+                    if let Some(d) = runner::parse_duration(&line) {
+                        *dur2.lock().expect("download: лок не отравлен") = Some(d);
+                        continue;
+                    }
                     note_diag(&diag2, &line);
                     if let Some(phase) = runner::phase_of(&line) {
                         if phase == "convert" {
@@ -982,6 +1011,7 @@ fn run_ytdlp_job(
     for r in readers {
         let _ = r.join();
     }
+    *total = *dur.lock().expect("download: лок не отравлен");
     let status = child_ref
         .lock()
         .expect("download: лок не отравлен")
@@ -1011,6 +1041,7 @@ fn ensure_intact_ytdlp(
     spec: &mut RunSpec,
     profile_dir: &std::path::Path,
     first: String,
+    total: &mut Option<f64>,
 ) -> Result<String, String> {
     let service = app.state::<DownloadService>();
     let bin = tools::bin_dir(profile_dir);
@@ -1038,7 +1069,7 @@ fn ensure_intact_ytdlp(
             return Ok(file);
         }
         let _ = std::fs::remove_file(&file);
-        match run_ytdlp_job(app, id, spec, profile_dir) {
+        match run_ytdlp_job(app, id, spec, profile_dir, total) {
             Ok(Some(p)) => file = p,
             Ok(None) => return Err("повтор после потери фрагмента: файл не найден на диске".into()),
             Err(e) => return Err(e),
