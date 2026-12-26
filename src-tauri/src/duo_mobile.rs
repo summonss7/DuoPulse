@@ -6,6 +6,8 @@
 //! rustls-platform-verifier).
 //!
 //! Пути добычи (живые пробы 08.11.2026, журнал duopulse-082):
+//! - запасной клиент IOS (duopulse-335): если ANDROID отказал или не принёс
+//!   дорожек — переспрос им (INNERTUBE_FALLBACK_CLIENT), только для duo;
 //! - список дорожек — innertube /youtubei/v1/player с клиентом ANDROID
 //!   20.10.38: единственная опробованная конфигурация, чьи
 //!   captions.playerCaptionsTracklistRenderer.captionTracks[].baseUrl
@@ -40,6 +42,16 @@ pub const INNERTUBE_KEY: &str = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 /// Клиент innertube, чьи captionTracks открываемы без PO-токена (см. шапку).
 pub const INNERTUBE_CLIENT: &str = "ANDROID";
 pub const INNERTUBE_CLIENT_VERSION: &str = "20.10.38";
+/// Запасной клиент (duopulse-335): IOS — та же анонимная схема без PO-токена
+/// (проба 26.12.2026: список дорожек совпадает с ANDROID, его baseUrl
+/// открывают timedtext), но СЕМЬЯ другая: бот-правила YouTube раскладывает
+/// по клиентам раздельно, на «плохих» адресах (мобильные операторы, CGNAT)
+/// клиент отказывает лишь на части видео. UA — родной клиент приложения
+/// iOS (с Chrome-UA ответ тот же; родный надёжнее при ужесточениях).
+pub const INNERTUBE_FALLBACK_CLIENT: &str = "IOS";
+pub const INNERTUBE_FALLBACK_CLIENT_VERSION: &str = "20.10.4";
+pub const FALLBACK_USER_AGENT: &str =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)";
 /// UA браузера: пробы прошли и с python-requests, и с Chrome — берём Chrome
 /// как «настоящий» клиент приложения.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -364,6 +376,107 @@ fn selection_request_checks() {
     assert!(err.contains("сократите"), "{err}");
 }
 
+// --- duopulse-335: запасной клиент и выбор тела дорожки (чистые, тесты везде) --
+
+/// Тело POST /youtubei/v1/player запасным клиентом (INNERTUBE_FALLBACK_CLIENT).
+pub fn fallback_request_body(video_id: &str, hl: Option<&str>) -> serde_json::Value {
+    let mut client = serde_json::json!({
+        "clientName": INNERTUBE_FALLBACK_CLIENT,
+        "clientVersion": INNERTUBE_FALLBACK_CLIENT_VERSION,
+        "deviceMake": "Apple",
+        "deviceModel": "iPhone16,2",
+        "osName": "iPhone",
+        "osVersion": "18.1.0.22B83",
+    });
+    if let Some(h) = hl {
+        client["hl"] = serde_json::json!(h);
+    }
+    serde_json::json!({
+        "context": { "client": client },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    })
+}
+
+/// В player-ответе есть дорожки субтитров (видео без них — не отказ клиента,
+/// запасной переспрос ничего не добавит).
+pub fn has_caption_tracks(player: &serde_json::Value) -> bool {
+    player
+        .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false)
+}
+
+/// Одна попытка GET тела дорожки: Ok(Ok((статус, тело))) | Ok(Err(код не-2xx))
+/// | Err(транспорт).
+pub type FetchAttempt = Result<Result<(u16, String), u16>, String>;
+
+/// Попытка успешна: 200 с непустым телом.
+pub fn attempt_good(a: &FetchAttempt) -> bool {
+    matches!(a, Ok(Ok((200, body))) if !body.trim().is_empty())
+}
+
+/// Какую из двух попыток вернуть (duopulse-335): json3, пока у неё 200 с телом;
+/// иначе исходный URL — если он удался ИЛИ json3 вовсе не 200 (как прежде,
+/// наружу идёт статус исходного для ретрая фронтенда). 200 с ПУСТЫМ телом у
+/// json3 при неудачном исходном остаётся (фронтенд покажет «дорожка без
+/// реплик»): именно так timedtext отвечает на запрос без PO-токена — вторая
+/// попытка здесь уже была, повторять то же бессмысленно.
+pub fn pick_cue_attempt(json3: FetchAttempt, raw: FetchAttempt) -> FetchAttempt {
+    if attempt_good(&json3) {
+        return json3;
+    }
+    if attempt_good(&raw) || !matches!(&json3, Ok(Ok((200, _)))) {
+        raw
+    } else {
+        json3
+    }
+}
+
+#[test]
+fn cue_attempt_pick() {
+    let ok = |body: &str| Ok(Ok((200u16, body.to_string())));
+    let code = |c: u16| Ok(Err(c));
+    let err = || Err("сеть".to_string());
+    // json3 с телом — исходный URL не нужен
+    let j3 = ok("[1]");
+    assert!(matches!(pick_cue_attempt(j3.clone(), ok("[2]")), Ok(Ok((200, ref b))) if b == "[1]"));
+    // 200 с пустым телом (нет PO-токена) — спасает исходный URL
+    let picked = pick_cue_attempt(ok("  \n"), ok("<timedtext/>"));
+    assert!(matches!(&picked, Ok(Ok((200, ref b))) if b == "<timedtext/>"));
+    // обе пустые / исходный с отказом — остаётся 200-пустышка json3
+    assert!(matches!(pick_cue_attempt(ok(""), code(403)), Ok(Ok((200, ref b))) if b.is_empty()));
+    assert!(matches!(pick_cue_attempt(ok(""), err()), Ok(Ok((200, _)))));
+    // не-200 у json3 — как прежде, наружу идёт исходный (его статус/ошибка)
+    assert!(matches!(pick_cue_attempt(code(429), ok("x")), Ok(Ok((200, ref b))) if b == "x"));
+    assert!(matches!(pick_cue_attempt(code(429), code(500)), Ok(Err(500))));
+    assert!(matches!(pick_cue_attempt(err(), code(403)), Ok(Err(403))));
+    assert!(matches!(pick_cue_attempt(err(), ok("y")), Ok(Ok((200, ref b))) if b == "y"));
+    assert!(attempt_good(&ok("q")) && !attempt_good(&ok(" ")) && !attempt_good(&code(200)));
+}
+
+#[test]
+fn fallback_client_body_and_caption_check() {
+    let body = fallback_request_body("iG9CE55wbtY", Some("ru"));
+    let client = &body["context"]["client"];
+    assert_eq!(client["clientName"], INNERTUBE_FALLBACK_CLIENT);
+    assert_eq!(client["clientVersion"], INNERTUBE_FALLBACK_CLIENT_VERSION);
+    assert_eq!(client["hl"], "ru");
+    assert_eq!(body["videoId"], "iG9CE55wbtY");
+    assert_eq!(body["contentCheckOk"], true);
+    assert_eq!(fallback_request_body("x", None)["context"]["client"]["hl"], serde_json::Value::Null);
+    assert_ne!(INNERTUBE_FALLBACK_CLIENT, INNERTUBE_CLIENT);
+    let with = serde_json::json!({ "captions": { "playerCaptionsTracklistRenderer": {
+        "captionTracks": [{ "baseUrl": "https://www.youtube.com/api/timedtext?v=x" }] } } });
+    let empty = serde_json::json!({ "captions": { "playerCaptionsTracklistRenderer": {
+        "captionTracks": [], "translationLanguages": [{ "languageCode": "ru" }] } } });
+    assert!(has_caption_tracks(&with));
+    assert!(!has_caption_tracks(&empty));
+    assert!(!has_caption_tracks(&serde_json::json!({ "videoDetails": {} })));
+}
+
 // --- мобильная сетевая часть (cfg(mobile)) -------------------------------------
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -541,7 +654,19 @@ pub(crate) mod net {
         if !valid_video_id(&video_id) {
             return Err("некорректный videoId".into());
         }
-        player_response(&video_id, &state, hl.as_deref())
+        let hl = normalize_hl(hl.as_deref());
+        match player_response(&video_id, &state, hl) {
+            // duopulse-335: дорожек нет либо YouTube отказал ANDROID-клиенту
+            // (бот-чек на «плохом» адресе случается лишь на части видео —
+            // жалоба «на некоторых видео субтитры не подтягиваются») —
+            // переспрашиваем запасным клиентом. Его отказ первого ответа НЕ
+            // подменяет: «у видео нет субтитров» остаётся честным.
+            Ok(v) if has_caption_tracks(&v) => Ok(v),
+            first => match player_response_client(&video_id, &state, hl, true) {
+                Ok(v2) if has_caption_tracks(&v2) => Ok(v2),
+                _ => first,
+            },
+        }
     }
 
     /// Нормализация hl запроса: трим, пустое/с посторонними символами — None
@@ -560,8 +685,24 @@ pub(crate) mod net {
         state: &DuoManaged,
         hl: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        player_response_client(video_id, state, hl, false)
+    }
+
+    /// Тот же запрос выбранным клиентом: false — ANDROID (ключ кэша без
+    /// суффикса, как у mobile_download), true — запасной IOS (duopulse-335,
+    /// свой ключ: ответы разных клиентов не смешиваются).
+    fn player_response_client(
+        video_id: &str,
+        state: &DuoManaged,
+        hl: Option<&str>,
+        fallback: bool,
+    ) -> Result<serde_json::Value, String> {
         let hl = normalize_hl(hl);
-        let cache_key = format!("{video_id}|{}", hl.unwrap_or(""));
+        let cache_key = if fallback {
+            format!("{video_id}|{}|{INNERTUBE_FALLBACK_CLIENT}", hl.unwrap_or(""))
+        } else {
+            format!("{video_id}|{}", hl.unwrap_or(""))
+        };
         {
             let cache = state.player_cache.lock().expect("duo: лок не отравлен");
             if let Some((at, v)) = cache.get(&cache_key) {
@@ -570,21 +711,28 @@ pub(crate) mod net {
                 }
             }
         }
-        let mut client = serde_json::json!({ "clientName": INNERTUBE_CLIENT, "clientVersion": INNERTUBE_CLIENT_VERSION });
-        if let Some(h) = hl {
-            client["hl"] = serde_json::json!(h);
-        }
-        let body = serde_json::json!({
-            "context": { "client": client },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-        });
+        let (body, ua) = if fallback {
+            (fallback_request_body(video_id, hl), FALLBACK_USER_AGENT)
+        } else {
+            let mut client = serde_json::json!({ "clientName": INNERTUBE_CLIENT, "clientVersion": INNERTUBE_CLIENT_VERSION });
+            if let Some(h) = hl {
+                client["hl"] = serde_json::json!(h);
+            }
+            (
+                serde_json::json!({
+                    "context": { "client": client },
+                    "videoId": video_id,
+                    "contentCheckOk": true,
+                    "racyCheckOk": true,
+                }),
+                USER_AGENT,
+            )
+        };
         let url = format!("https://www.youtube.com/youtubei/v1/player?key={INNERTUBE_KEY}");
         let resp = agent()
             .post(&url)
             .set("Content-Type", "application/json")
-            .set("User-Agent", USER_AGENT)
+            .set("User-Agent", ua)
             .set("Accept-Language", "en-US,en")
             .send_string(&body.to_string())
             .map_err(|e| format!("innertube сеть: {e}"))?;
@@ -654,10 +802,15 @@ pub(crate) mod net {
         // duopulse-125: сначала fmt=json3 (пословный показ автодорожек одной
         // строкой, parse_json3_rolling); не-200/сеть — фолбэк на исходный URL
         // (ручные дорожки и srv1/srv3 работают как раньше).
-        let mut attempt = fetch(&cue_url_json3(&url));
-        if !matches!(&attempt, Ok(Ok((status, _))) if *status == 200) {
-            attempt = fetch(&url);
-        }
+        // duopulse-335: 200 с ПУСТЫМ телом у json3 — тоже повод пробовать исходный
+        // URL (pick_cue_attempt), а не только не-200/сеть; json3 с телом —
+        // второго запроса нет.
+        let json3 = fetch(&cue_url_json3(&url));
+        let attempt = if attempt_good(&json3) {
+            json3
+        } else {
+            pick_cue_attempt(json3, fetch(&url))
+        };
         let (status, text) = match attempt {
             Ok(Ok(pair)) => pair,
             Ok(Err(code)) => {

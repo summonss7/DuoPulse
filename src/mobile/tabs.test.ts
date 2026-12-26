@@ -15,6 +15,7 @@ import {
   planOpen,
   pushClosed,
   serializeTabs,
+  TABS_KEY,
 } from "./tabs";
 
 describe("parseSavedTabs (сессия после перезапуска)", () => {
@@ -233,5 +234,128 @@ describe("MobileTabs.resumeActive — реплей фоновой музыки �
     first.mockClear();
     expect(tabs.resumeActive()).toBe(true);
     expect(commands(first)).toEqual([]);
+  });
+});
+
+describe("MobileTabs.openBackground — «Открыть в новой вкладке» без перехода (duopulse-335)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    (
+      window as unknown as { happyDOM: { settings: { disableIframePageLoading: boolean } } }
+    ).happyDOM.settings.disableIframePageLoading = true;
+    document.body.innerHTML = `
+      <header class="m-bar-top"><button id="mPrivate"></button></header>
+      <main class="m-content"></main>`;
+  });
+
+  const make = (onActive: (tab: { id: number } | null) => void = () => {}, isPrivate = false) => {
+    const notes: string[] = [];
+    const tabs = new MobileTabs({
+      content: document.querySelector<HTMLElement>(".m-content")!,
+      bar: document.querySelector<HTMLElement>(".m-bar-top")!,
+      note: (text) => notes.push(text),
+      isPrivate: () => isPrivate,
+      onActive,
+    });
+    return { tabs, notes };
+  };
+  const snapOf = () =>
+    (
+      window as unknown as {
+        __duopulseMobileTabs: () => {
+          count: number;
+          activeVideoId: string | null;
+          canReopen: boolean;
+          tabs: { id: number; videoId: string; title: string; loaded: boolean }[];
+        };
+      }
+    ).__duopulseMobileTabs();
+  const frames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.m-tab")];
+
+  it("видео открывается фоновой вкладкой: активная не меняется, рамка ленивая, бейдж и сессия растут", () => {
+    const active = vi.fn();
+    const { tabs } = make(active);
+    tabs.open("aaa11111111", "А", true);
+    const first = frames()[0];
+    const badge = document.querySelector<HTMLElement>(".m-tabs-badge")!;
+    expect(badge.textContent).toBe("1");
+    active.mockClear();
+
+    tabs.openBackground("bbb22222222", "Б");
+
+    expect(active).not.toHaveBeenCalled(); // перехода нет — плеер не поднимался
+    const s = snapOf();
+    expect(s.count).toBe(2);
+    expect(s.activeVideoId).toBe("aaa11111111");
+    expect(s.tabs[1]).toMatchObject({ videoId: "bbb22222222", title: "Б", loaded: false });
+    // прежняя активная остаётся видимой, новая — скрыта и без src (грузится при выборе)
+    expect(first.hidden).toBe(false);
+    const lazy = frames()[1];
+    expect(lazy.hidden).toBe(true);
+    expect(lazy.getAttribute("src")).toBeNull();
+    expect(badge.textContent).toBe("2");
+    // сессия: обе вкладки, активная — прежняя (после рестарта фоновая останется ленивой)
+    const saved = parseSavedTabs(localStorage.getItem(TABS_KEY));
+    expect(saved?.tabs.map((x) => x.videoId)).toEqual(["aaa11111111", "bbb22222222"]);
+    expect(saved?.active).toBe(0);
+  });
+
+  it("на стартовом экране (активной нет) фоновая вкладка не поднимает плеер", () => {
+    const active = vi.fn();
+    const { tabs } = make(active);
+    tabs.openBackground("aaa11111111");
+    expect(active).not.toHaveBeenCalled();
+    expect(snapOf()).toMatchObject({ count: 1, activeVideoId: null });
+    expect(document.querySelector<HTMLElement>(".m-tabs-badge")!.textContent).toBe("1");
+  });
+
+  it("выбор фоновой в листе грузит её и делает активной; то же видео второй раз — отдельная вкладка", () => {
+    const active = vi.fn();
+    const { tabs } = make(active);
+    tabs.open("aaa11111111", "А", true);
+    tabs.openBackground("bbb22222222", "Б");
+    tabs.openBackground("bbb22222222", "Б");
+
+    const s = snapOf();
+    expect(s.count).toBe(3);
+    const id = s.tabs[2].id;
+    active.mockClear(); // первый open() выше уже активировал
+    tabs.switchTo(id);
+    const lazy = frames()[2];
+    expect(lazy.hidden).toBe(false);
+    expect(String(lazy.src)).toContain("/embed/bbb22222222");
+    expect(snapOf().activeVideoId).toBe("bbb22222222");
+    expect(active).toHaveBeenCalledTimes(1);
+    expect(active.mock.calls[0][0]).toMatchObject({ id, videoId: "bbb22222222" });
+    // первая фоновая (та же Б) осталась ленивой
+    expect(snapOf().tabs[1].loaded).toBe(false);
+  });
+
+  it(`на потолке MAX_TABS (${MAX_TABS}) уходит самая старая НЕактивная — восстановима из стека`, () => {
+    const active = vi.fn();
+    const { tabs, notes } = make(active);
+    for (let i = 0; i < MAX_TABS; i++) tabs.open(`vid${String(i).padStart(8, "0")}`, "", true);
+    expect(snapOf().count).toBe(MAX_TABS);
+    const lastActive = snapOf().activeVideoId;
+    active.mockClear();
+
+    tabs.openBackground("newvideo0001", "Н");
+
+    const s = snapOf();
+    expect(s.count).toBe(MAX_TABS);
+    expect(s.activeVideoId).toBe(lastActive); // активную из-под рук не забираем
+    expect(s.tabs[0].videoId).not.toBe("vid00000000"); // старая закрыта…
+    expect(s.tabs[MAX_TABS - 1]).toMatchObject({ videoId: "newvideo0001", title: "Н", loaded: false });
+    expect(s.canReopen).toBe(true); // …и восстановима («Восстановить вкладку»)
+    expect(active).not.toHaveBeenCalled();
+    expect(tabs.reopenLast()?.videoId).toBe("vid00000000");
+    expect(notes.some((n) => n.includes(String(MAX_TABS)))).toBe(true);
+  });
+
+  it("инкогнито: фоновая вкладка живёт в списке, сессию не пишет", () => {
+    const { tabs } = make(() => {}, true);
+    tabs.openBackground("aaa11111111");
+    expect(snapOf().count).toBe(1);
+    expect(localStorage.getItem(TABS_KEY)).toBeNull();
   });
 });

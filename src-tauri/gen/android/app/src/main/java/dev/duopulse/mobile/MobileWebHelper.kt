@@ -3021,6 +3021,29 @@ object MobileWebHelper {
     }
   }
 
+  /** Добавить вкладку ФОНОМ (duopulse-335): в контейнер и в список, но
+   *  активной остаётся прежняя — WebView GONE и на паузе, как у прочих
+   *  неактивных (страница грузится, как фоновая вкладка Chrome; медиа без
+   *  жеста не стартует — автозапуск настройками вкладки не разрешён), бейдж
+   *  и лист старта — pushWebTabs. Свыше потолка уступает самая старая
+   *  НЕактивная: активную у пользователя из-под рук не забираем. */
+  private fun addWebTabInBackground(tab: WebTab) {
+    tab.web.visibility = View.GONE
+    tab.web.onPause()
+    pages?.addView(tab.web)
+    webTabs.add(tab)
+    pushWebTabs()
+    if (webTabs.size > MAX_WEB_TABS) {
+      val victim = webTabs.firstOrNull { it !== tab && it.web !== webView }
+        ?: webTabs.firstOrNull { it !== tab } ?: return
+      closeTab(victim)
+      MainActivity.current?.let {
+        Toast.makeText(
+          it, "Лимит вкладок ($MAX_WEB_TABS) — самая старая закрыта", Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
+
   /** Сделать вкладку активной: её WebView виден и ожил, прочие GONE и на
    *  паузе (медиа ушедшей вкладки — на паузу, как в Chrome), шапка и лист
    *  вкладок старта — по её адресу. Спрятанный оверлей (hidden) вкладку не
@@ -3190,17 +3213,36 @@ object MobileWebHelper {
   private fun isExternalUrl(url: String): Boolean =
     try { Uri.parse(url).host == MobileImageHelper.HOST } catch (e: Exception) { false }
 
-  /** Ссылка — в новую вкладку (меню долгого нажатия): видео YouTube — во
-   *  встроенный плеер, как GO омнибокса; прочее — новая вкладка оверлея. */
+  /** Ссылка — в новую вкладку (меню долгого нажатия), БЕЗ перехода на неё
+   *  (duopulse-335: «открывалось в новой вкладке, но не переходило в неё —
+   *  с главной YouTube набираю много и смотрю потом»). Прежде видео
+   *  открывалось плеером сразу (hide + __duopulseOpenVideo), ссылки —
+   *  активной вкладкой: с одной страницы больше одной не откроешь. Теперь
+   *  видео YouTube — ленивая вкладка встроенного плеера (хук
+   *  __duopulseOpenVideoBackground: строка листа и бейдж шапки, iframe
+   *  грузится при первом выборе), оверлей остаётся на экране; прочее —
+   *  фоновая вкладка оверлея. Тост — единственный видимый отклик: экран
+   *  не меняется. */
   private fun openInNewTab(act: MainActivity, url: String) {
     youTubeVideoId(url)?.let {
-      openVideoInPlayer(it)
+      MainActivity.tauriWebView?.evaluateJavascript(
+        "window.__duopulseOpenVideoBackground && window.__duopulseOpenVideoBackground('$it')", null)
+      openedInBackground()
       return
     }
     if (overlay == null) return
     val tab = createWebTab(act, external = false)
-    addWebTab(tab)
+    addWebTabInBackground(tab)
     loadWithUa(url, tab.web)
+    openedInBackground()
+  }
+
+  /** Тост «Открыто в новой вкладке» (duopulse-335): страница не меняется —
+   *  без отклика жест выглядел бы неработающим. */
+  private fun openedInBackground() {
+    MainActivity.current?.let {
+      Toast.makeText(it, "Открыто в новой вкладке", Toast.LENGTH_SHORT).show()
+    }
   }
 
   /** «Новая вкладка» из меню «⋮»: пустая вкладка (about:blank) с омнибоксом

@@ -336,6 +336,28 @@ export class MobileTabs {
     this.activate(id);
   }
 
+  /** Открыть видео ФОНОВОЙ вкладкой (duopulse-335: «Открыть в новой
+   *  вкладке» меню долгого нажатия web-оверлея): строка в листе и бейдж
+   *  шапки, а активная вкладка (или стартовый экран) остаётся на экране —
+   *  так с главной YouTube набирают несколько видео и смотрят потом. Рамка
+   *  ленивая, как у восстановленных сессией: iframe не грузится до первого
+   *  выбора в листе (switchTo → activate → loadFrame). На потолке MAX_TABS
+   *  уходит самая старая НЕактивная — в стек «Восстановить вкладку». */
+  openBackground(videoId: string, title = ""): void {
+    if (this.order.length >= MAX_TABS) {
+      const victim = this.order.find((id) => id !== this.activeId);
+      if (victim !== undefined) this.close(victim);
+      this.host.note(t("Лимит вкладок ({n}) — самая старая закрыта", { n: MAX_TABS }));
+    }
+    const id = ++this.seq;
+    this.meta.set(id, { videoId, title });
+    this.frames.set(id, this.makeFrame());
+    this.order.push(id);
+    this.persist();
+    this.renderBadge();
+    if (this.switcherOpen) this.renderSwitcher();
+  }
+
   /** Указать заголовок видео (mobile.ts после duo-загрузки) — для списка
    *  вкладок и сохранённой сессии. */
   setTitle(videoId: string, title: string): void {

@@ -62,6 +62,10 @@ const R = `${Date.now()}${process.pid}`;
 const page = (name) => `<!doctype html><meta charset=utf-8>` +
   `<meta name=viewport content="width=device-width,initial-scale=1">` +
   `<title>DP290-${name.toUpperCase()}</title><h1>page ${name}</h1>` +
+  // duopulse-335: ссылка «видео YouTube» на каждой странице — меню долгого
+  // нажатия открывает её ленивой вкладкой плеера, не поднимая плеер
+  `<p><a id="lyt" href="https://m.youtube.com/watch?v=dQw4w9WgXcQ"` +
+  ` style="display:inline-block;padding:28px 44px;font-size:22px">yt-video</a></p>` +
   (name === "a"
     ? `<p><a id="lb" href="/b.html" style="display:inline-block;padding:28px 44px;font-size:22px">link-to-b</a></p>` +
       `<input id="inp" value="">`
@@ -324,7 +328,9 @@ check("выбор строки: первая вкладка снова на эк
 check("документ первой вкладки тот же (timeOrigin/пометка) — переключение не перезагружает",
   (await a.evalJs("performance.timeOrigin")) === t0 && (await a.evalJs("window.__mark")) === 424242);
 
-// 6) долгое нажатие на ссылку → «Открыть в новой вкладке»
+// 6) долгое нажатие на ссылку → «Открыть в новой вкладке» — ФОНОМ (duopulse-335:
+//    «открывалось в новой вкладке, но не переходило в неё»): активной остаётся
+//    текущая страница, новая грузится в фоне и лежит строкой в листе
 const rect = JSON.parse(await a.evalJs("JSON.stringify((function(){var r=document.getElementById('lb')" +
   ".getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,d:window.devicePixelRatio}})())"));
 nodes = dump();
@@ -334,10 +340,107 @@ adb("shell", "input", "swipe", String(Math.round(wx + rect.x * rect.d)), String(
   String(Math.round(wx + rect.x * rect.d)), String(Math.round(wy + rect.y * rect.d)), "900");
 const menuShown = await tapWhere((n) => /Открыть в новой вкладке/.test(attr(n, "text")));
 const linkPage = await pageTarget((i) => i.u.endsWith("/b.html"), 12000).catch(() => null);
+// фоновая вкладка грузится НЕ активной: её заголовок появляется в зеркале листа
+const bgTab = await until(async () => {
+  const w = (await snap()).webTabs.find((x) => x.url.endsWith("/b.html"));
+  return w && w.title === "DP290-B" ? w : null;
+}, 12000);
 s = await snap();
-check("долгое нажатие на ссылку → меню → «Открыть в новой вкладке» → третья вкладка с адресом ссылки",
+nodes = dump();
+check("долгое нажатие → меню → «Открыть в новой вкладке»: третья вкладка с адресом ссылки",
   menuShown && !!linkPage && s.webTabs.length === 3 && s.webTabs.some((w) => w.url.endsWith("/b.html")),
   `menu=${menuShown} webTabs=${s.webTabs.length}`);
+check("duopulse-335: перехода НЕТ — активной остаётся первая страница (адрес a.html), оверлей на экране",
+  overlayUp(nodes) && addrText(nodes).includes("a.html"), `addr=${addrText(nodes).slice(-22)}`);
+check("duopulse-335: фоновая вкладка грузится в фоне (заголовок DP290-B в зеркале), бейдж «3»",
+  !!bgTab && badgeOf(nodes) === "3", `title=${bgTab ? bgTab.title : "-"} badge=${badgeOf(nodes)}`);
+check("duopulse-335: документ активной страницы не тронут (пометка и поле целы)",
+  (await a.evalJs("window.__mark")) === 424242 &&
+  (await a.evalJs("document.getElementById('inp').value")) === "typed-a");
+
+// 6b) duopulse-335: открытая фоном вкладка показывается выбором в листе шапки
+check("кнопка «Вкладки» шапки найдена (TabsIcon — лист с фоновой)", await tapWhere(icon("Вкладки")));
+await until(async () => (await snap()).switcherOpen);
+const idBg = s.webTabs.find((w) => w.url.endsWith("/b.html")).id;
+await ui.evalJs(
+  `(function(){var r=document.querySelector('.m-tabs-web[data-web-id="${idBg}"] .m-tabs-main');` +
+  "if(!r)return false;r.click();return true})()");
+const bgShown = await until(async () => {
+  const t = addrText(dump());
+  return t.endsWith("/b.html") ? t : null;
+}, 10000);
+nodes = dump();
+check("duopulse-335: выбор фоновой вкладки в листе показывает её (адрес b.html), лист закрыт",
+  !!bgShown && overlayUp(nodes) && !(await snap()).switcherOpen, `addr=${bgShown || "-"}`);
+
+// 6c) duopulse-335 (сам запрос Артёма: «открывать с главной YouTube много
+//     вкладок и смотреть потом»): ссылка видео YouTube из меню долгого
+//     нажатия — ленивая вкладка встроенного плеера, плеер НЕ поднимается
+const yrect = JSON.parse(await linkPage.evalJs("JSON.stringify((function(){var r=document.getElementById('lyt')" +
+  ".getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,d:window.devicePixelRatio}})())"));
+nodes = dump();
+{
+  const w = nodes.filter((n) => attr(n, "class") === "android.webkit.WebView");
+  const [, x0, y0] = w.at(-1).match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).map(Number);
+  adb("shell", "input", "swipe", String(Math.round(x0 + yrect.x * yrect.d)), String(Math.round(y0 + yrect.y * yrect.d)),
+    String(Math.round(x0 + yrect.x * yrect.d)), String(Math.round(y0 + yrect.y * yrect.d)), "900");
+}
+const ytMenu = await tapWhere((n) => /Открыть в новой вкладке/.test(attr(n, "text")));
+const ytTab = await until(async () => {
+  const s2 = await snap();
+  return s2.tabs.length === 1 && s2.tabs[0].videoId === "dQw4w9WgXcQ" ? s2 : null;
+}, 8000);
+const ytTitled = await until(async () => ((ytTab && (await snap()).tabs[0]?.title) ? true : null), 10000);
+await sleep(700); // пинг шапки (debounce 200 мс) — бейдж оверлея
+nodes = dump();
+check("duopulse-335: «Открыть в новой вкладке» на видео YouTube — ленивая вкладка плеера (iframe не грузится), плеер НЕ поднялся",
+  ytMenu && !!ytTab && ytTab.activeVideoId === null && ytTab.tabs[0].loaded === false && overlayUp(nodes) &&
+  addrText(nodes).endsWith("/b.html"),
+  `menu=${ytMenu} tabs=${ytTab ? ytTab.tabs.length : "-"} active=${ytTab ? ytTab.activeVideoId : "-"} addr=${addrText(nodes).slice(-14)}`);
+check("duopulse-335: бейдж шапки оверлея вырос живьём (3 страницы + видео = «4»)",
+  !!ytTab && badgeOf(nodes) === "4", `badge=${badgeOf(nodes)}`);
+check("duopulse-335: заголовок фоновой вкладки — название видео из player-ответа", !!ytTitled,
+  ytTab ? `title=${JSON.stringify((await snap()).tabs[0]?.title || "").slice(0, 60)}` : "");
+
+// 6d) duopulse-335: выбор видео-вкладки в листе поднимает плеер; «назад»
+//     возвращает на страницу; ✕ листа закрывает видео-вкладку
+check("кнопка «Вкладки» шапки найдена (TabsIcon — лист с видео)", await tapWhere(icon("Вкладки")));
+await until(async () => (await snap()).switcherOpen);
+await ui.evalJs(
+  "(function(){var r=document.querySelector('.m-tabs-row:not(.m-tabs-web) .m-tabs-main');" +
+  "if(!r)return false;r.click();return true})()");
+const ytShown = await until(async () => {
+  const s2 = await snap();
+  return s2.activeVideoId === "dQw4w9WgXcQ" && s2.tabs[0]?.loaded ? s2 : null;
+}, 10000);
+await sleep(800);
+nodes = dump();
+check("duopulse-335: выбор видео-вкладки в листе грузит её и поднимает плеер (оверлей спрятан)",
+  !!ytShown && !overlayUp(nodes), `active=${ytShown ? ytShown.activeVideoId : "-"} overlay=${overlayUp(nodes)}`);
+adb("shell", "input", "keyevent", "4"); // системный «назад» из плеера
+const backToPage = await until(async () => {
+  const n2 = dump();
+  return overlayUp(n2) && addrText(n2).endsWith("/b.html") ? n2 : null;
+}, 10000);
+check("duopulse-335: «назад» из плеера возвращает на страницу (оверлей на экране), видео снято с активной",
+  !!backToPage && (await snap()).activeVideoId === null, `overlay=${!!backToPage}`);
+check("кнопка «Вкладки» шапки найдена (TabsIcon — закрыть видео)", await tapWhere(icon("Вкладки")));
+await until(async () => (await snap()).switcherOpen);
+await ui.evalJs(
+  "(function(){var d=document.querySelector('.m-tabs-row:not(.m-tabs-web) .m-tabs-del');" +
+  "if(!d)return false;d.click();return true})()");
+const videoClosed = await until(async () => ((await snap()).tabs.length === 0 ? true : null), 8000);
+check("duopulse-335: ✕ строки листа закрывает видео-вкладку (в листе снова только 3 страницы)",
+  !!videoClosed && (await snap()).count === 3, `count=${(await snap()).count}`);
+await ui.evalJs("(function(){var b=document.querySelector('.m-tabs-wrap:not([hidden]) .m-sheet-backdrop');" +
+  "if(!b)return false;b.click();return true})()");
+adb("shell", "input", "keyevent", "4"); // со старта — «назад» возвращает оверлей
+const overlayBack = await until(async () => {
+  const n2 = dump();
+  return overlayUp(n2) && addrText(n2).endsWith("/b.html") ? n2 : null;
+}, 10000);
+check("после закрытия листа «назад» возвращает оверлей на страницу b.html", !!overlayBack,
+  `overlay=${!!overlayBack}`);
 
 // 7) «⋮» → «Новая вкладка»: пустая вкладка, омнибокс в фокусе
 check("«⋮» шапки найден (DotsIcon)", await tapWhere(icon("Меню")));

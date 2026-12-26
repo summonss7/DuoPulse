@@ -34,6 +34,7 @@ import {
 } from "./platform";
 import { MobileDuo, type DuoStatus } from "./duo";
 import { asrModelProgressText, subscribeAsrModelProgress, subscribeAsrProgress } from "./duo/asr";
+import { titleOfPlayerResponse } from "./duo/session";
 import { MobileBookmarks, bmBarEnabled } from "./bookmarks";
 import type { HistoryFaviconChanged } from "../bridge";
 import { applyFaviconChanged } from "../chrome/bmbar";
@@ -1080,6 +1081,23 @@ async function navigate(input: string, newTab = false): Promise<void> {
   docxView?.close();
   video.close();
   tabs.open(id, "", true);
+};
+
+/** duopulse-335 (пожелание «при открытии в новой вкладке видео открывалось
+ *  в новой вкладке, но не переходило в неё — с главной YouTube набираю много
+ *  и смотрю потом»): вход того же меню долгого нажатия web-оверлея, но плеер
+ *  НЕ поднимается — вкладка видео фоновая (ленивая, как восстановленные),
+ *  оверлей Kotlin не прячется, страница остаётся на экране; бейдж шапки
+ *  растёт через watchHeaderState (мутация бейджа). Заголовок — из
+ *  player-ответа (duo_yt_player; Core кэширует ответ на час — при первом
+ *  просмотре список дорожек не переспрашивается); отказ сети — строка листа
+ *  остаётся «видео <id>», при выборе вкладки заголовок уточнит onTabActive. */
+(window as { __duopulseOpenVideoBackground?: (id: string) => void }).__duopulseOpenVideoBackground = (id: string) => {
+  if (!/^[\w-]{6,20}$/.test(id)) return; // id из evaluateJavascript — проверяем
+  tabs.openBackground(id);
+  void invoke<unknown>("duo_yt_player", { videoId: id, hl: uiLang })
+    .then((r) => tabs.setTitle(id, titleOfPlayerResponse(r)))
+    .catch(() => {});
 };
 
 // duopulse-237: реплей после onPause-паузы при уходе приложения в фон (Kotlin
