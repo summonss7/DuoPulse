@@ -18,6 +18,7 @@
 pub mod cookies;
 pub mod direct;
 pub mod filedl;
+pub mod integrity;
 pub mod runner;
 pub mod tools;
 
@@ -678,6 +679,8 @@ fn run_media_job(
     // отдельными дорожками), mp3 и диапазонам; m4a целиком обходится без него
     let mut got: Option<Option<String>> = None;
     let mut failure: Option<String> = None;
+    // duopulse-334: файл отдан прямым путём — он уже проверен (direct.rs)
+    let mut verified = false;
     if let Some(media) = page_media.as_ref().filter(|m| !m.streams.is_empty()) {
         if let Err(e) = tools::ensure_ffmpeg(&profile_dir, &mut tools_progress_cb(&app, id)) {
             return fail(format!("докачка ffmpeg: {e}"));
@@ -686,8 +689,19 @@ fn run_media_job(
             return finish_canceled();
         }
         match direct::run_direct_job(&app, id, is_audio, &spec, &profile_dir, media) {
-            Ok(p) => got = Some(Some(p)),
-            Err(e) => failure = Some(e),
+            Ok(p) => {
+                got = Some(Some(p));
+                verified = true;
+            }
+            Err(e) => {
+                // duopulse-334: потери исчерпали попытки — это итог: брак
+                // оставлен, ошибка называет его; запасной путь yt-dlp скачал бы
+                // не серию, а что найдёт на странице (превью, og:video)
+                if integrity::is_loss_error(&e) {
+                    return fail(e);
+                }
+                failure = Some(e);
+            }
         }
         if service.is_canceled(id) {
             return finish_canceled();
@@ -735,7 +749,10 @@ fn run_media_job(
                             return finish_canceled();
                         }
                         match direct::run_direct_job(&app, id, is_audio, &spec, &profile_dir, media) {
-                            Ok(p) => got = Some(Some(p)),
+                            Ok(p) => {
+                                got = Some(Some(p));
+                                verified = true;
+                            }
                             Err(e2) => failure = Some(format!("{e2} (yt-dlp: {e})")),
                         }
                     }
@@ -754,6 +771,15 @@ fn run_media_job(
     }
     let Some(path) = got else {
         return fail(failure.unwrap_or_else(|| "загрузка не удалась".into()));
+    };
+    // duopulse-334: путь yt-dlp — файл мог потерять фрагменты (integrity.rs);
+    // прямой путь проверен внутри direct::run_direct_job
+    let path = match path {
+        Some(p) if !verified => match ensure_intact_ytdlp(&app, id, &mut spec, &profile_dir, p) {
+            Ok(p) => Some(p),
+            Err(e) => return fail(e),
+        },
+        other => other,
     };
     let mode: &'static str = if is_audio { "audio" } else { "video" };
     // 2) duopulse-289: вшивание — вместо «готово» перекодируем видео с .ass
@@ -971,6 +997,54 @@ fn run_ytdlp_job(
         Some(Ok(_)) => Err(diag_tail(&diag)),
         _ => Err("процесс yt-dlp завершился аварийно".into()),
     }
+}
+
+/// duopulse-334: путь yt-dlp — проверка скачанного файла (integrity.rs) и
+/// повтор до integrity::ATTEMPTS раз, пока файл цел (битый перед повтором
+/// сносим — иначе yt-dlp решит «уже скачано»); та же потеря дважды подряд —
+/// свойство источника, принимаем. Ok(путь) — файл принят (в т.ч. у отменённого
+/// задания — различает вызывающий); Err — потери пережили все попытки (файл
+/// последней попытки оставлен) либо повтор упал.
+fn ensure_intact_ytdlp(
+    app: &tauri::AppHandle,
+    id: u64,
+    spec: &mut RunSpec,
+    profile_dir: &std::path::Path,
+    first: String,
+) -> Result<String, String> {
+    let service = app.state::<DownloadService>();
+    let bin = tools::bin_dir(profile_dir);
+    let mut file = first;
+    let mut signature = String::new();
+    for attempt in 1..=integrity::ATTEMPTS {
+        if service.is_canceled(id) {
+            return Ok(file);
+        }
+        let report = integrity::verify(&bin, std::path::Path::new(&file), Vec::new()).unwrap_or_default();
+        let (verdict, sig) = integrity::judge(&report, Some(&signature));
+        signature = sig;
+        if verdict != integrity::Verdict::Broken {
+            return Ok(file);
+        }
+        if attempt >= integrity::ATTEMPTS {
+            return Err(integrity::loss_error(&report.describe(), &file));
+        }
+        service.update(id, |i| {
+            i.percent = 0.0;
+            i.speed.clear();
+            i.eta.clear();
+        });
+        if !integrity::pause_while(|| service.is_canceled(id)) {
+            return Ok(file);
+        }
+        let _ = std::fs::remove_file(&file);
+        match run_ytdlp_job(app, id, spec, profile_dir) {
+            Ok(Some(p)) => file = p,
+            Ok(None) => return Err("повтор после потери фрагмента: файл не найден на диске".into()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(file)
 }
 
 /// Вшивание .ass в скачанное видео (duopulse-289): ffmpeg -vf ass=NAME —

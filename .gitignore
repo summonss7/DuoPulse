@@ -57,6 +57,8 @@ e2e/downloads/page-media-smoke-last-run.json
 e2e/downloads/instagram-embed-last-run.json
 # Рантайм-артефакт стенда параллельных заданий панели «Скачать» (e2e/downloads/parallel-progress-smoke.mjs, duopulse-319)
 e2e/downloads/parallel-progress-smoke-last-run.json
+# Рантайм-артефакт стенда целостности скачанного видео (e2e/downloads/av-sync-smoke.mjs, duopulse-334)
+e2e/downloads/av-sync-smoke-last-run.json
 
 # Рантайм-артефакт cleartext-стенда релиза (e2e/mobile/http-release-smoke.mjs, duopulse-146)
 e2e/mobile/http-release-smoke-last-run.json

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tauri::Manager;
 
+use super::integrity::{self, Verdict};
 use super::runner::{self, RunSpec};
 use super::{emit_progress, free_path, note_diag, sanitize_filename, DownloadProgress, DownloadService};
 use super::tools;
@@ -456,6 +457,9 @@ pub fn run_direct_job(
     let bin = tools::bin_dir(profile_dir);
     let max_height: u32 = spec.quality.trim().parse().unwrap_or(0);
     let mut last_err = String::from("на странице нет адресов видео для скачивания");
+    // duopulse-334: файл последних попыток с потерями — остаётся у
+    // пользователя, итоговая ошибка называет его
+    let mut lost: Option<String> = None;
     for url in media.candidates(max_height, is_audio) {
         if service.is_canceled(id) {
             break;
@@ -487,27 +491,63 @@ pub fn run_direct_job(
             probe: &probe,
             out: &out_str,
         });
-        match run_ffmpeg(app, id, &bin, &args, target_duration(&probe, spec.range)) {
-            Ok(()) => return Ok(out_str),
-            Err(e) => {
-                let _ = std::fs::remove_file(&out); // незаконченный итог не оставляем
-                last_err = e;
+        // duopulse-334: до integrity::ATTEMPTS попыток на адрес. Сбой сегмента
+        // ffmpeg пропускает молча (код 0, в файле дыра — integrity.rs), потому
+        // после успеха файл проверяется и качается снова; та же потеря дважды
+        // подряд — свойство источника, принимаем. Файл пишется по одному пути:
+        // повтор перезаписывает брак, последняя потеря остаётся у пользователя.
+        let mut signature = String::new();
+        for attempt in 1..=integrity::ATTEMPTS {
+            match run_ffmpeg(app, id, &bin, &args, target_duration(&probe, spec.range)) {
+                Ok(markers) => {
+                    if service.is_canceled(id) {
+                        break;
+                    }
+                    let report = integrity::verify(&bin, &out, markers).unwrap_or_default();
+                    let (verdict, sig) = integrity::judge(&report, Some(&signature));
+                    signature = sig;
+                    if verdict != Verdict::Broken {
+                        return Ok(out_str);
+                    }
+                    if attempt >= integrity::ATTEMPTS {
+                        lost = Some(integrity::loss_error(&report.describe(), &out_str));
+                        break;
+                    }
+                    service.update(id, |i| {
+                        i.percent = 0.0;
+                        i.speed.clear();
+                        i.eta.clear();
+                    });
+                    if !integrity::pause_while(|| service.is_canceled(id)) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&out); // незаконченный итог не оставляем
+                    lost = None;
+                    last_err = e;
+                    break;
+                }
             }
         }
     }
-    Err(format!("не удалось скачать видео страницы: {last_err}"))
+    match lost {
+        Some(text) => Err(text),
+        None => Err(format!("не удалось скачать видео страницы: {last_err}")),
+    }
 }
 
 /// Один запуск ffmpeg: stdout — блоки -progress (процент по длительности,
 /// скорость по размеру, ETA по speed), stderr — кольцо диагностики. Отмена —
-/// kill через child-handle задания (download_cancel). Ok — код выхода 0.
+/// kill через child-handle задания (download_cancel). Ok — код выхода 0 и
+/// маркеры потери сегментов из stderr (duopulse-334, integrity::loss_marker).
 fn run_ffmpeg(
     app: &tauri::AppHandle,
     id: u64,
     bin: &Path,
     args: &[String],
     duration: Option<f64>,
-) -> Result<(), String> {
+) -> Result<Vec<&'static str>, String> {
     let service = app.state::<DownloadService>();
     let mut cmd = std::process::Command::new(bin.join("ffmpeg.exe"));
     cmd.args(args)
@@ -522,6 +562,7 @@ fn run_ffmpeg(
     service.set_child_handle(id, Arc::clone(&child_ref));
 
     let diag: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let markers: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let mut readers = Vec::new();
     if let Some(out) = stdout {
         let app2 = app.clone();
@@ -585,9 +626,18 @@ fn run_ffmpeg(
     }
     if let Some(err) = stderr {
         let diag2 = Arc::clone(&diag);
+        let markers2 = Arc::clone(&markers);
         readers.push(std::thread::spawn(move || {
             for line in std::io::BufReader::new(err).lines().map_while(|l| l.ok()) {
                 note_diag(&diag2, &line);
+                // duopulse-334: маркеры потери — кольцо диагностики их
+                // затирает, копим отдельно (повторы не нужны)
+                if let Some(m) = integrity::loss_marker(&line) {
+                    let mut ms = markers2.lock().expect("download: лок не отравлен");
+                    if !ms.contains(&m) {
+                        ms.push(m);
+                    }
+                }
             }
         }));
     }
@@ -600,7 +650,7 @@ fn run_ffmpeg(
         .as_mut()
         .map(std::process::Child::wait);
     match status {
-        Some(Ok(st)) if st.success() => Ok(()),
+        Some(Ok(st)) if st.success() => Ok(markers.lock().expect("download: лок не отравлен").clone()),
         Some(Ok(_)) => {
             let tail = diag_text(&diag);
             Err(if tail.is_empty() {

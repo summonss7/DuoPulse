@@ -133,6 +133,17 @@ pub fn build_args(spec: &RunSpec) -> Vec<String> {
     a.push("--print".into());
     a.push(PATH_PRINT_JSON.into());
     a.push("--no-mtime".into());
+    // duopulse-334: недоступный фрагмент — ошибка, а не молчаливый пропуск
+    // (дыра в файле = заморозка и рассинхрон звука); попытки — с нарастающей
+    // паузой (CDN при параллельных загрузках режет на секунды, мгновенные
+    // попытки по умолчанию сгорают за долю секунды). Тип у --retry-sleep
+    // обязателен НЕ для всех: форма «fragment:exp=…» в yt-dlp 2026.10 на
+    // повторы фрагментов не действует (стенд av-sync-smoke), «exp=…» — действует
+    a.push("--abort-on-unavailable-fragments".into());
+    a.push("--fragment-retries".into());
+    a.push("10".into());
+    a.push("--retry-sleep".into());
+    a.push("exp=1:8".into());
     // duopulse-150: чистим поля имени до подстановки шаблона
     for (re, repl) in clean_name_rules() {
         a.push("--replace-in-metadata".into());
