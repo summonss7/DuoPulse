@@ -27,6 +27,20 @@
 // Цель CDP инкогнито-вкладки по порту отладки недоступна — фаза инкогнито читает
 // отчёт заголовком вкладки (document.title открывшей страницы → tabs.list).
 //
+// duopulse-337 (+4, 19–19d без 19b): первый запрос ВКЛАДКИ. Вкладка с адресом сайта
+// создавалась сразу с адресом — навигация стартует раньше обработчиков Core
+// (with_webview — сообщение в главный поток), первый запрос уходил с
+// идентичностью WebView2 (UA с Edg/, бренды WebView2 в sec-ch-ua), тогда как
+// popup-окно (webview на about:blank, обработчики до навигации) несёт Chrome.
+// Теперь вкладка (в т.ч. инкогнито с адресом, ленивая, фоновая, app-окно)
+// рождается на about:blank и уходит на адрес из замыкания после обработчиков;
+// родовой about:blank не трогает запись вкладки (адрес, документ, история).
+// Проверки по httpLog стенда (первый запрос /opener.html стартовой вкладки —
+// она ленивая, путь materialize; все документы
+// стенда) и по снимкам tabs:updated «медленной» новой вкладки (адрес в баре
+// всегда целевой — about:blank не мелькает). A/B: DUOPULSE_DEFERRED_START=0 —
+// прежний старт, 19/19d краснеют (19b — инкогнито-вкладка с адресом —
+// появляется вместе с инкогнито-фазой E стенда).
 // Запуск:  node e2e/popups/popup-window.mjs [путь-к-duopulse.exe]
 // Результат: e2e/popups/popup-window-last-run.json (gitignore, рантайм).
 // Скриншот popup-окна — %TEMP%/duopulse-322-popup.png.
@@ -156,12 +170,26 @@ const server = http.createServer((req, res) => {
   // заголовки идентичности запроса (UA-строка и client hints) — диагностика
   // «Chrome снаружи, Edge WebView2 в sec-ch-ua»
   httpLog.push({ url: u.pathname + u.search, ua: req.headers["user-agent"] ?? null, ch: req.headers["sec-ch-ua"] ?? null });
-  const page = u.pathname === "/opener.html" ? OPENER_HTML : u.pathname === "/popup.html" ? POPUP_HTML : null;
+  // duopulse-337: «медленный» документ — новая вкладка полторы секунды стоит
+  // без ContentLoading: родовой about:blank отложенного старта успел бы
+  // попасть в снимки tabs:updated (проверка 19a)
+  const page =
+    u.pathname === "/opener.html"
+      ? OPENER_HTML
+      : u.pathname === "/popup.html"
+        ? POPUP_HTML
+        : u.pathname === "/slow.html"
+          ? "<!doctype html><html><head><meta charset='utf-8'><title>DP337 slow</title></head><body><h1>slow</h1></body></html>"
+          : null;
   if (!page) {
     res.writeHead(404);
     return res.end("no");
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  if (u.pathname === "/slow.html") {
+    setTimeout(() => res.end(page), 1500);
+    return;
+  }
   res.end(page);
 });
 
@@ -580,6 +608,71 @@ try {
     );
     check("17. родной window.close() (мимо шима) закрывает окно", closedNative === true, `closed=${closedNative}`);
     await closePopups(ui);
+  });
+
+  // --- фаза G: первый запрос ВКЛАДКИ — Chrome-идентичность (duopulse-337) ---------
+  // До правки вкладка с адресом создавалась сразу с адресом: навигация обгоняла
+  // обработчики Core (with_webview — сообщение в главный поток), и первый
+  // запрос уходил с идентичностью WebView2. Теперь webview рождается на
+  // about:blank, навигация идёт из замыкания ПОСЛЕ обработчиков (как popup).
+  // A/B: DUOPULSE_DEFERRED_START=0 — прежний старт, 19/19b/19d краснеют.
+  await phase("19. первый запрос вкладки", async () => {
+    const chrome = (r) => !!r && !/Edg\//.test(r.ua ?? "Edg/") && /Google Chrome/.test(r.ch ?? "");
+    const show = (r) => `запрос: ${(r?.ua ?? "").slice(-26)} | ${(r?.ch ?? "").slice(0, 70)}`;
+    // стартовая вкладка стенда — ленивая первая вкладка (путь materialize →
+    // spawn_webview): её первый запрос — /opener.html
+    const startReq = httpLog.find((h) => h.url.startsWith("/opener.html"));
+    check(
+      "19. duopulse-337: первый запрос стартовой вкладки — UA без Edg/, sec-ch-ua с брендами Google Chrome",
+      chrome(startReq),
+      show(startReq),
+    );
+    // Родовой about:blank не мелькает в баре: снимки tabs:updated новой
+    // «медленной» вкладки за время до ContentLoading — адрес всегда целевой
+    const listening = await ui.evalIn(`(() => {
+      window.__dp337 = [];
+      const cb = window.__TAURI_INTERNALS__.transformCallback((ev) => {
+        for (const t of (ev?.payload?.tabs || [])) window.__dp337.push(t.id + ' ' + t.url + ' | ' + (t.title ?? ''));
+      });
+      return window.__TAURI_INTERNALS__.invoke('plugin:event|listen', { event: 'tabs:updated', target: { kind: 'Any' }, handler: cb }).then(() => 'ok', (e) => 'err:' + e);
+    })()`);
+    const slowUrl = `${base}/slow.html?r=${Date.now()}`;
+    const opened = await ui.evalIn(
+      `window.__duopulse.tabs.open({ url: ${JSON.stringify(slowUrl)} }).then(() => 'ok', (e) => 'err:' + e)`,
+    );
+    const slowRow = await waitFor(
+      async () => (await tabRows(ui)).find((r) => r.includes("/slow.html") && r.includes("DP337 slow")) ?? null,
+      15000,
+    );
+    const seenRaw = await ui.evalIn("JSON.stringify(window.__dp337)");
+    const seen = typeof seenRaw === "string" && !seenRaw.startsWith("EXC") ? JSON.parse(seenRaw) : [];
+    const slowId = slowRow ? slowRow.split(" ")[0] : "";
+    const slowSeen = seen.filter((r) => r.startsWith(`${slowId} `));
+    const slowUrls = slowSeen.map((r) => r.slice(slowId.length + 1).split(" | ")[0]);
+    check(
+      "19c. duopulse-337: новая вкладка с адресом загружается (tabs.open, «медленный» документ)",
+      listening === "ok" && opened === "ok" && !!slowRow && slowUrls.includes(slowUrl),
+      `listen=${listening} open=${opened} строка=${slowRow ?? "нет"} снимков вкладки=${slowUrls.length}`,
+    );
+    check(
+      "19a. duopulse-337: about:blank не мелькает в таб-баре — во всех снимках tabs:updated адрес новой вкладки целевой",
+      slowUrls.length > 0 && slowUrls.every((u) => u === slowUrl) && !seen.some((r) => / about:blank/.test(r)),
+      `снимков ${seen.length}, новой вкладки ${slowUrls.length}, адреса: ${[...new Set(slowUrls)].join(" ; ") || "?"}`,
+    );
+    if (slowId) {
+      await ui.evalIn(`window.__duopulse.tabs.close({ id: ${JSON.stringify(slowId)} }).then(() => 'ok', () => 'err')`);
+    }
+    // Все документы стенда из webview (отличаем от самофетча Core: проба
+    // фавикона favicon.rs ходит ureq с UA Chrome/134 и без client hints —
+    // запросы webview несут sec-ch-ua): стартовая, инкогнито, фоновые вкладки
+    // (target=_blank, window.open без фич), новая вкладка; popup-окна — те же
+    const docs = httpLog.filter((h) => /^\/(opener|popup|slow)\.html/.test(h.url) && h.ch);
+    const bad = docs.filter((h) => !chrome(h));
+    check(
+      `19d. duopulse-337: все запросы документов стенда из webview (${docs.length}) — Chrome-идентичность (UA без Edg/, бренды Google Chrome)`,
+      docs.length > 0 && bad.length === 0,
+      bad.length ? bad.slice(0, 3).map((h) => `${h.url.slice(0, 44)}: ${show(h)}`).join(" ; ") : "нарушений нет",
+    );
   });
 
   check(

@@ -86,6 +86,24 @@ pub(crate) fn clean_incognito_data() {
     let _ = std::fs::remove_dir_all(incognito_data_dir());
 }
 
+/// Навигация контроллера WebView2 на адрес отложенного старта (duopulse-337):
+/// core.Navigate ПОСЛЕ установленных обработчиков вкладки, на главном потоке
+/// (замыкание with_webview) — первый запрос уходит с Chrome-идентичностью.
+pub(crate) unsafe fn navigate_core(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    url: &str,
+) {
+    use windows_core::HSTRING;
+
+    let Ok(core) = controller.CoreWebView2() else {
+        eprintln!("tabs: отложенный старт — CoreWebView2 недоступен, вкладка стоит на about:blank");
+        return;
+    };
+    if let Err(e) = core.Navigate(&HSTRING::from(url)) {
+        eprintln!("tabs: отложенный старт — навигация на «{url}»: {e}");
+    }
+}
+
 /// Стартовая страница: первый таб и новые вкладки (кнопка «+», tabs.open без
 /// url) — фирменная «Новая вкладка» (задача 1.5, гайд 06 §7). DUOPULSE_START_URL
 /// переопределяет для e2e-стендов.
@@ -204,6 +222,12 @@ struct TabEntry {
     /// DuoPulse оставал мёртвый about:blank (duopulse-284) — теперь попап
     /// без документа закрывается по старту загрузки (note_popup_download).
     popup: bool,
+    /// Отложенный старт (duopulse-337): webview родился на about:blank, адрес
+    /// записи — цель навигации, которая пойдёт ПОСЛЕ установки обработчиков
+    /// Core (Chrome-идентичность первого запроса). Пока флаг стоит, родовой
+    /// about:blank не трогает запись (адрес, документ, история); снимает
+    /// первый настоящий документ (skip_birth_blank).
+    start_pending: bool,
 }
 
 impl TabEntry {
@@ -217,6 +241,25 @@ impl TabEntry {
             sleeping: self.sleeping,
             incognito: self.incognito,
         }
+    }
+
+    /// Событие загрузки документа при отложенном старте (duopulse-337):
+    /// true — документ родовой (about:blank webview до навигации на адрес
+    /// записи), запись не трогаем: адрес вкладки остаётся целью (омнибокс,
+    /// таб-бар, сессия, источник правил блокировщика), has_document — false
+    /// (падение первой настоящей навигации всё ещё показывает страницу
+    /// ошибки, попап без документа закрывается по старту загрузки). Первый
+    /// настоящий документ снимает флаг; обычная навигация на about:blank
+    /// записывается как прежде.
+    fn skip_birth_blank(&mut self, url: &Url) -> bool {
+        if !self.start_pending {
+            return false;
+        }
+        if url.scheme() == "about" {
+            return true;
+        }
+        self.start_pending = false;
+        false
     }
 }
 
@@ -366,6 +409,7 @@ impl TabManager {
             last_active_ms: now_ms(),
             incognito: false,
             popup: false,
+            start_pending: false,
         });
         // push_lazy_entry вызывается и поверх восстановленной сессии —
         // активна всегда новая (последняя) запись
@@ -434,6 +478,7 @@ impl TabManager {
                 last_active_ms: now_ms(),
                 incognito: false, // сессия инкогнито-вкладок не сохраняется
                 popup: false, // попапы в session.json не попадают (дуо-088: фон)
+                start_pending: false, // webview ещё нет — ставит spawn_webview
             });
         }
         // session::load зажимает active в границы; None там не бывает
@@ -1074,6 +1119,7 @@ impl TabManager {
                     last_active_ms: now_ms(),
                     incognito,
                     popup,
+                    start_pending: false, // ставит spawn_webview (отложенный старт)
                 },
             );
             // Фоновое открытие (карточка duopulse-088): активной остаётся
@@ -1120,15 +1166,55 @@ impl TabManager {
         let window = app
             .get_window("main")
             .ok_or_else(|| "окно main не найдено".to_string())?;
+        // Отложенный старт (duopulse-337): вкладка с адресом сайта рождается на
+        // about:blank, как popup-окно (popup::open), а на адрес её ведёт
+        // замыкание with_webview — ПОСЛЕ установленных обработчиков. Старт
+        // сразу с адреса (WebviewUrl::External) гнал первый запрос раньше
+        // обработчиков — с идентичностью WebView2 (UA с Edg/, бренды WebView2
+        // в sec-ch-ua); при защите от ботов первый запрос решающий (хаб Дії,
+        // duopulse-259). Попутно адрес записи остаётся источником правил
+        // блокировщика для первого запроса. Флаг записи — до создания webview:
+        // родовые события about:blank придут на главный поток раньше замыкания.
+        let deferred = deferred_start(url, internal);
+        if deferred {
+            self.state
+                .lock()
+                .expect("tabs: лок не отравлен")
+                .tabs
+                .iter_mut()
+                .find(|t| t.id == id)
+                .map(|entry| entry.start_pending = true);
+        }
+        let blank = WebviewUrl::External(Url::parse("about:blank").expect("about:blank — валидный URL"));
         let builder = if incognito {
-            build_tab_webview(app, id, WebviewUrl::App("index.html".into()), true, false)
+            build_tab_webview(
+                app,
+                id,
+                if deferred {
+                    blank
+                } else {
+                    WebviewUrl::App("index.html".into())
+                },
+                true,
+                false,
+            )
                 // маркер для e2e/страницы инкогнито (роутер — по метке webview);
                 // сам маркер — первым скриптом внутри build_tab_webview
                 .data_directory(incognito_data_dir())
         } else if internal {
             build_page_webview(id)
         } else {
-            build_tab_webview(app, id, WebviewUrl::External(url.clone()), false, false)
+            build_tab_webview(
+                app,
+                id,
+                if deferred {
+                    blank
+                } else {
+                    WebviewUrl::External(url.clone())
+                },
+                false,
+                false,
+            )
         };
         // Новый webview встанет выше панели по композитору (порядок создания,
         // спайк 086) — панель закрываем заранее (duopulse-090).
@@ -1143,7 +1229,8 @@ impl TabManager {
         // ссылки из приватных вкладок): среда назначается только при создании,
         // поэтому webview стартует с UI-бандла — сразу уводим его на адрес;
         // внутренние страницы (duopulse://incognito) живут в самом бандле.
-        if incognito && !internal {
+        // Адрес сайта (http/https) — отложенным стартом, в замыкании ниже.
+        if incognito && !internal && !deferred {
             webview
                 .navigate(url.clone())
                 .map_err(|e| format!("navigate инкогнито-вкладки: {e}"))?;
@@ -1154,9 +1241,20 @@ impl TabManager {
         // см. main.rs (вкладка передаётся по id: её URL — источник запросов).
         let app_for_handlers = app.clone();
         let id_for_handlers = id.to_string();
+        // Навигация отложенного старта — в том же замыкании, ПОСЛЕ обработчиков
+        // (как popup::open): с потока команды with_webview — сообщение в
+        // главный поток, оно исполняется позже создания webview; навигация
+        // рядом с созданием ушла бы вперёд обработчиков (гонка duopulse-337).
+        let start_url = deferred.then(|| url.to_string());
         webview
             .with_webview(move |wv| unsafe {
-                crate::install_content_handlers(wv, &app_for_handlers, &id_for_handlers)
+                // Контроллер достаём до передачи wv дальше (install берёт его
+                // по значению).
+                let controller = wv.controller();
+                crate::install_content_handlers(wv, &app_for_handlers, &id_for_handlers);
+                if let Some(start) = start_url.as_deref() {
+                    navigate_core(&controller, start);
+                }
             })
             .map_err(|e| format!("установка обработчиков вкладки: {e}"))?;
         Ok(())
@@ -1299,6 +1397,12 @@ impl TabManager {
         let Some(entry) = st.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
+        // Родовой about:blank отложенного старта (duopulse-337): запись не
+        // трогаем (TabEntry::skip_birth_blank) — адрес, документ, история
+        // принадлежат настоящему документу.
+        if entry.skip_birth_blank(url) {
+            return;
+        }
         let record_visit = matches!(event, PageLoadEvent::Finished)
             && matches!(url.scheme(), "http" | "https")
             && !entry.incognito // инкогнито: без визитов истории (duopulse-096)
@@ -1363,6 +1467,11 @@ impl TabManager {
         let Some(entry) = st.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
+        // Отложенный старт (duopulse-337): заголовок родового about:blank
+        // (пустой) не пишем в запись и не подтягиваем им визит истории цели.
+        if entry.start_pending {
+            return;
+        }
         if entry.title.as_deref() == Some(title.as_str()) {
             return;
         }
@@ -1468,6 +1577,7 @@ impl TabManager {
             entry.loading = false;
             entry.sleeping = false;
             entry.media_playing = false;
+            entry.start_pending = false; // страница ошибки — App-бандл, не отложенный старт
             entry.last_active_ms = now_ms();
             new_id
         };
@@ -1731,6 +1841,19 @@ fn is_app_origin(app: &AppHandle, url: &Url) -> bool {
         .unwrap_or(false)
 }
 
+/// Отложенный старт webview вкладки (duopulse-337) — только внешние адреса
+/// сайтов: внутренние страницы грузят App-бандл (обработчики его не
+/// обгоняют — сетевых запросов нет), прочие схемы (file://, about:) запросов
+/// с заголовками идентичности не несут — стартуют как прежде. Выключатель
+/// стендов (A/B, паттерн chrome_identity_enabled): DUOPULSE_DEFERRED_START=0 —
+/// прежний старт сразу с адреса.
+pub(crate) fn deferred_start(url: &Url, internal: bool) -> bool {
+    let enabled = !std::env::var("DUOPULSE_DEFERRED_START")
+        .map(|v| v == "0")
+        .unwrap_or(false);
+    enabled && !internal && matches!(url.scheme(), "http" | "https")
+}
+
 /// Общая машинерия контентного webview (duopulse-322 вынесена из
 /// build_tab_webview): инициализационные скрипты (язык UI, бейдж M0, горячие
 /// клавиши, SPA-трекер, монитор медиа, косметика блокировщика, дефолты
@@ -1980,8 +2103,44 @@ mod tests {
             last_active_ms: 0,
             incognito,
             popup: false,
+            start_pending: false,
         }
     }
+
+    /// Родовой about:blank отложенного старта (duopulse-337): запись вкладки
+    /// не трогает, флаг снимает первый настоящий документ; вне отложенного
+    /// старта about:blank — обычная навигация. Отложенный старт — только
+    /// внешние адреса сайтов.
+    #[test]
+    fn birth_blank_keeps_entry_until_first_document() {
+        let blank = Url::parse("about:blank").unwrap();
+        let site = Url::parse("https://example.example/").unwrap();
+        let mut tab = entry("https://example.example/", false);
+        assert!(
+            !tab.skip_birth_blank(&blank),
+            "без отложенного старта about:blank — обычный документ"
+        );
+        assert!(deferred_start(&site, false), "адрес сайта — отложенный старт");
+        assert!(!deferred_start(&site, true), "внутренняя страница — App-бандл");
+        assert!(
+            !deferred_start(&Url::parse("file:///C:/video.mp4").unwrap(), false),
+            "file:// запросов с заголовками идентичности не несёт"
+        );
+        assert!(!deferred_start(&blank, false), "about:blank сам по себе — цель вкладки");
+        tab.start_pending = true;
+        assert!(tab.skip_birth_blank(&blank), "Started родового about:blank — мимо записи");
+        assert!(tab.skip_birth_blank(&blank), "Finished родового about:blank — мимо записи");
+        assert_eq!(tab.url, "https://example.example/", "адрес вкладки — цель, не about:blank");
+        assert!(!tab.has_document, "родовой документ документом вкладки не считается");
+        assert!(tab.start_pending, "флаг держится до настоящего документа");
+        assert!(!tab.skip_birth_blank(&site), "первый настоящий документ — обычная запись");
+        assert!(!tab.start_pending, "флаг снят");
+        assert!(
+            !tab.skip_birth_blank(&blank),
+            "после первого документа about:blank — обычная навигация"
+        );
+    }
+
 
     /// Проекция сессии (карточка duopulse-096): инкогнито-вкладки не
     /// сохраняются, активная инкогнито переносится на ближайшую обычную

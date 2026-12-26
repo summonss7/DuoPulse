@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WindowEvent};
 
 /// Метка окна/webview приложения: `app-<id>` — окно и его единственный
 /// webview делят метку (как main), TabManager::on_title узнаёт свои по ней.
@@ -253,14 +253,25 @@ impl AppWindows {
         // AppWindows), аргументы окружения старта. app_mode=true — маркер
         // __DUOPULSE_APP__ первым скриптом: бандл поднимает кнопку «⋮»
         // меню приложения и Ctrl-зум (duopulse-255).
-        let builder =
-            crate::tabs::build_tab_webview(app, &label, WebviewUrl::External(url), false, true);
+        // Отложенный старт (duopulse-337): webview рождается на about:blank, на
+        // адрес приложения его ведёт замыкание with_webview ПОСЛЕ обработчиков —
+        // первый запрос с Chrome-идентичностью (та же схема, что у вкладок
+        // tabs::spawn_webview и popup::open). Родовой about:blank адрес окна
+        // не подменяет (AppWindows::note_url).
+        let deferred = crate::tabs::deferred_start(&url, false);
+        let start = WebviewUrl::External(if deferred {
+            Url::parse("about:blank").expect("about:blank — валидный URL")
+        } else {
+            url.clone()
+        });
+        let builder = crate::tabs::build_tab_webview(app, &label, start, false, true);
         let webview = window
             .add_child(builder, LogicalPosition::new(0.0, 0.0), logical_size(&window))
             .map_err(|e| format!("создание webview приложения: {e}"))?;
         let app_handlers = app.clone();
         let label_handlers = label.clone();
         let zoom_pct = app.state::<crate::webapps::appstate::AppStateStore>().zoom_pct(&id);
+        let start_url = deferred.then(|| url.to_string());
         webview
             .with_webview(move |wv| unsafe {
                 // Контроллер достаём до передачи wv дальше (install берёт
@@ -270,6 +281,9 @@ impl AppWindows {
                 // Масштаб приложения до загрузки контента (SetZoomFactor —
                 // контроллер WebView2, вся площадь окна)
                 let _ = controller.SetZoomFactor(zoom_pct as f64 / 100.0);
+                if let Some(start) = start_url.as_deref() {
+                    crate::tabs::navigate_core(&controller, start);
+                }
             })
             .map_err(|e| format!("обработчики окна приложения: {e}"))?;
         Ok(())
@@ -297,6 +311,11 @@ impl AppWindows {
     pub fn note_url(&self, label: &str, url: &str) -> bool {
         if self.id_of(label).is_none() {
             return false;
+        }
+        // Родовой about:blank отложенного старта (duopulse-337): адресом окна
+        // остаётся цель навигации («Скопировать ссылку», «Открыть в DuoPulse»).
+        if url.starts_with("about:") {
+            return true;
         }
         self.urls
             .lock()

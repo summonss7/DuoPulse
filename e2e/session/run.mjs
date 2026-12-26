@@ -30,6 +30,8 @@ const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const EXE = process.argv[2] || path.join(ROOT, "src-tauri", "target", "debug", "duopulse.exe");
 const CDP_PORT = 9226;
 // env-переопределение: 8899 на машине автора занят сервисом Aila (как E2E_PROXY_A_PORT)
+// или попадает в запретный диапазон портов Windows (listen EACCES — см. граблю
+// e2e: excludedportrange); на машине с живым DuoPulse нужны switches в launch
 const HTTP_PORT = Number(process.env.E2E_SESSION_PORT || 8899);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -140,6 +142,12 @@ const launch = (profile, extraEnv = {}) =>
       APPDATA: profile,
       WEBVIEW2_USER_DATA_FOLDER: path.join(profile, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      // CDP-порт — через DUOPULSE_CDP_PORT (WebView2 игнорирует
+      // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS), и мьютекс single-instance —
+      // мимо: рядом с установленным DuoPulse debug-exe молча гаснул с code=0
+      // «до готовности хрома» (грабля duopulse-163; поймано прогоном duopulse-337)
+      DUOPULSE_CDP_PORT: String(CDP_PORT),
+      DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
       DUOPULSE_ADBLOCK_LISTS: "", // без списков: стенду не нужна сеть (задача 2.1)
       ...extraEnv,
     },
@@ -309,6 +317,13 @@ try {
         session.tabs[0].url.startsWith("duopulse://newtab") &&
         session.tabs[3].title === "Страница 3",
       JSON.stringify({ tabs: session.tabs.length, active: session.active, t3: session.tabs[3] }),
+    );
+    // duopulse-337: вкладки с адресом сайта рождаются на about:blank (обработчики
+    // Core — до навигации): родовой документ не должен попадать в сессию
+    check(
+      "duopulse-337: родовой about:blank отложенного старта в session.json не попадает",
+      session.tabs.every((t) => !/^about:/.test(t.url)),
+      JSON.stringify(session.tabs.map((t) => t.url)),
     );
 
     // (2) путь выхода: удаляем сессию при живом приложении, закрываем окно
