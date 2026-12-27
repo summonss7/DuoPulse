@@ -422,12 +422,25 @@ try {
   await sleep(800);
   const eighth = await pickFirst();
   const c8 = await overlayConn();
-  const focused = c8 ? await c8.evalJs(`(() => {
+  // duopulse-346: в отказ идёт диагностика фокуса (элемент, tabindex, activeElement,
+  // hasFocus) и окно фокуса Android — прежнее «фокус=false» ничего не объясняло
+  const f8 = c8 ? await c8.evalJs(`(() => {
     const a = document.querySelector("[data-dp236] [role='button']");
-    if (!a) return false;
+    if (!a) return { el: false };
     a.scrollIntoView({ block: 'center' }); a.focus();
-    return document.activeElement === a && document.hasFocus();
-  })()`).catch(() => false) : false;
+    const ae = document.activeElement;
+    return { el: true, tab: a.getAttribute("tabindex"), active: ae === a, hasFocus: document.hasFocus(),
+      ae: ae ? ae.tagName + (ae.id ? "#" + ae.id : "") : null, vis: document.visibilityState };
+  })()`).catch((e) => ({ err: String(e.message).slice(0, 60) })) : null;
+  const focused = !!(f8 && f8.el && f8.active && f8.hasFocus);
+  let focusWin8 = "";
+  if (!focused) {
+    try {
+      const w = adb("shell", "dumpsys", "window");
+      focusWin8 = String(w).split("\n").filter((l) => /mCurrentFocus|mFocusedApp/.test(l))
+        .map((l) => l.trim()).join(" | ").slice(0, 220);
+    } catch { /* справочно */ }
+  }
   if (c8) c8.close();
   if (s8 && s8.yt > 0 && eighth && focused) {
     await sleep(600);
@@ -437,7 +450,8 @@ try {
     shot("enter");
     check(NAME8, openedOnce(p8, before8, eighth.id) && !(await overlayWv()), `calls=${JSON.stringify(p8.calls)}`);
   } else {
-    check(NAME8, false, `s8=${s8 ? `YouTube ${s8.yt}` : "нет"} | результат=${JSON.stringify(eighth)} | фокус=${focused}`);
+    check(NAME8, false, `s8=${s8 ? `YouTube ${s8.yt}` : "нет"} | результат=${JSON.stringify(eighth)}` +
+      ` | фокус=${JSON.stringify(f8)} | окно=${focusWin8}`);
   }
   await backToOverlay();
 

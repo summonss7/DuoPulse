@@ -364,8 +364,8 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
 - `e2e/audit/user-walk-mobile.mjs` — то же для мобильной ветки (этап 3/4 duopulse-321):
   debug-APK (новейший по времени) + CDP 9223 + сервер хоста 10.0.2.2:8986; листы старта
   (крюки __duopulseShow* и DOM-кнопки #mMenu/#mSettingsOpen/#mTabsBtn), инкогнито, web-оверлей
-  (screencap — нативная шапка), проба IPC из кросс-доменного iframe UI-webview
-  (withGlobalTauri; отчёт страницы — POST на стенд), память (dumpsys meminfo, 4 цикла
+  (screencap — нативная шапка; лист вкладок и «⋮» оверлея — нативными иконками шапки по content-desc и классу android.view.View дампа uiautomator: хук __duopulseShowTabs открывает лист в UI-webview ПОД оверлеем невидимым, а «назад» затем закрывает сам оверлей — duopulse-346), проба IPC из кросс-доменного iframe UI-webview
+  (withGlobalTauri; отчёт страницы — POST на стенд + postMessage родителю, вывод verdict — duopulse-346), память (dumpsys meminfo, 4 цикла
   «6 оверлеев → Закрыть все»), logcat без крашей. Результат —
   e2e/audit/user-walk-mobile-last-run.json (gitignore).
 - `e2e/popups/popup-window.mjs` — стенд POPUP-ОКОН (карточка duopulse-322, жалоба

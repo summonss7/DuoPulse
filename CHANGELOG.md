@@ -11193,3 +11193,53 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
   - Релизы 2.0.26: десктоп `npm run release` — builds/duopulse_2.0.26_release/ (DuoPulse_2.0.26_x64-setup.exe + .sig, latest.json, latest-canary.json), GitHub Pages stable/canary (duopulse-updates ad59183 → перепубликация 8ed8b6a), хаб «Скачать» Aila; локальная копия C:\DuoPulse не обновлена — EBUSY (работает DuoPulse хозяина): докатить `npm run release -- --deploy-local` (либо автоапдейтер). Android: scripts/android-build.sh release — builds/duopulse_2.0.26_android_release/DuoPulse-2.0.26-android-release.apk (38,7 МБ, подписан), канал обновлений Aila и хаб «Скачать»; закрывающая node scripts/release.mjs --publish-only — объединение платформ, полный набор 5 ассетов канала.
   - Копия проекта перед правкой: backups/backup_2026-12-26_22-10-41 (backup.bat).
 - Коммит: 3aec93a fix(tabs,webapps): duopulse-337 — первый запрос вкладки с Chrome-идентичностью, версия 2.0.26; отчётный — docs (карточка done, CHANGELOG, карточка duopulse-339).
+## 27.12.2026 07:10 — duopulse-346: комплексная проверка 2.0.26 — этап 3/4 (мобильная версия): пользовательский проход, дизайн, память, регрессионные e2e-стенды — светлые иконки статус-бара Android, оживление стендов
+- Время: начало 27.12.2026 04:37, окончание 27.12.2026 07:10 (этап 3/4 цепочки duopulse-321, карточка duopulse-346).
+- Продукт (находка прохода, несерьёзная — исправлено): иконки статус-бара Android тёмные на тёмном фоне
+  приложения (часы, сеть, батарея почти не видны). Причина — MainActivity.kt звал enableEdgeToEdge() без
+  аргументов: вид системных панелей выбирался по системному «дню/ночи», а интерфейс всегда тёмный. Фикс —
+  SystemBarStyle.dark(TRANSPARENT) для обеих панелей. Проверка — пиксельный замер верхних 100 px старта
+  debug-APK 2.0.26: до maxLum=27 (светлых пикселей 0) → после maxLum=255 (1164 светлых, avgBright 233).
+- Пользовательский проход (стенд e2e/audit/user-walk-mobile.mjs, debug-APK на эмуляторе duopulse-e2e): старт,
+  меню «⋮», лист настроек (целиком), закладки, VPN, диагностика, история, лист вкладок, инкогнито,
+  web-оверлей (+ лист вкладок и «⋮» оверлея нативными иконками шапки). Ошибок фаз 0, ошибок консоли 0,
+  крашей в logcat нет; lint: безымянных кнопок нет, переполнения по X нет. Память: 4 цикла «6 оверлеев →
+  Закрыть все» — PSS 242 → 251 МБ (циклы 257/250, 257/252, 258/251, 257/252), без роста. Проба IPC: чужой
+  iframe в UI-webview onload даёт, но скрипт не исполняет (внедрение блокируется) — вывод записан вердиктом.
+- Дизайн: «обрезанный» статус VPN в листе — многоточие однострочного статуса (смысл дублируется строкой
+  «профилей нет — импортируйте .conf») — не дефект; цели касания иконок-кнопок листов 26–34 px и кнопки
+  строки папки 20 px — предложение, карточка duopulse-348.
+- Регрессионные стенды мобильной ветки (30 + повторы): зелёные — star-picker 24/24, incognito-overlay 17/17,
+  web-tabs 56/56, vpn-ui 19/19, vpn-route 20/20, vpn-core 24/24, docs 14/14, pass-capture 22/22,
+  applink 17/17, webapps-install 29/29, image-open 32/32, canvas-default 31/31, favicon-refresh 10/10,
+  ad-learn 11/11, page-translate 23/23, duo-default 12/12, yt-mobile-force 23/23, google-signin 11/11,
+  rotate-fullscreen 13/13, background-audio 35/35, header-live 10/10, instagram 27/27,
+  settings-menu 26/27 (1 SKIP), mobile-adblock 17/17, bookmarks/mobile 43/43, asr-local 32/32,
+  asr-cloud 19/19, video-release 19/19. Красные: google-video 11/12 (проверка 8 — продукт,
+  карточка duopulse-349), http-release 3/5 (клавиатура эмулятора превращает набранный «http» в «Https» —
+  среда + полировка омнибокса, карточка duopulse-350).
+- Классификация падений. Продукт: иконки статус-бара (исправлено); web-оверлей не получает фокус окна при
+  показе и не берёт его от свайпа — тап передаёт (пробник: hasFocus false → свайп false → тап true),
+  клавиатура/D-pad в оверлее работают только после тапа → duopulse-349. Стенд: header-live (путь APK зашит
+  на 0.1.99 → новейший debug-артефакт), settings-menu (не завершался после итогога → process.exit; был
+  rc=124 при 26 ok), instagram (ENOBUFS в spawnSync adb → maxBuffer), video-release (путь APK 0.1.64 →
+  новейший release), mobile-adblock (цель CDP ждала m.youtube.com, а с duopulse-210 адрес уходит на www.),
+  bookmarks/mobile (синтетическая тяга на чип — флак, живым пальцем стабильно зелёный; диагностика в
+  отказ), google-video (диагностика фокуса и окно фокуса Android в отказ), «запускающие» стенды
+  (bookmarks/mobile, rotate-fullscreen, background-audio, adblock/mobile-adblock, header-live) без
+  поднятого приложения и форварда CDP падают на pidof/fetch — в прогоне нужен «запускающий» режим;
+  user-walk-mobile — лист вкладок оверлея открывался хуком невидимым под оверлеем (фаза «⋮» падала).
+  Среда: сеть эмулятора отвалилась к концу первого прогона (http-release ERR_NAME_NOT_RESOLVED на
+  example.com — после airplane-фаз ASR-стендов), asr-cloud/asr-local в первом прогоне («Failed to fetch» /
+  «HTTP 403» / «YouTube не отвечает» — на повторе 19/19 и 32/32, код ASР не менялся с 26.11); %TEMP%\duopulse-321
+  (логи и скриншоты прогонов, job-скрипты) вычищен ночной чисткой в 06:20 — свидетельства остались в
+  *-last-run.json стендов; перезапуск сеанса в 06:20 убил фоновые job'ы — далее они запускались
+  отсоединённо.
+- Проверка: debug-сборка `scripts/android-build.sh debug` rc=0 (builds/duopulse_2.0.26_android_debug);
+  `npm run typecheck` rc=0; `npm run test` — 104 файла, 1323 теста зелёные; cargo-тесты не прогонялись
+  (правок Rust нет). Версию не поднимал (build: false) — исправление статус-бара уходит в релиз 2.0.27
+  этапом 4/4 (duopulse-347).
+- Коммит: d22b41d — фикс статус-бара + header-live/settings-menu/instagram; отчётный — этот (стенды
+  user-walk-mobile, mobile-adblock, video-release, google-video, bookmarks; карточки duopulse-346,
+  348, 349, 350; AGENTS.md; CHANGELOG).
+

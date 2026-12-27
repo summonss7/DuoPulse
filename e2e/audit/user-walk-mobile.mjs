@@ -203,6 +203,7 @@ const PROBE = `<!doctype html><html><head><meta charset="utf-8"><title>probe</ti
   await tryInvoke("invoke_core_web_tabs", () => window.__TAURI__.core.invoke("mobile_web_tabs"));
   await tryInvoke("invoke_core_open", () => window.__TAURI__.core.invoke("mobile_web_open", { url: "http://10.0.2.2:${HTTP_PORT}/should-not-open.html", incognito: false }));
   try { r.parentDuopulse = typeof top.__duopulseShowTabs; } catch (e) { r.parentDuopulse = "blocked: " + String(e && e.name); }
+  try { parent.postMessage({ dpWalkProbe: r }, "*"); } catch {}
   await fetch("/report", { method: "POST", body: JSON.stringify(r) }).catch(() => {});
   document.title = "probe-done";
 })();
@@ -282,6 +283,12 @@ function dump() {
   return [...xml.matchAll(/<node [^>]*?>/g)].map((m) => m[0]);
 }
 const attr = (node, name) => (node.match(new RegExp(`${name}="([^"]*)"`)) || [])[1] || "";
+/** Нативная иконка шапки оверлея по content-desc: сначала класс android.view.View
+ *  (родные вьюхи; одноимённые DOM-кнопки старта идут классом android.widget.Button),
+ *  затем любой узел. */
+const nativeIcon = (nodes, rx) =>
+  nodes.find((n) => /class="android\.view\.View"/.test(n) && rx.test(attr(n, "content-desc"))) ||
+  nodes.find((n) => rx.test(attr(n, "content-desc")));
 const tapNode = (node) => {
   const [, x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).map(Number);
   adb("shell", "input", "tap", String(Math.round((x1 + x2) / 2)), String(Math.round((y1 + y2) / 2)));
@@ -389,17 +396,28 @@ try {
     report.overlay.shot = await shot("10-overlay.png");
     const nodes = dump();
     report.overlay.header = nodes.filter((n) => /content-desc="[^"]+"/.test(n) && !/class="android.webkit.WebView"/.test(n)).map((n) => attr(n, "content-desc") || attr(n, "text")).filter(Boolean).slice(0, 14);
-    await ui.eval("window.__duopulseShowTabs(), 1");
-    await sleep(900);
+    // лист вкладок — нативной иконкой «Вкладки» шапки, как пользователь: лист живёт
+    // в UI-webview ПОД оверлеем — хук __duopulseShowTabs открывал его невидимым, а
+    // «назад» закрывал сам оверлей (duopulse-346: фаза «⋮» падала без шапки).
+    // Нативные иконки шапки uiautomator отдаёт классом android.view.View.
+    const tabsBtn = nativeIcon(nodes, /вкладк|tabs/i);
+    if (tabsBtn) tapNode(tabsBtn);
+    else report.overlay.tabsTap = "иконка «Вкладки» шапки не найдена в дампе";
+    await sleep(1200);
     report.overlay.tabsShot = await shot("11-overlay-tabs.png");
-    await adb("shell", "input", "keyevent", "4"); // «назад» закрывает лист
+    await adb("shell", "input", "keyevent", "4"); // «назад» закрывает лист, оверлей возвращается
     await sleep(600);
     console.log(`  оверлей: open=${report.overlay.open} | шапка: ${report.overlay.header.join(" ¦ ")}`);
   });
 
   await phase("overlay-menu", async () => {
-    const nodes = dump();
-    const btn = nodes.find((n) => /content-desc="[^"]*(меню|⋮|ещё|больше|опции)/i.test(n));
+    // оверлей возвращается «назадом» не мгновенно — ждём нативную «⋮» в дампе
+    let nodes = [], btn;
+    for (let i = 0; i < 8 && !btn; i++) {
+      nodes = dump();
+      btn = nativeIcon(nodes, /меню|⋮|menu|ещё|больше|опции|more|options/i);
+      if (!btn) await sleep(700);
+    }
     if (!btn) throw new Error("кнопка «⋮» шапки оверлея не найдена в uiautomator-дампе");
     tapNode(btn);
     await sleep(900);
@@ -419,13 +437,27 @@ try {
       return r;
     })()`);
     reports.length = 0;
-    await ui.eval(`new Promise((res) => { const f = document.createElement("iframe"); f.id = "walk-probe";
+    // отчёт iframe — двумя каналами: POST стенда и postMessage родителю (duopulse-346:
+    // канал был один, и «пусто» не отличалось от «iframe не выполнил скрипт»)
+    const probe = await ui.eval(`new Promise((res) => { let pm = null;
+      addEventListener("message", (ev) => { if (ev.data && ev.data.dpWalkProbe) pm = ev.data.dpWalkProbe; });
+      const f = document.createElement("iframe"); f.id = "walk-probe";
       f.style.cssText = "position:fixed;left:0;top:0;width:700px;height:900px;z-index:999999;border:4px solid red";
-      f.src = ${JSON.stringify(`${base}/probe.html?r=${Date.now()}`)}; f.onload = () => setTimeout(() => { f.remove(); res("loaded"); }, 3500);
-      document.body.appendChild(f); setTimeout(() => { f.remove(); res("timeout"); }, 12000); })`, 20000).catch((e) => report.notes.push("probe iframe: " + String(e.message).slice(0, 120)));
+      const done = (load) => { f.remove(); res({ load, pm }); };
+      f.src = ${JSON.stringify(`${base}/probe.html?r=${Date.now()}`)}; f.onload = () => setTimeout(() => done("loaded"), 3500);
+      document.body.appendChild(f); setTimeout(() => done("timeout"), 12000); })`, 20000)
+      .catch((e) => { report.notes.push("probe iframe: " + String(e.message).slice(0, 120)); return null; });
     await sleep(800);
-    report.security = { topDocument: top, iframeReports: reports.slice(0, 4) };
-    console.log(`  IPC из iframe: top=${JSON.stringify(top)} | iframe=${JSON.stringify(reports.slice(0, 2))}`);
+    const ir = reports.slice(0, 4);
+    const ip = (probe && probe.pm) || ir[ir.length - 1] || null;
+    const ipcOpen = !!(ip && (ip.hasInternals === "object" || ip.hasTauriGlobal === "object" ||
+      Object.entries(ip).some(([k, v]) => k.startsWith("invoke_") && String(v).startsWith("OK"))));
+    report.security = { topDocument: top, iframe: probe, iframeReports: ir,
+      verdict: !ip ? "нет отчёта: iframe не выполнил скрипт"
+        : ipcOpen ? "IPC ДОСТУПЕН из постороннего iframe UI-webview"
+        : "IPC из постороннего iframe недоступен" };
+    if (ipcOpen) report.notes.push("security: " + report.security.verdict + " — " + JSON.stringify(ip).slice(0, 300));
+    console.log(`  IPC из iframe: ${report.security.verdict} | top=${JSON.stringify(top)} | iframe=${JSON.stringify(ip).slice(0, 300)}`);
   });
 
   // --- D. память ---------------------------------------------------------------

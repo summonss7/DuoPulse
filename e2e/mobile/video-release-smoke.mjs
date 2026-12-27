@@ -21,7 +21,7 @@
 // Результат — e2e/mobile/video-release-smoke-last-run.json (gitignore,
 // рантайм-артефакт). Скриншоты — %TEMP%/duopulse-179-*.png.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,24 @@ import { fileURLToPath } from "node:url";
 const PKG = "dev.duopulse.mobile";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
+
+/** Новейший release-APK builds/ по ВРЕМЕНИ (корень и подкаталоги версий). */
+function newestReleaseApk() {
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > 3) return;
+    let ents = [];
+    try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (/release\.apk$/i.test(e.name)) found.push(p);
+    }
+  };
+  walk(join(ROOT, "builds"), 0);
+  found.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  return found[0] || "";
+}
 const OUT = join(HERE, "video-release-smoke-last-run.json");
 const FIX = join(tmpdir(), "duopulse-179");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -249,10 +267,12 @@ async function main() {
   const bk = adb(["shell", "bmgr", "backupnow", PKG]);
   const backupOk = /Backup finished with result: (Success|0)/.test(bk) && !/not allowed/i.test(bk);
   check("bmgr: backup прошёл", backupOk, bk.split("\n").find((l) => l.includes(PKG)) || "");
-  // APK для переустановки: аргумент или свежий release в builds/ (числовую
-  // версию передаёт запускающий: DP179_VER)
-  const apkPath = process.argv[2] ||
-    join(ROOT, "builds", `DuoPulse-${process.env.DP179_VER || "0.1.64"}-android-release.apk`);
+  // APK для переустановки: аргумент, DP179_VER (числовую версию передаёт
+  // запускающий: корень builds/) либо новейший release-артефакт builds/ по ВРЕМЕНИ
+  // (до duopulse-346 дефолт был зашит на 0.1.64 — стенд падал на «APK не найден»)
+  const apkPath = process.argv[2] || (process.env.DP179_VER
+    ? join(ROOT, "builds", `DuoPulse-${process.env.DP179_VER}-android-release.apk`)
+    : newestReleaseApk());
   if (!existsSync(apkPath)) {
     check("bmgr: reinstall", false, `APK не найден: ${apkPath}`);
   } else {

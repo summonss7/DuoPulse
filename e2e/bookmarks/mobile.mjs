@@ -302,8 +302,17 @@ const main = async () => {
     pe("pointermove", r.x + 32, r.y + 8, window);
     pe("pointermove", c.x + c.width / 2, c.y + c.height / 2, window);
     const marked = !!chip.classList.contains("drop-target");
-    pe("pointerup", c.x + c.width / 2, c.y + c.height / 2, window);
-    return { marked, sel: dbg.sel };
+    // duopulse-346: в отказ — геометрия цели и то, что реально лежит под точкой
+    // (тяга ищет цель через elementFromPoint: цель за краем экрана или под
+    // липкой шапкой промахивается)
+    const cx = c.x + c.width / 2, cy = c.y + c.height / 2;
+    const hit = document.elementFromPoint(cx, cy);
+    const dropEl = hit && hit.closest("[data-drop]");
+    const diag = { chip: [Math.round(c.x), Math.round(c.y), Math.round(c.width), Math.round(c.height)],
+      vw: innerWidth, hit: hit ? hit.tagName + "." + String(hit.className).slice(0, 40) : null,
+      hitDrop: dropEl ? dropEl.dataset.drop : null };
+    pe("pointerup", cx, cy, window);
+    return { marked, sel: dbg.sel, diag };
   })()`);
 
   // вид «Море» (чип по имени): сначала выберем его кликом по чипу

@@ -185,14 +185,15 @@ try {
   await u.invoke("mobile_adblock_set_enabled", { on: true });
   await sleep(500);
 
-  // 6: косметика на живой странице (m.youtube выдача: хост-правила EasyList)
+  // 6: косметика на живой странице (выдача YouTube, m. или www.: хост-правила EasyList)
   try {
     adb("logcat", "-c");
     await u.invoke("mobile_web_open", {
       url: "https://m.youtube.com/results?search_query=cats&dp144=" + Date.now(),
     });
     await sleep(14000);
-    const yt = await connect(/m\.youtube\.com\/results/);
+    // duopulse-346: адрес уходит на www. — YouTube по умолчанию десктопный (duopulse-210)
+    const yt = await connect(/(?:m|www)\.youtube\.com\/results/);
     const cosmetic = await yt.evalJs(
       `(() => { const s=[...document.querySelectorAll("style")].map(x=>x.textContent||"");` +
       ` return { styles: s.length, ours: s.some(t => t.includes("display:none!important")) }; })()`);
