@@ -857,8 +857,10 @@ try {
   // преролла нет и B молча пропускается. Модель «списки не знают сеть»
   // держится только на живых текстах БЕЗ правил цепочки: качаем и вырезаем
   // строки с хостами цепочки (не вышло — живые URL, как прежде).
+  let listsDir = null;
   const filteredLists = async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duopulse-314-lists-"));
+    listsDir = dir;
     const out = [];
     try {
       for (const [name, url] of LEARN_LISTS.split(";").map((kv) => kv.split("="))) {
@@ -879,6 +881,12 @@ try {
   };
   if (only.includes("B"))
     await runPhase("B", async () => phaseRun("learn", { DUOPULSE_ADBLOCK_LISTS: await filteredLists() }));
+  // каталог отфильтрованных списков — временный (процесс фазы уже погашен)
+  if (listsDir) {
+    try {
+      fs.rmSync(listsDir, { recursive: true, force: true });
+    } catch {}
+  }
   // фаза C — детерминированная механика самообучения + доверие к докладу
   // (duopulse-342: C1c, D1–D4, U1)
   if (only.includes("C")) await runPhase("C", () => phaseMechanic());
