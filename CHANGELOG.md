@@ -11243,3 +11243,20 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
   user-walk-mobile, mobile-adblock, video-release, google-video, bookmarks; карточки duopulse-346,
   348, 349, 350; AGENTS.md; CHANGELOG).
 
+## 27.12.2026 08:06 — duopulse-347: комплексная проверка 2.0.26 — этап 4/4: устранение найденного, релиз 2.0.27 (Windows + Android), документация, итоговый отчёт по цепочке duopulse-321
+- Начало работы: 27.12.2026 05:40 (карточка заведена в сеансе этапа 3/4); продолжено 27.12.2026 07:10 — новый запуск сеанса.
+- Окончание работы: 27.12.2026 08:06.
+- Что сделано:
+  - Аудит дерева перед релизом: версия во всех файлах была ещё 2.0.26 (запись журнала карточки 05:40 «подготовлены» в дереве не обнаружена — ни подъёма версии, ни раннера цепочки); собран временный раннер цепочки (backup → версия → тесты → релиз Windows → релиз Android → --publish-only → коммит версии) с защитой от двойного запуска и построчным статусом.
+  - Версия 2.0.27: tauri.conf.json = package.json = Cargo.toml = Cargo.lock (+ package-lock.json). Копия проекта перед правкой — backup.bat: backups/backup_2026-12-27_07-25-34.
+  - В релиз входят исправления, найденные комплексной проверкой 2.0.26: десктоп — Ctrl+W и клавиши таб-бара на внутренних страницах, строка «Размер в Shorts» (duopulse-340/345, коммит 4953bf2); Android — светлые иконки статус-бара и панели навигации на тёмном интерфейсе (duopulse-346, коммит d22b41d).
+  - Среда: кэша сборки не было (каталог src-tauri/target отсутствовал) — cargo test и обе сборки шли с нуля (cargo_test 4 мин, desktop_release 7 мин, android_release 3 мин; цепочка от backup до публикации ~24 мин). Перед cargo test остановлен оставшийся от стендов этапа 3/4 эмулятор duopulse-e2e (держал 3,9 ГБ ОЗУ, свободно было 0,6 ГБ из 15,3; стенды поднимают его сами). Первый прогон Android упал на gradle: в демоне, жившем с 02:51, ExceptionInInitializerError при создании задачи AGP 9.3.1 SdkDependencyDataGeneratorTask — NoClassDefFoundError tink HybridConfig (jar tink 1.7.0 в кэше цел); после `gradlew --stop` повтор тем же скриптом без других изменений прошёл.
+  - Релиз собран из рабочего дерева и включает незакоммиченный WIP карточек 324/325/326/329/336 (закрыты с флажком commit: false) — как сборки 2.0.25–2.0.26; этот WIP и в этот раз не коммитировался (вопрос о его коммите — вне этой карточки).
+  - Документация: README и ROADMAP не менялись (исправления не затрагивают описанное в них поведение и планы проекта). Зонтичная карточка duopulse-321 закрыта (цепочка 4/4), карточка duopulse-347 — done.
+- Как проверено:
+  - npm run typecheck — rc 0; npm run test — 104 файла / 1323 тестов, зелёные.
+  - cargo test — ?: 47 passed / 0 failed / 1 ignored; ?: 641 passed / 0 failed / 9 ignored; doctests: 0 passed / 0 failed / 0 ignored; предупреждений: 0.
+  - Десктоп-релиз (node scripts/release.mjs --notes): builds/duopulse_2.0.27_release/DuoPulse_2.0.27_x64-setup.exe (7.1 МБ) + .sig, latest.json, latest-canary.json в builds/duopulse_2.0.27_release; канал Aila, GitHub Pages (duopulse-updates 220da1f → e16a500); хаб «Скачать» Aila (7.1 МБ); локальная копия C:\DuoPulse — обновлена.
+  - Android (scripts/android-build.sh release): builds/duopulse_2.0.27_android_release/DuoPulse-2.0.27-android-release.apk (38.7 МБ, подписан); хаб «Скачать» Aila (38.7 МБ); канал Aila — публикация объединена с десктоп-набором той же версии (4 файла).
+  - Закрывающая node scripts/release.mjs --publish-only --notes: rc 0 (в публикацию включён APK); манифест канала Aila — версия 2.0.27, ассетов 5: DuoPulse-2.0.27-android-release.apk, DuoPulse_2.0.27_x64-setup.exe, DuoPulse_2.0.27_x64-setup.exe.sig, latest-canary.json, latest.json (публикации за цепочку: 4 → 5 → 5 файл(ов)).
+- Коммит: b71c950 release (версия 2.0.27); отчётный — docs (CHANGELOG, карточки duopulse-347 и duopulse-321).
