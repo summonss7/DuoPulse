@@ -32,6 +32,8 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewParent
+import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -947,6 +949,7 @@ object MobileWebHelper {
     // duopulse-210: смена UA (YouTube↔прочие) гасит идущую навигацию —
     // перезапуск адреса берёт на себя loadWithUa
     loadWithUa(target)
+    focusContent() // duopulse-349: после GO фокус ввода — странице
   }
 
   /** Показ адреса и кнопок шапки — на каждой смене URL. Пока поле в
@@ -1427,6 +1430,10 @@ object MobileWebHelper {
     val target = youTubeModeUrl(url) ?: url
     loadWithUa(target)
     ov.visibility = View.VISIBLE
+    // duopulse-349: показанный контент получает фокус ввода (клавиатура,
+    // D-pad) без тапа по странице
+    focusGuardBudget = FOCUS_GUARD_BUDGET
+    focusContent()
     backCallback.isEnabled = true
     // duopulse-217: оверлей открыт поверх UI — полный экран поворота снять
     MobileFullscreen.syncRotation()
@@ -1508,6 +1515,97 @@ object MobileWebHelper {
     suggestBar = null
   }
 
+  /** duopulse-349: фокус ввода — контенту оверлея. WebView берёт фокус окна
+   *  только от тапа по странице (так просит Chromium), показ оверлея и жест
+   *  прокрутки его не передают, а с моделью вкладок (duopulse-290) каждый
+   *  новый адрес — НОВЫЙ WebView без фокуса, прежний уходит в GONE: клавиши
+   *  внешней клавиатуры, D-pad/пульт и switch-access работали в оверлее
+   *  только после тапа (document.hasFocus()=false — Enter по «▶» выдачи
+   *  Google не открывал плеер, стенд google-video, проверка 8). Отдаём фокус
+   *  активной вкладке при показе оверлея, смене вкладки и GO омнибокса;
+   *  касание контента (steal) — и поверх правки омнибокса. Омнибокс в фокусе
+   *  (пустая вкладка: клавиатура всплывает, как раньше) не перебиваем,
+   *  спрятанный оверлей не трогаем. Фокус страницы подтверждается лесенкой
+   *  ensurePageFocus (фокус вью — ещё не фокус страницы). */
+  private fun focusContent(wv: WebView? = webView, steal: Boolean = false) {
+    val ov = overlay ?: return
+    if (wv == null || wv !== webView) return
+    if (hidden || ov.visibility != View.VISIBLE) return
+    if (!steal && addrEdit?.hasFocus() == true) return
+    if (!wv.hasFocus()) {
+      wv.requestFocus()
+      Log.d(TAG, "focus: контенту — вью=${wv.hasFocus()} steal=$steal")
+    }
+    ensurePageFocus(wv)
+  }
+
+  /** duopulse-349: фокус вью — ещё не фокус страницы (Chromium хранит их
+   *  раздельно): запрос в момент показа уходит раньше, чем у вкладки появляется
+   *  рендер-виджет, и document.hasFocus() остаётся false — клавиши до страницы
+   *  не доходят, пока её не коснутся (пробник стенда: тап и свайп фокусируют
+   *  страницу, цикл фокуса окна и window.focus() — нет). Передачу подтверждаем
+   *  лесенкой: страница без фокуса при сфокусированном вью — цикл clearFocus →
+   *  requestFocus (настоящая передача фокуса будит AwContents); вью без фокуса
+   *  (UI-webview старта под оверлеем забрал его сам) — запрос снова. Уже
+   *  сфокусированную страницу не трогаем — без мигания. */
+  private val pageFocusLadder = longArrayOf(0, 400, 1500, 4000)
+
+  private fun focusableNow(wv: WebView): Boolean =
+    wv === webView && !hidden && overlay?.visibility == View.VISIBLE &&
+      addrEdit?.hasFocus() != true
+
+  private fun ensurePageFocus(wv: WebView) {
+    for (delay in pageFocusLadder) {
+      wv.postDelayed({
+        if (!focusableNow(wv)) return@postDelayed
+        if (!wv.hasFocus()) {
+          wv.requestFocus()
+          return@postDelayed
+        }
+        wv.evaluateJavascript("document.hasFocus()") { v ->
+          if (v == "true" || !focusableNow(wv) || !wv.hasFocus()) return@evaluateJavascript
+          Log.d(TAG, "focus: страница без фокуса при сфокусированном вью — передача повторена")
+          wv.clearFocus()
+          wv.requestFocus()
+        }
+      }, delay)
+    }
+  }
+
+  /** duopulse-349: страж фокуса — пока оверлей виден, фокус ввода окна живёт в
+   *  нём. Система умеет вернуть фокус по умолчанию (restoreDefaultFocus — обход
+   *  дерева от корня) UI-webview стартового экрана ПОД оверлеем: без события
+   *  потери фокуса у вкладки и секундами позже её показа (холодный старт,
+   *  закрытие вкладки — поймано стендом overlay-focus-smoke: +4,4 с после
+   *  закрытия), когда лесенка уже отработала — клавиши печати уходили в
+   *  невидимый стартовый экран. Фокус оказался вне оверлея — возвращаем
+   *  контенту следующим тактом (в слушателе фокус не трогаем). Шапка оверлея
+   *  (омнибокс, кнопки) фокус держит свободно, спрятанный оверлей не защищаем;
+   *  бюджет — страховка от «пинг-понга» с вью, которые сами просят фокус в
+   *  ответ на потерю (пополняется при показе оверлея и смене вкладки). */
+  private var focusGuard: ViewTreeObserver.OnGlobalFocusChangeListener? = null
+  private var focusGuardObserver: ViewTreeObserver? = null
+  private const val FOCUS_GUARD_BUDGET = 3
+  private var focusGuardBudget = FOCUS_GUARD_BUDGET
+
+  private fun insideOverlay(v: View): Boolean {
+    val ov = overlay ?: return false
+    if (v === ov) return true
+    var cur: ViewParent? = v.parent
+    while (cur != null) {
+      if (cur === ov) return true
+      cur = cur.parent
+    }
+    return false
+  }
+
+  private fun detachFocusGuard() {
+    val g = focusGuard ?: return
+    focusGuardObserver?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(g)
+    focusGuard = null
+    focusGuardObserver = null
+  }
+
   /** Показать спрятанный оверлей (системный «назад» из встроенного плеера):
    *  активная вкладка-плеер под ним уходит на паузу (__duopulseOverlayShown).
    *  duopulse-253: выдача к этому моменту уже перезагружена скрытой
@@ -1519,6 +1617,8 @@ object MobileWebHelper {
     for (t in webTabs) if (t.web !== webView) t.web.onPause()
     webView?.onResume()
     ov.visibility = View.VISIBLE
+    focusGuardBudget = FOCUS_GUARD_BUDGET // duopulse-349: новый показ — новый бюджет
+    focusContent() // duopulse-349: вернувшийся оверлей — фокус контенту
     backCallback.isEnabled = true
     // duopulse-250: шапка — по текущему режиму (после hide appMode уже
     // сброшен — обычный вид; прямое открытие без hide — standalone)
@@ -1546,6 +1646,9 @@ object MobileWebHelper {
     headerBox?.visibility = View.VISIBLE
     for (t in webTabs) t.web.onPause() // duopulse-290: все вкладки
     ov.visibility = View.INVISIBLE
+    // duopulse-349: спрятанная страница не держит фокус ввода — клавиши
+    // достаются плееру/старту поверх; show() вернёт фокус контенту
+    if (ov.hasFocus()) ov.clearFocus()
     backCallback.isEnabled = true
     // duopulse-217: плеер снова перед пользователем — ландшафт разворачивает
     MobileFullscreen.syncRotation()
@@ -1950,6 +2053,7 @@ object MobileWebHelper {
 
   private fun teardown(act: MainActivity?, ov: FrameLayout) {
     MobileFullscreen.dismiss()
+    detachFocusGuard() // duopulse-349: оверлей уходит — страж фокуса больше не нужен
     // оверлей закрылся — ожидающий кандидат пароля больше не актуален
     // (мобильный аналог on_tabs_changed десктопа, duopulse-165)
     MobilePassNative.resetPending()
@@ -2248,6 +2352,9 @@ object MobileWebHelper {
 
     override fun onPageFinished(view: WebView, url: String) {
       Log.d(TAG, "overlay-loaded: $url")
+      // duopulse-349: загруженная страница получает фокус ввода (рендер-виджет
+      // вкладки готов — подтверждение фокуса страницы доезжает)
+      if (view === webView) focusContent(view)
       // duopulse-290: заголовок/адрес страницы — в модель вкладки и лист
       // вкладок старта (геттеры WebView — здесь можно: UI-нить)
       val tab = tabOf(view)
@@ -2792,6 +2899,22 @@ object MobileWebHelper {
       FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     act.onBackPressedDispatcher.addCallback(act, backCallback)
     overlay = ov
+    // duopulse-349: страж фокуса — слушатель на корне ОКНА (observer самого
+    // оверлея при attach сливается с оконным и обратно не снимается)
+    detachFocusGuard()
+    focusGuard = ViewTreeObserver.OnGlobalFocusChangeListener { _, new ->
+      if (hidden || ov.visibility != View.VISIBLE || new == null || insideOverlay(new)) {
+        return@OnGlobalFocusChangeListener
+      }
+      if (addrEdit?.hasFocus() == true || focusGuardBudget <= 0) return@OnGlobalFocusChangeListener
+      focusGuardBudget--
+      Log.d(TAG, "focus: фокус ушёл из оверлея (${new.javaClass.simpleName}) — возвращён контенту")
+      ov.post { focusContent() }
+    }.also { g ->
+      root.viewTreeObserver.addOnGlobalFocusChangeListener(g)
+      focusGuardObserver = root.viewTreeObserver
+      focusGuardBudget = FOCUS_GUARD_BUDGET
+    }
     addWebTab(createWebTab(act, external = false))
     return ov
   }
@@ -3074,6 +3197,12 @@ object MobileWebHelper {
     progress?.visibility = View.GONE // полоса загрузки прежней вкладки не висит
     syncChrome(trustedUrl(tab.web) ?: tab.web.url)
     pushWebTabs()
+    // duopulse-349: сменившая вкладку страница наследует фокус ввода (пустая
+    // вкладка — нет: омнибокс «Новой вкладки» заберёт его себе чуть позже)
+    if (!isBlankTab(tab)) {
+      focusGuardBudget = FOCUS_GUARD_BUDGET // смена вкладки — новый бюджет стража
+      focusContent(tab.web)
+    }
   }
 
   /** Пустая вкладка («Новая вкладка» из меню): документа нет, истории нет —
@@ -3104,6 +3233,9 @@ object MobileWebHelper {
     }
     if (wasActive) {
       activate(webTabs[minOf(idx, webTabs.size - 1)])
+      // duopulse-349: закрытая вкладка держала фокус — её удаление отдаёт фокус
+      // системе уже ПОСЛЕ activate; соседней возвращаем следующим тактом
+      webView?.post { focusContent() }
       if (tab.external && wasVisible) hide()
     } else {
       pushWebTabs()
@@ -3286,6 +3418,7 @@ object MobileWebHelper {
     hideKb()
     addrEdit?.clearFocus()
     loadWithUa(url)
+    focusContent() // duopulse-349: как GO — фокус ввода странице
   }
 
   /** Папка строки закладок — экран закладок стартового экрана в этой группе
@@ -3484,6 +3617,9 @@ object MobileWebHelper {
       if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
         downX = ev.x.toInt()
         downY = ev.y.toInt()
+        // duopulse-349: жест по контенту — фокус вкладке (страницу Chromium
+        // фокусирует сам, но только при сфокусированном вью)
+        if (!wv.hasFocus()) focusContent(wv, steal = true)
       }
       false
     }
