@@ -48,6 +48,8 @@ e2e/subs/embed-subs-last-run.json
 e2e/subs/hdrezka-subs-last-run.json
 e2e/subs/fullscreen-subtitles-last-run.json
 e2e/adblock/frame-storm-last-run.json
+e2e/audit/user-walk-last-run.json
+e2e/audit/user-walk-mobile-last-run.json
 e2e/downloads/gmail-attach-last-run.json
 # Рантайм-артефакт стенда «опасных» загрузок (e2e/downloads/danger-download-smoke.mjs, duopulse-287)
 e2e/downloads/danger-download-last-run.json

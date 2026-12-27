@@ -344,6 +344,30 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   e2e/mobile/docs-smoke-last-run.json (gitignore, рантайм-артефакт).
   Скриншоты — %TEMP%/duopulse-264-*.png.
 
+- `e2e/audit/user-walk.mjs` — стенд ПОЛЬЗОВАТЕЛЬСКОГО ПРОХОДА по десктопу (карточка
+  duopulse-321): релизный exe (копия в %TEMP% вместе с DLL — чистка других стендов гасит
+  только D:\DuoPulse\*; exe простого `cargo build --release` грузит UI с devPath — тогда
+  стенд сам поднимает vite) + CDP (порт 9285, DUOPULSE_WALK_CDP_PORT) + локальный стенд
+  (8985). A — разделы: хром, duopulse://start/newtab/history/settings/passwords/apps/
+  diagnostics/incognito — скриншот (вид + страница целиком: внутренние скроллы сняты,
+  captureBeyondViewport), lint вёрстки (безымянные кнопки, цели < 24 px, обрезанный текст,
+  переполнение), ошибки консоли; B — омнибокс (подсказки — панель ?panel=suggest), звезда,
+  окна 720 и 1600; C — клавиши: Ctrl+T/Ctrl+W синтетикой в UI и во внутренней странице
+  (слушатель src/pages/hotkeys.ts), настоящие клавиши SendKeys с ALT-трюком (справочно —
+  в безлюдном сеансе до вебвью могут не дойти); D — память: 4 цикла «6 тяжёлых вкладок →
+  закрыть» + финал: дерево процессов duopulse.exe+msedgewebview2 (powershell-обход по
+  ParentProcessId; ключи хеш-таблицы — строки: uint32/int32 даёт разные ключи), дескрипторы,
+  куча UI после GC. ГРАБЛИ: скрытая внутренняя страница (вкладка в фоне) глотает
+  Input.dispatchKeyEvent без ответа — цель для клавиш брать только visibilityState=visible;
+  exe без соседних DLL падает 0xC0000135. Скриншоты — %TEMP%/duopulse-321/walk/*.png.
+  Результат — e2e/audit/user-walk-last-run.json (gitignore).
+- `e2e/audit/user-walk-mobile.mjs` — то же для мобильной ветки (этап 3/4 duopulse-321):
+  debug-APK (новейший по времени) + CDP 9223 + сервер хоста 10.0.2.2:8986; листы старта
+  (крюки __duopulseShow* и DOM-кнопки #mMenu/#mSettingsOpen/#mTabsBtn), инкогнито, web-оверлей
+  (screencap — нативная шапка), проба IPC из кросс-доменного iframe UI-webview
+  (withGlobalTauri; отчёт страницы — POST на стенд), память (dumpsys meminfo, 4 цикла
+  «6 оверлеев → Закрыть все»), logcat без крашей. Результат —
+  e2e/audit/user-walk-mobile-last-run.json (gitignore).
 - `e2e/popups/popup-window.mjs` — стенд POPUP-ОКОН (карточка duopulse-322, жалоба
   «попытался оплатить по Google Pay — окно оплаты не загрузилось»; диагноз №1:
   каждый NewWindowRequested становился фоновой вкладкой с `window.opener === null`
