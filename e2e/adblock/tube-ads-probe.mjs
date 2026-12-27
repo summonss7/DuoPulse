@@ -211,6 +211,7 @@ function launchApp(tmp, url) {
     DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
     WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+    DUOPULSE_CDP_PORT: String(CDP_PORT),
   };
   if (LISTS) env.DUOPULSE_ADBLOCK_LISTS = LISTS;
   const app = spawn(EXE, [], { stdio: ["ignore", out, out], env });

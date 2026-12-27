@@ -79,6 +79,7 @@ const appEnv = {
   APPDATA: tmp,
   WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+  DUOPULSE_CDP_PORT: String(CDP_PORT),
   DUOPULSE_ADBLOCK_LISTS: "", // без списков: стенду не нужна сеть (задача 2.1)
 };
 const app = spawn(EXE, [], { stdio: "ignore", env: appEnv });
@@ -285,7 +286,7 @@ try {
   await ntp.send("Runtime.enable").catch(() => {});
 
   const tiles = await waitFor(async () => {
-    const t = await evalIn(ntp, `[...document.querySelectorAll('.ntp-tile')].map((x) => x.dataset.url)`);
+    const t = await evalIn(ntp, `[...document.querySelectorAll('.ntp-tile:not(.ntp-add)')].map((x) => x.dataset.url)`);
     return t?.length === 8 ? t : null;
   }, 15000);
   check("«Новая вкладка»: ровно 8 плиток топ-сайтов", !!tiles, tiles?.join(", ") ?? "не дождались");

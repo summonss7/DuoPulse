@@ -202,6 +202,7 @@ async function phaseRun(phase, extraEnv) {
       DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
       WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      DUOPULSE_CDP_PORT: String(CDP_PORT),
       ...extraEnv,
     },
   });

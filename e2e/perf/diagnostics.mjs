@@ -113,6 +113,7 @@ const launch = (profile) =>
       DUOPULSE_START_URL: "duopulse://diagnostics",
       WEBVIEW2_USER_DATA_FOLDER: path.join(profile, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      DUOPULSE_CDP_PORT: String(CDP_PORT),
     },
   });
 

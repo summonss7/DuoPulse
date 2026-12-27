@@ -7,7 +7,8 @@
    закрытой (Ctrl+Shift+T) ловятся здесь и уходят в Core сообщением WebView2
    (window.chrome.webview.postMessage → WebMessageReceived в main.rs →
    tabs::handle_hotkey). Ctrl+D — закладка текущей страницы (карточка 057):
-   ту же команду дублирует звёздочка в навбаре (фокус в UI). Команды
+   ту же команду дублирует звёздочка в навбаре (фокус в UI). Ctrl+W — закрыть
+   активную вкладку (duopulse-321): как «✕» вкладки. Команды
    навигации самого таб-бара сюда не входят — это уровень браузерного хрома,
    страница их не видит (preventDefault + stopPropagation на захвате).
    Без зависимостей, IIFE — как docs/02 §4. */
@@ -41,6 +42,8 @@
         post("ctrl+d");
       } else if (!e.shiftKey && !e.repeat && (e.key === "t" || e.key === "T")) {
         post("ctrl+t");
+      } else if (!e.shiftKey && !e.repeat && (e.key === "w" || e.key === "W")) {
+        post("ctrl+w"); /* закрыть активную вкладку — как «✕» (duopulse-321) */
       } else {
         return;
       }

@@ -3679,9 +3679,16 @@ input[type="range"] {
   box-shadow: var(--focus-ring-soft);
 }
 .set-field input[type="range"] {
-  flex: 1;
+  flex: 0 1 320px; /* база — полная ширина, сжимается только в тесном окне */
+  min-width: 160px;
   max-width: 320px;
   accent-color: var(--accent-neon);
+}
+/* строка со слайдером и подсказкой: слайдер держит ширину, остаток — подсказке
+   (duopulse-321: в «Размер в Shorts» подсказка сжимала слайдер до 126 px) */
+.set-field:has(> input[type="range"]) > .set-hint {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .set-range-val {
   min-width: 42px;

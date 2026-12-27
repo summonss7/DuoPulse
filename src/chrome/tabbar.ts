@@ -319,6 +319,11 @@ window.addEventListener(
       // новая вкладка (карточка duopulse-075): в контенте то же ловит
       // content/chrome-hotkeys.js через Core
       void bridge.tabs.open({}).then(apply, err);
+    } else if (!e.shiftKey && !e.repeat && (e.key === "w" || e.key === "W")) {
+      // закрыть активную вкладку — браузерная норма (duopulse-321): как «✕»;
+      // в контенте то же ловит content/chrome-hotkeys.js через Core
+      const active = tabsEl.querySelector<HTMLElement>(".tab.active");
+      if (active) closeTab(active.dataset.id as string);
     } else {
       return;
     }

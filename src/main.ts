@@ -40,6 +40,11 @@ if (panelKind()) {
   void import("./mobile/mobile");
 } else {
   const page = getCurrentWebview().label.match(/^page-([a-z]+)-\d+$/)?.[1];
+  if (page) {
+    // горячие клавиши таб-бара (Ctrl+T/W/Tab…) во внутренних страницах — фокус
+    // обычно внутри страницы, а слушатель таб-бара живёт только в хроме (duopulse-321)
+    void import("./pages/hotkeys");
+  }
   if (page === "history") {
     void import("./pages/history");
   } else if (page === "newtab") {

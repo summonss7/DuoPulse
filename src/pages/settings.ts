@@ -370,7 +370,7 @@ export function initSettingsPage(): void {
   subsRow.append(subsSave, subsStatus);
   subs.body.append(subsRow);
   scale.parentElement?.append(scaleVal);
-  shortsScale.parentElement?.append(shortsScaleVal);
+  shortsScale.after(shortsScaleVal); // значение — сразу за слайдером, до подсказки (duopulse-321)
   margin.parentElement?.append(marginVal);
   opacity.parentElement?.append(opacityVal);
   padding.after(paddingVal); // значение — сразу за слайдером, до подсказки (flex-строка поля)

@@ -164,6 +164,7 @@ async function measure(mode, sleepAfterS) {
       DUOPULSE_SLEEP_AFTER_SECS: String(sleepAfterS),
       WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      DUOPULSE_CDP_PORT: String(CDP_PORT),
     },
   });
   try {

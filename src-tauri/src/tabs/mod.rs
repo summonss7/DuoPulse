@@ -902,6 +902,21 @@ impl TabManager {
                     }
                 });
             }
+            // Закрыть активную вкладку (Ctrl+W — браузерная норма, до duopulse-321
+            // клавиши не было): тот же путь, что «✕» вкладки — close с политикой
+            // последней вкладки; вне потока цикла событий, как прочие действия
+            // с webview. Событие tabs.updated обновит таб-бар.
+            "ctrl+w" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let manager = app.state::<TabManager>();
+                    if let Some(id) = manager.active_id() {
+                        if let Err(e) = manager.close(&app, &id) {
+                            eprintln!("tabs: close (ctrl+w): {e}");
+                        }
+                    }
+                });
+            }
             _ => {}
         }
     }

@@ -60,6 +60,7 @@ const app = spawn(EXE, [], {
     ...process.env,
     APPDATA: PROFILE,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+    DUOPULSE_CDP_PORT: String(CDP_PORT),
   },
 });
 

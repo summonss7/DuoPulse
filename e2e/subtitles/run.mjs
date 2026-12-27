@@ -229,6 +229,7 @@ const app = spawn(EXE, [], {
     DUOPULSE_TRANSLATE_RETRY_MS: "700", // задача 4.3: офлайн-повтор — быстро на стенде
     WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --autoplay-policy=no-user-gesture-required`,
+    DUOPULSE_CDP_PORT: String(CDP_PORT),
   },
 });
 const appLog = [];

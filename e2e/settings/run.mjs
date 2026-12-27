@@ -152,6 +152,7 @@ async function launchApp(tmp, cdpPort) {
       DUOPULSE_SLEEP_AFTER_SECS: "0",
       WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
+      DUOPULSE_CDP_PORT: String(cdpPort),
     },
   });
   app.stderr?.on("data", () => {}); // журнал не копим — шум старта не нужен
@@ -199,8 +200,8 @@ try {
   const a = await launchApp(tmp, CDP_PORT_A);
   try {
     const all0 = await evalIn(a.ws, `window.__duopulse.settings.getAll()`);
-    check("A1 settings.get_all: все разделы, схема v3, дефолт Google (duopulse-085)", !!all0 &&
-      all0.schemaVersion === 3 && all0.search?.engine === "google" &&
+    check("A1 settings.get_all: все разделы, схема v4 (duopulse-318), дефолт Google (duopulse-085)", !!all0 &&
+      all0.schemaVersion === 4 && all0.search?.engine === "google" &&
       all0.subtitles?.defaultTranslationLang === "ru" &&
       all0.privacy?.clearHistoryOnExit === false && Array.isArray(all0.engines) &&
       all0.engines.length === 4, JSON.stringify(all0?.search));
@@ -344,8 +345,8 @@ try {
 
     // settings.json машины-приёмника: без секретов, версия схемы актуальна
     const rawSettings = fs.readFileSync(path.join(tmpB, "DuoPulse", "profile", "settings.json"), "utf8");
-    check("B8 settings.json приёмника: схема v3, секретов нет",
-      rawSettings.includes('"settingsVersion": 3') && !rawSettings.includes("p@ss-e2e") &&
+    check("B8 settings.json приёмника: схема v4 (duopulse-318), секретов нет",
+      rawSettings.includes('"settingsVersion": 4') && !rawSettings.includes("p@ss-e2e") &&
         !rawSettings.includes("lt-key-e2e"));
   } finally {
     b.ws.close();

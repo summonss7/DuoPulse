@@ -174,6 +174,7 @@ try {
       DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
       WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      DUOPULSE_CDP_PORT: String(CDP_PORT),
       ...(OOPIF_FILTER_OFF ? { DUOPULSE_OOPIF_FILTER: "0" } : {}),
     },
     stdio: "ignore",

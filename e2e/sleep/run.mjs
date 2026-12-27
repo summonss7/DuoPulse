@@ -190,6 +190,7 @@ const app = spawn(EXE, [], {
     DUOPULSE_SLEEP_AFTER_SECS: String(SLEEP_AFTER_S),
     WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --autoplay-policy=no-user-gesture-required`,
+    DUOPULSE_CDP_PORT: String(CDP_PORT),
   },
 });
 const appLog = [];

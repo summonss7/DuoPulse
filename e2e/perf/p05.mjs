@@ -206,6 +206,7 @@ const launchAt = (profile, port) => () =>
       DUOPULSE_START_URL: VIDEO,
       WEBVIEW2_USER_DATA_FOLDER: path.join(profile, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      DUOPULSE_CDP_PORT: String(port),
     },
   });
 const launchDuo = launchAt(duoProfile, DUO_CDP);
