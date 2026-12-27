@@ -11383,6 +11383,23 @@ audioTracks[].original, которых в web-клиенте YouTube нет → 
     warnings; npm run typecheck чист; npm run test — 104 файла / 1323 passed.
 - Документация: AGENTS.md (стенды первой волны — общие грабли duopulse-344; дополнения
   bm-hover/bm-sort), README (запуск стендов update/proxy-a/vpn).
-- Коммит: fix(e2e,tabs,subs): duopulse-344 — см. git log (общие файлы с чужим WIP —
-  main.rs, tabs/mod.rs, AGENTS.md, CHANGELOG.md — блоками «HEAD + своё»); карточка
-  duopulse-355 (P-02 на границе бюджета) заведена и регистрируется в «Хабе ИИ».
+- Релиз 2.0.31 (тот же сеанс — правка десктопного кода): версия одна во всех файлах
+  (tauri.conf.json = package.json = Cargo.toml = Cargo.lock); цепочка `node scripts/release.mjs
+  --notes «…»` (22:13:40–22:17:58: Windows-сборка, NSIS, подпись обновления, фиды, публикация,
+  локальная копия C:\DuoPulse) → `scripts/android-build.sh release` (22:17:58–22:20:44:
+  подписанный APK 38,8 МБ, публикация в канал Aila — полный набор 5 ассетов с примечанием
+  «Стенды регрессии приведены к текущему продукту (duopulse-344). Страница ошибки DuoPulse
+  снова показывается во вкладках с историей…») → `node scripts/release.mjs --publish-only` с тем
+  же --notes (22:20:44–22:20:48). Фид GitHub Pages обновлён (0511cf2 → b512588 → 5ba373a),
+  хаб «Скачать» — сетап и APK 2.0.31 (2.0.30 убраны как устаревшие). Артефакты:
+  builds/duopulse_2.0.31_release/, builds/duopulse_2.0.31_android_release/,
+  builds/DuoPulse-2.0.31-setup-release.exe, builds/DuoPulse-2.0.31-android-release.apk. Собран
+  из рабочего дерева, как 2.0.25–2.0.30 (включает незакоммиченный WIP карточек 324/325/326).
+- Коммиты: 8aaa8f5 (правка продукта + стенды + документация + карточки 344/355 — общие файлы
+  с чужим WIP: main.rs, tabs/mod.rs, AGENTS.md, CHANGELOG.md блоками «HEAD + своё», коммитное
+  дерево собрано и проверено во временном worktree с RUSTUP_TOOLCHAIN gnu и сгенерированным
+  content/gen/duopulse-content.js на месте; предупреждения «never used» duo_mobile.rs в этом
+  дереве — от HEAD без чужого WIP, в рабочем дереве их нет); 52629dd — release-коммит; CHANGELOG
+  и карточка done — закрывающий коммит. Карточка duopulse-355 зарегистрирована в «Хабе ИИ»
+  (kind=task), отчёт по пожеланию w_Dp321StaleStands — там же.
+- Окончание работы (с релизом и оформлением): 27.12.2026 22:25.
