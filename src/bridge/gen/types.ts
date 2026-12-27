@@ -54,9 +54,10 @@ export type Int64 = number;
  * Реестр типов IPC-контракта bridge (все поля — ссылки на типы).
  */
 export interface DuoPulseBridgeContract {
-  AdblockSetEnabledParams: AdblockSetEnabledParams;
   AdblockStatusResult: AdblockStatusResult;
+  AdblockLearnedInfo: AdblockLearnedInfo;
   AdblockListInfo: AdblockListInfo;
+  AdblockSetEnabledParams: AdblockSetEnabledParams;
   AdblockUpdateListsParams: AdblockUpdateListsParams;
   AilaLoginParams: AilaLoginParams;
   AilaStatusResult: AilaStatusResult;
@@ -273,13 +274,6 @@ export interface DuoPulseBridgeContract {
   WebAppMetaSnapshot: WebAppMetaSnapshot;
 }
 /**
- * adblock.set_enabled: site=None — глобальный тумблер; Some — исключение сайта (white-list, docs/04 §1.2). on=true снимает исключение.
- */
-export interface AdblockSetEnabledParams {
-  on: boolean;
-  site?: string | null;
-}
-/**
  * adblock.status (и результат set_enabled/update_lists): снапшот состояния блокировщика для меню и e2e.
  */
 export interface AdblockStatusResult {
@@ -291,6 +285,10 @@ export interface AdblockStatusResult {
    * Глобальный тумблер.
    */
   enabled: boolean;
+  /**
+   * Выученные правила самообучения (duopulse-342): хост, сайт, на страницах которого он режется, и дата; пусто — ничего не выучено.
+   */
+  learned: AdblockLearnedInfo[];
   lists: AdblockListInfo[];
   /**
    * Движок построен (списки загружены/из кэша) — фильтрация активна.
@@ -313,6 +311,23 @@ export interface AdblockStatusResult {
    */
   siteExceptions: string[];
 }
+/**
+ * Выученное правило самообучения (duopulse-342): хост режется только на страницах сайта-источника (`||host^$domain=site`).
+ */
+export interface AdblockLearnedInfo {
+  /**
+   * Дата выучивания (YYYY-MM-DD, UTC) — потолок «N новых за сутки».
+   */
+  date: string;
+  /**
+   * Хост, который блокируется.
+   */
+  host: string;
+  /**
+   * Сайт-источник (eTLD+1 страницы, доложившей преролл): правило действует только на страницах этого сайта.
+   */
+  site: string;
+}
 export interface AdblockListInfo {
   /**
    * Последняя ошибка загрузки (None — ошибок нет).
@@ -331,6 +346,13 @@ export interface AdblockListInfo {
    * Успешная загрузка, unix-ms (0 — списка ещё не было).
    */
   updatedAt: number;
+}
+/**
+ * adblock.set_enabled: site=None — глобальный тумблер; Some — исключение сайта (white-list, docs/04 §1.2). on=true снимает исключение.
+ */
+export interface AdblockSetEnabledParams {
+  on: boolean;
+  site?: string | null;
 }
 /**
  * adblock.update_lists: обновить списки блокировщика.

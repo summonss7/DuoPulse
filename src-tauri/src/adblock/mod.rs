@@ -44,9 +44,13 @@
 //! (content/ad-learn.ts) распознаёт рекламу ПЕРЕД контентом — играющее
 //! короткое видео + маркер «Реклама/Пропустить» — и докладывает хосты
 //! WebMessage'ом «ad-learn» → [`AdblockService::learn_ad_hosts`]: Core
-//! дописывает правила `||host^` в `profile/filters/duopulse-learned.txt` и
-//! подменяет крошечный learned-движок — новые рекламные хосты режутся без
-//! пересборки списков и перезапуска, на всех сайтах. Гварды: свой сайт/eTLD+1
+//! дописывает правила `||host^$domain=сайт` в `profile/filters/duopulse-
+//! learned.txt` и подменяет крошечный learned-движок — новые рекламные хосты
+//! режутся без пересборки списков и перезапуска, только на страницах сайта-
+//! докладчика (duopulse-342: доклад пишет недоверенная страница — сайт Core
+//! берёт из адреса самой вкладки и сверяет с полем сообщения, потолки
+//! 25/сутки на сайт · 50 на сайт · 200 всего, очистка — adblock.clear_learned).
+//! Гварды: свой сайт/eTLD+1
 //! страницы, семья YouTube (SSAI-механика 089), хосты длинного контента
 //! (негативный кэш детектора), белый список сайта.
 //!
@@ -326,6 +330,9 @@ pub struct AdblockStatusResult {
     /// Ответов, чьи тела реально переписаны ($replace), за сеанс.
     pub replaced_total: u64,
     pub lists: Vec<AdblockListInfo>,
+    /// Выученные правила самообучения (duopulse-342): хост, сайт, на
+    /// страницах которого он режется, и дата; пусто — ничего не выучено.
+    pub learned: Vec<AdblockLearnedInfo>,
     /// Сайты-исключения (хосты).
     pub site_exceptions: Vec<String>,
 }
@@ -343,6 +350,20 @@ pub struct AdblockListInfo {
     /// Последняя ошибка загрузки (None — ошибок нет).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// Выученное правило самообучения (duopulse-342): хост режется только на
+/// страницах сайта-источника (`||host^$domain=site`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdblockLearnedInfo {
+    /// Хост, который блокируется.
+    pub host: String,
+    /// Сайт-источник (eTLD+1 страницы, доложившей преролл): правило
+    /// действует только на страницах этого сайта.
+    pub site: String,
+    /// Дата выучивания (YYYY-MM-DD, UTC) — потолок «N новых за сутки».
+    pub date: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -462,15 +483,16 @@ struct Inner {
     /// (digest'ы кэша не смешиваем) и не зависит от выкачки списков.
     learned_engine: Option<Arc<Engine>>,
     /// Число выученных правил (статус — псевдо-список «duopulse-learned»).
-    learned_rules: u32,
+    learned: Vec<AdblockLearnedInfo>,
     /// Последняя допись learned-правил (unix-ms; статус).
     learned_at: i64,
     /// Негативный кэш контента (duopulse-314): хосты, замеченные источниками
     /// ДЛИННОГО видео (>5 мин), — детектор шлёт их с каждым докладом. Учить
     /// их рекламными нельзя: маркер «Реклама» в DOM переживает конец
     /// преролла, а длительность — единственная защита от ложного заучивания
-    /// CDN основного видео.
-    content_hosts: std::collections::HashSet<String>,
+    /// CDN основного видео. Ключ — сайт-источник (duopulse-342): «контент»
+    /// чужой страницы не гасит выучивание прероллов на других сайтах.
+    content_hosts: std::collections::HashMap<String, std::collections::HashSet<String>>,
 }
 
 /// Состояние Core для `adblock.*` (docs/05 §2); регистрируется через
@@ -514,9 +536,9 @@ impl AdblockService {
                 frame_computing: std::collections::HashSet::new(),
                 force_update: false,
                 learned_engine: None,
-                learned_rules: 0,
+                learned: Vec::new(),
                 learned_at: 0,
-                content_hosts: std::collections::HashSet::new(),
+                content_hosts: std::collections::HashMap::new(),
             }),
             wake: Condvar::new(),
             profile_dir: profile_dir.to_path_buf(),
@@ -698,38 +720,85 @@ impl AdblockService {
     }
 
     /// Загрузка выученных правил с диска (старт; файл мог дописаться
-    /// прошлой сессией). Ошибки чтения = «ещё не учили» — не ошибка.
+    /// прошлой сессией). Ошибки чтения = «ещё не учили» — не ошибка. Файл
+    /// прежних версий (глобальные `||host^` до duopulse-342) читается с
+    /// областью из комментария «! дата преролл на сайт»; правило без
+    /// комментария не загружается. В новом формате файл переписывается при
+    /// первой дописи.
     fn load_learned(&self) {
         let text = std::fs::read_to_string(self.learned_path()).unwrap_or_default();
-        let rules = count_rules(&text);
-        let engine = Self::learned_engine_from_text(&text, rules);
+        let learned = parse_learned_text(&text);
+        let engine = Self::learned_engine(&learned);
+        let at = std::fs::metadata(self.learned_path())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
         let mut guard = self.inner.lock().expect("adblock: лок не отравлен");
-        guard.learned_rules = rules;
-        guard.learned_engine = engine.map(Arc::new);
+        guard.learned = learned;
+        guard.learned_engine = engine;
+        guard.learned_at = at;
     }
 
-    /// Крошечный движок только из learned-текста: сетевые правила, прав у
-    /// него нет — ресурсы скриптлетов подключаем на общих основаниях
-    /// (безопасно и дёшево, `||host^` их не использует).
-    fn learned_engine_from_text(text: &str, rules: u32) -> Option<Engine> {
-        if rules == 0 {
+    /// Крошечный движок только из выученных правил `||host^$domain=site`:
+    /// прав у него нет — ресурсы скриптлетов подключаем на общих основаниях
+    /// (безопасно и дёшево, такие правила их не используют).
+    fn learned_engine(learned: &[AdblockLearnedInfo]) -> Option<Arc<Engine>> {
+        if learned.is_empty() {
             return None;
         }
+        let rules: Vec<String> = learned.iter().map(learned_rule_text).collect();
         let mut set = adblock::lists::FilterSet::new(false);
-        set.add_filters(text.lines(), ParseOptions::default());
+        set.add_filters(rules.iter().map(String::as_str), ParseOptions::default());
         let mut engine = Engine::from_filter_set(set, true);
         engine.use_resources(scriptlet_resources().iter().cloned());
-        Some(engine)
+        Some(Arc::new(engine))
+    }
+
+    /// duopulse-342: доклад из недоверенной страницы. `tab_url` — адрес
+    /// вкладки по данным Core; сайт доклада (`page`) обязан с ним совпасть,
+    /// иначе доклад отброшен целиком (вместе с «контентом»): init-скрипты
+    /// исполняются в главном мире страницы, и любой её скрипт может
+    /// прислать «ad-learn» от имени другого сайта. Совпавший сайт — область
+    /// выученных правил (`$domain=`): страница способна сломать только себя.
+    pub fn learn_ad_hosts_report(
+        &self,
+        report_page: Option<&str>,
+        tab_url: Option<&str>,
+        media: &[String],
+        vast: &[String],
+        content: &[String],
+    ) -> u32 {
+        let (Some(report), Some(tab)) = (report_page, tab_url) else {
+            return 0;
+        };
+        match (site_host_of(report), site_host_of(tab)) {
+            (Some(site), Some(tab_site)) if site == tab_site => {
+                self.learn_ad_hosts(tab, media, vast, content)
+            }
+            _ => {
+                eprintln!("[adblock-learn] доклад от имени «{report}» при вкладке «{tab}» отброшен");
+                0
+            }
+        }
     }
 
     /// duopulse-314, самообучение: детектор преролла контент-бандла
-    /// докладывает хосты страницы — Core дописывает правила `||host^` в
-    /// learned-файл и подменяет крошечный движок без пересборки основных.
-    /// `media` — хосты играющего рекламного видео (самый сильный сигнал:
-    /// креатив буквально играет перед контентом), `vast` — хосты
-    /// VAST/ротаторов из resource-timing страницы, `content` — хосты
-    /// ДЛИННОГО видео (>5 мин) той же страницы — негативный кэш, их учить
-    /// нельзя. Возвращает число дописанных правил.
+    /// докладывает хосты страницы — Core дописывает правила в learned-файл
+    /// и подменяет крошечный движок без пересборки основных. `media` —
+    /// хосты играющего рекламного видео (самый сильный сигнал: креатив
+    /// буквально играет перед контентом), `vast` — хосты VAST/ротаторов из
+    /// resource-timing страницы, `content` — хосты ДЛИННОГО видео (>5 мин)
+    /// той же страницы — негативный кэш, их учить нельзя. Возвращает число
+    /// дописанных правил.
+    ///
+    /// duopulse-342: `page` — адрес САМОЙ вкладки (см.
+    /// [`Self::learn_ad_hosts_report`]); правило получает область
+    /// `||host^$domain=сайт` и потолки — список пишет недоверенная страница:
+    /// [`LEARN_DAILY_PER_SITE`] новых хостов на сайт за сутки,
+    /// [`LEARN_PER_SITE`] на сайт всего, [`LEARN_TOTAL`] в файле (старейшие
+    /// вытесняются).
     pub fn learn_ad_hosts(
         &self,
         page: &str,
@@ -737,16 +806,34 @@ impl AdblockService {
         vast: &[String],
         content: &[String],
     ) -> u32 {
-        let page_host = normalize_site(page).unwrap_or_default();
-        if page_host.is_empty() {
+        let page_host = site_host_of(page).unwrap_or_default();
+        if page_host.is_empty() || !valid_site(&page_host) {
             return 0; // адрес страницы не разобрать — не учим
         }
+        let scope = learn_scope(&page_host);
         let mut guard = self.inner.lock().expect("adblock: лок не отравлен");
         // Негативный кэш контента пополняется всегда — даже при выключенном
-        // блокировщике: к моменту включения защита уже стоит.
-        for h in content {
-            if let Some(clean) = learned_host_of(h) {
-                guard.content_hosts.insert(clean);
+        // блокировщике: к моменту включения защита уже стоит. Кэш ПО САЙТУ
+        // (duopulse-342): «длинный контент» чужой страницы не должен гасить
+        // выучивание прероллов на других; размер ограничен — список пишет
+        // недоверенная страница.
+        if !content.is_empty() {
+            let bucket = guard.content_hosts.entry(scope.clone()).or_default();
+            for h in content.iter().take(LEARN_REPORT_MAX) {
+                if let Some(clean) = learned_host_of(h) {
+                    bucket.insert(clean);
+                }
+            }
+            if bucket.len() > CONTENT_HOSTS_PER_SITE {
+                bucket.clear();
+            }
+            let total: usize = guard
+                .content_hosts
+                .values()
+                .map(std::collections::HashSet::len)
+                .sum();
+            if total > CONTENT_HOSTS_MAX {
+                guard.content_hosts.clear();
             }
         }
         if !guard.enabled {
@@ -756,26 +843,21 @@ impl AdblockService {
         if source_host_exempted(&guard.site_exceptions, &format!("https://{page_host}/")) {
             return 0;
         }
-        let existing_text = std::fs::read_to_string(self.learned_path()).unwrap_or_default();
-        let existing: std::collections::BTreeSet<String> = existing_text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('!'))
-            .map(str::to_string)
-            .collect();
         let now = now_ms();
-        // Дата комментария learned-файла: без chrono (крейт — только в
-        // десктопном бине; мобильная либа его не видит) — ручной UTC из
-        // unix-секунд, точность до дня достаточна.
-        let date = {
-            let days = (now / 1000) / 86_400;
-            let (y, m, d) = civil_from_days(days as i64);
-            format!("{y:04}-{m:02}-{d:02}")
-        };
-        let mut new_lines = String::new();
-        let mut added: Vec<String> = Vec::new();
+        let today = today_str(now);
+        let mut today_n = 0;
+        let mut site_n = 0;
+        for e in &guard.learned {
+            if e.site == scope {
+                site_n += 1;
+                if e.date == today {
+                    today_n += 1;
+                }
+            }
+        }
+        let mut new_entries: Vec<AdblockLearnedInfo> = Vec::new();
         let mut seen: std::collections::BTreeSet<String> = Default::default();
-        for host in media.iter().chain(vast.iter()) {
+        for host in media.iter().chain(vast.iter()).take(LEARN_REPORT_MAX * 2) {
             let Some(clean) = learned_host_of(host) else {
                 continue;
             };
@@ -785,34 +867,63 @@ impl AdblockService {
             if !learnable_host(&clean, &page_host) {
                 continue;
             }
-            if guard.content_hosts.contains(&clean) {
+            if guard
+                .content_hosts
+                .get(&scope)
+                .is_some_and(|bucket| bucket.contains(&clean))
+            {
                 continue; // источник длинного контента — не реклама
             }
-            let rule = format!("||{clean}^");
-            if !seen.insert(clean.clone()) || existing.contains(&rule) {
+            if !seen.insert(clean.clone())
+                || guard
+                    .learned
+                    .iter()
+                    .chain(new_entries.iter())
+                    .any(|e| e.site == scope && e.host == clean)
+            {
                 continue;
             }
-            new_lines.push_str(&format!("! {date} преролл на {page_host}\n{rule}\n"));
-            added.push(rule);
+            if today_n + new_entries.len() >= LEARN_DAILY_PER_SITE
+                || site_n + new_entries.len() >= LEARN_PER_SITE
+            {
+                break; // потолок сайта: доклад пишет недоверенная страница
+            }
+            new_entries.push(AdblockLearnedInfo {
+                host: clean,
+                site: scope.clone(),
+                date: today.clone(),
+            });
         }
-        if added.is_empty() {
+        if new_entries.is_empty() {
             return 0;
         }
-        let _ = std::fs::create_dir_all(self.learned_path().parent().unwrap_or(&self.profile_dir));
-        let mut text = existing_text;
-        if !text.ends_with('\n') && !text.is_empty() {
-            text.push('\n');
+        let added = new_entries.len();
+        for e in &new_entries {
+            eprintln!("[adblock-learn] +{} (преролл на {page_host})", learned_rule_text(e));
         }
-        text.push_str(&new_lines);
-        atomic_write(&self.learned_path(), text.as_bytes());
-        let rules = count_rules(&text);
-        guard.learned_engine = Self::learned_engine_from_text(&text, rules).map(Arc::new);
-        guard.learned_rules = rules;
+        guard.learned.append(&mut new_entries);
+        // Файл общий на все сайты: переполнение вытесняет старейшие (FIFO).
+        let overflow = guard.learned.len().saturating_sub(LEARN_TOTAL);
+        guard.learned.drain(..overflow);
+        let text = learned_file_text(&guard.learned);
+        guard.learned_engine = Self::learned_engine(&guard.learned);
         guard.learned_at = now;
-        for r in &added {
-            eprintln!("[adblock-learn] +{r} (преролл на {page_host})");
-        }
-        added.len() as u32
+        let _ = std::fs::create_dir_all(self.learned_path().parent().unwrap_or(&self.profile_dir));
+        atomic_write(&self.learned_path(), text.as_bytes());
+        added as u32
+    }
+
+    /// duopulse-342: убрать всё выученное — файл профиля и движок (кнопка
+    /// «Очистить» в «Диагностике», стенды). Страница доложит преролл снова —
+    /// правило вернётся, уже с областью своего сайта.
+    pub fn clear_learned(&self) -> AdblockStatusResult {
+        let mut guard = self.inner.lock().expect("adblock: лок не отравлен");
+        guard.learned.clear();
+        guard.learned_engine = None;
+        guard.learned_at = 0;
+        drop(guard);
+        let _ = std::fs::remove_file(self.learned_path());
+        self.status()
     }
 
     /// adblock.status: снапшот состояния для UI/e2e.
@@ -837,11 +948,11 @@ impl AdblockService {
         // контракта): псевдо-источник «learned:», обновление — рантаймом.
         // Только при непустом наборе — пустой «список» лишь шумит в статусе
         // (и в UI, и в asserts существующих тестов).
-        if guard.learned_rules > 0 {
+        if !guard.learned.is_empty() {
             lists.push(AdblockListInfo {
                 name: "duopulse-learned".into(),
                 source: "learned:".into(),
-                rules: guard.learned_rules,
+                rules: guard.learned.len() as u32,
                 updated_at: guard.learned_at,
                 error: None,
             });
@@ -854,6 +965,7 @@ impl AdblockService {
             replace_rules: guard.replace_rules.iter().filter(|r| !r.exception).count() as u32,
             replaced_total: guard.replaced_total,
             lists,
+            learned: guard.learned.clone(),
             site_exceptions: guard.site_exceptions.iter().cloned().collect(),
         }
     }
@@ -1831,6 +1943,177 @@ fn etld1(host: &str) -> String {
     } else {
         labels[n.saturating_sub(2)..].join(".")
     }
+}
+
+/// duopulse-342: потолки самообучения — список хостов пишет недоверенная
+/// страница, выученное обязано оставаться ограниченным. Новых хостов на
+/// сайт за сутки.
+const LEARN_DAILY_PER_SITE: usize = 25;
+/// Правил на сайт всего (в файле на все сайты — не более четверти).
+const LEARN_PER_SITE: usize = 50;
+/// Всего правил в learned-файле; переполнение вытесняет старейшие (FIFO).
+const LEARN_TOTAL: usize = 200;
+/// Хостов одного вида в одном докладе: дальше Core не читает.
+const LEARN_REPORT_MAX: usize = 64;
+/// Негативный кэш контента: хостов на сайт и на все сайты (переполнение
+/// очищает).
+const CONTENT_HOSTS_PER_SITE: usize = 1024;
+const CONTENT_HOSTS_MAX: usize = 4096;
+
+/// Сайт-источник правила (duopulse-342): eTLD+1 страницы, доложившей
+/// преролл; IP-адрес и хост без точки (localhost) — сами себе сайт: стенды
+/// различают `localhost` и `127.0.0.1`, как рекламный CDN и сайт.
+fn is_ip_host(host: &str) -> bool {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+}
+
+fn learn_scope(host: &str) -> String {
+    if is_ip_host(host) || !host.contains('.') {
+        host.to_string()
+    } else {
+        etld1(host)
+    }
+}
+
+/// Сайт доклада или адрес вкладки → хост сайта — один вид для сверки
+/// (`learn_ad_hosts_report`): из URL берётся host, из «host[:port]» детектора
+/// (он шлёт location.host — на нестандартном порту с портом) порт срезается;
+/// «www.» снимается как в normalize_site. None — адрес не разобрать.
+fn site_host_of(input: &str) -> Option<String> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let host = if raw.contains("://") {
+        tauri::Url::parse(raw).ok()?.host_str()?.to_string()
+    } else {
+        raw.to_string()
+    };
+    let host = if let Some(rest) = host.strip_prefix('[') {
+        // IPv6 — «[::1]» (как host_str у url), порт — «[::1]:8080»
+        format!("[{}]", rest.split(']').next().unwrap_or(""))
+    } else {
+        host.split(':').next().unwrap_or("").to_string()
+    };
+    let host = host.trim_start_matches("www.").to_ascii_lowercase();
+    if host.is_empty() || host.contains(char::is_whitespace) || host.contains('/') {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+/// Адрес страницы, с которого можно учить: DNS-имя, IP или localhost
+/// (внутренние схемы about:/chrome-error: сайтом не считаются).
+fn valid_site(host: &str) -> bool {
+    host == "localhost" || is_ip_host(host) || learned_host_of(host).is_some()
+}
+
+/// Текст выученного правила: область — сайт-источник.
+fn learned_rule_text(e: &AdblockLearnedInfo) -> String {
+    format!("||{}^$domain={}", e.host, e.site)
+}
+
+/// Файл выученных правил целиком: каждая допись переписывает файл — заодно
+/// переводит формат прежних версий (глобальные `||host^`) в новый.
+fn learned_file_text(learned: &[AdblockLearnedInfo]) -> String {
+    let mut text = String::from(
+        "! DuoPulse: выученные преролл-хосты (самообучение блокировщика).\n\
+         ! Правило действует только на страницах сайта-источника ($domain=).\n\
+         ! Удалить все — «Диагностика» -> «Самообучение блокировщика» -> «Очистить».\n",
+    );
+    for e in learned {
+        text.push_str(&format!(
+            "! {} преролл на {}\n{}\n",
+            if e.date.is_empty() { "----------" } else { &e.date },
+            e.site,
+            learned_rule_text(e)
+        ));
+    }
+    text
+}
+
+/// Дата доклада (UTC, YYYY-MM-DD) — потолок «N новых за сутки».
+fn today_str(now_ms: i64) -> String {
+    let (y, m, d) = civil_from_days(now_ms.div_euclid(1000) / 86_400);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn is_date_str(s: &str) -> bool {
+    s.len() == 10
+        && s.bytes()
+            .enumerate()
+            .all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+}
+
+/// Разбор learned-файла: правило `||host^$domain=site` (duopulse-342), перед
+/// ним — комментарий «! YYYY-MM-DD преролл на сайт» (дата потолка «N в
+/// сутки», комментарий относится к ближайшему следующему правилу).
+/// Глобальные `||host^` прежних версий (до duopulse-342) наследуют сайт и
+/// дату комментария; правило без своего комментария не загружается — область
+/// неизвестна, безопаснее забыть.
+fn parse_learned_text(text: &str) -> Vec<AdblockLearnedInfo> {
+    let mut out: Vec<AdblockLearnedInfo> = Vec::new();
+    let mut pending: Option<(String, String)> = None; // (дата, сайт) комментария
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(rest) = line.strip_prefix('!') {
+            pending = None;
+            if let Some((date, site)) = rest.trim().split_once(" преролл на ") {
+                let date = date.trim();
+                if is_date_str(date) {
+                    pending = normalize_site(site.trim())
+                        .ok()
+                        .map(|s| (date.to_string(), learn_scope(&s)));
+                }
+            }
+            continue;
+        }
+        let Some(pattern) = line.strip_prefix("||") else {
+            continue;
+        };
+        // комментарий относится только к ближайшему следующему правилу
+        let comment = pending.take();
+        let (pattern, options) = match pattern.split_once('$') {
+            Some((p, o)) => (p, Some(o)),
+            None => (pattern, None),
+        };
+        let Some(host) = learned_host_of(pattern.trim_end_matches('^')) else {
+            continue;
+        };
+        let (site, date) = match options {
+            // своя же запись: `domain=site`, одна область на правило
+            Some(opts) => {
+                let Some(dom) = opts.split('|').find_map(|o| o.strip_prefix("domain=")) else {
+                    continue;
+                };
+                if !valid_site(dom) {
+                    continue;
+                }
+                let scope = learn_scope(dom);
+                let date = comment
+                    .as_ref()
+                    .filter(|p| p.1 == scope)
+                    .map(|p| p.0.clone())
+                    .unwrap_or_default();
+                (scope, date)
+            }
+            None => match comment {
+                Some((date, site)) => (site.clone(), date.clone()),
+                None => continue,
+            },
+        };
+        if !out.iter().any(|e| e.host == host && e.site == site) {
+            out.push(AdblockLearnedInfo { host, site, date });
+        }
+    }
+    // Потолок файла действует и при чтении: старейшие лишние не поднимаются.
+    let overflow = out.len().saturating_sub(LEARN_TOTAL);
+    out.drain(..overflow);
+    out
 }
 
 /// Гражданская дата из дней с эпохи (1970-01-01) — григорианская, без
@@ -4259,6 +4542,332 @@ mod tests {
             1
         );
         assert!(svc.should_block(None, "https://ad-one.host/x.mp4", "media", Some("https://a.site/")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Область — eTLD+1 сайта-докладчика (поддомены входят, чужие — нет);
+    /// IP и localhost — сами себе сайт (поддомен localhost — тот же сайт);
+    /// файл — в новом формате с областью.
+    #[test]
+    fn learned_scope_is_etld1_ip_or_localhost() {
+        let svc = learned_service("scope2");
+        assert_eq!(
+            svc.learn_ad_hosts("news.example.co.uk", &["ad-net.example".into()], &[], &[]),
+            1
+        );
+        let uri = "https://ad-net.example/vast";
+        assert!(svc.should_block(
+            Some("https://www.example.co.uk/x"),
+            uri,
+            "xhr",
+            Some("https://www.example.co.uk/x")
+        ));
+        assert!(!svc.should_block(Some("https://other.co.uk/x"), uri, "xhr", Some("https://other.co.uk/x")));
+        assert!(!svc.should_block(
+            Some("https://example.co.uk.evil.org/x"),
+            uri,
+            "xhr",
+            Some("https://example.co.uk.evil.org/x")
+        ));
+        // локальные стенды: localhost и 127.0.0.1 — разные сайты
+        assert_eq!(svc.learn_ad_hosts("localhost", &["127.0.0.1".into()], &[], &[]), 1);
+        let local = "http://127.0.0.1:8931/ad.mp4";
+        assert!(svc.should_block(
+            Some("http://localhost:8931/p"),
+            local,
+            "media",
+            Some("http://localhost:8931/p")
+        ));
+        // поддомен — тот же сайт (семантика $domain=), режется
+        assert!(svc.should_block(
+            Some("http://b.localhost:8931/p"),
+            local,
+            "media",
+            Some("http://b.localhost:8931/p")
+        ));
+        assert!(!svc.should_block(
+            Some("http://127.0.0.1:8931/p"),
+            local,
+            "media",
+            Some("http://127.0.0.1:8931/p")
+        ));
+        let text = std::fs::read_to_string(svc.learned_path()).unwrap();
+        assert!(text.contains("||ad-net.example^$domain=example.co.uk"), "{text}");
+        assert!(text.contains("||127.0.0.1^$domain=localhost"), "{text}");
+    }
+
+    /// Сайт доклада = адрес вкладки Core: поле «page» ему обязано совпасть.
+    #[test]
+    fn learn_report_page_must_match_tab_url() {
+        let svc = learned_service("trust");
+        let hosts = ["cdn.victim.example".into()];
+        // поддельный доклад от имени чужого сайта — отброшен
+        assert_eq!(
+            svc.learn_ad_hosts_report(
+                Some("victim.example"),
+                Some("https://site-a.example/page"),
+                &hosts,
+                &[],
+                &["x.y.z".into()]
+            ),
+            0
+        );
+        assert_eq!(
+            svc.learn_ad_hosts_report(
+                Some("https://www.victim.example/"),
+                Some("https://site-a.example/"),
+                &hosts,
+                &[],
+                &[]
+            ),
+            0
+        );
+        assert_eq!(svc.learn_ad_hosts_report(None, Some("https://site-a.example/"), &hosts, &[], &[]), 0);
+        assert_eq!(svc.learn_ad_hosts_report(Some("site-a.example"), None, &hosts, &[], &[]), 0);
+        // отброшенный доклад не оставляет и «контента» в негативном кэше
+        assert!(svc.inner.lock().unwrap().content_hosts.is_empty());
+        assert!(svc.status().learned.is_empty());
+        // свой сайт (www снят, путь и схема не мешают) — учится
+        assert_eq!(
+            svc.learn_ad_hosts_report(
+                Some("site-a.example"),
+                Some("https://www.site-a.example/watch?x=1"),
+                &hosts,
+                &[],
+                &[]
+            ),
+            1
+        );
+        assert_eq!(svc.status().learned[0].site, "site-a.example");
+        // порт — не часть сайта: детектор шлёт location.host (на нестандартном
+        // порту — с портом), вкладка — полный URL; чужой порт того же хоста —
+        // тот же сайт
+        assert_eq!(
+            svc.learn_ad_hosts_report(
+                Some("localhost:8931"),
+                Some("http://localhost:8931/preroll.html"),
+                &["127.0.0.1".to_string()],
+                &[],
+                &[]
+            ),
+            1
+        );
+        assert_eq!(svc.learn_ad_hosts_report(Some("site-a.example:8443"), Some("https://site-a.example/"), &hosts, &[], &[]), 0, "хост уже выучен");
+        assert_eq!(
+            svc.learn_ad_hosts_report(Some("site-a.example:8443"), Some("https://site-a.example/"), &["other.host.example".into()], &[], &[]),
+            1
+        );
+        // внутренние схемы сайтом не считаются
+        assert_eq!(svc.learn_ad_hosts("about:blank", &["x.y.z".into()], &[], &[]), 0);
+        assert_eq!(svc.learn_ad_hosts("chrome-error://chromewebdata/", &["x.y.z".into()], &[], &[]), 0);
+    }
+
+    /// Потолки: 25 новых хостов на сайт за сутки, 50 на сайт всего, 200 в
+    /// файле (старейшие вытесняются); гигантский доклад читается не весь.
+    #[test]
+    fn learn_caps_daily_total_and_report_size() {
+        let svc = learned_service("caps");
+        let hosts = |n: usize, prefix: &str| -> Vec<String> {
+            (0..n).map(|i| format!("{prefix}{i}.ad-example.test")).collect()
+        };
+        // у выученных правил — дата «вчера»: суточный потолок снова свободен
+        let age = |svc: &AdblockService| {
+            let mut guard = svc.inner.lock().unwrap();
+            for e in &mut guard.learned {
+                e.date = "2000-01-01".into();
+            }
+        };
+        let fill = |svc: &AdblockService, site: &str, tag: &str| -> usize {
+            let n = svc.learn_ad_hosts(site, &hosts(300, tag), &[], &[]);
+            age(svc);
+            (n + svc.learn_ad_hosts(site, &hosts(300, &format!("{tag}x")), &[], &[])) as usize
+        };
+        // 300 хостов одним докладом — выучено ровно по суточному потолку
+        assert_eq!(
+            svc.learn_ad_hosts("site-a.example", &hosts(300, "a"), &[], &[]),
+            LEARN_DAILY_PER_SITE as u32
+        );
+        assert_eq!(svc.status().learned.len(), LEARN_DAILY_PER_SITE);
+        // тот же день — сайт исчерпал сутки
+        assert_eq!(svc.learn_ad_hosts("site-a.example", &hosts(5, "late"), &[], &[]), 0);
+        // на следующий день учит снова — до общего потолка на сайт, дальше никогда
+        age(&svc);
+        assert_eq!(fill(&svc, "site-a.example", "a2"), LEARN_PER_SITE - LEARN_DAILY_PER_SITE);
+        age(&svc);
+        assert_eq!(svc.learn_ad_hosts("site-a.example", &hosts(300, "a3"), &[], &[]), 0);
+        assert_eq!(
+            svc.status().learned.iter().filter(|e| e.site == "site-a.example").count(),
+            LEARN_PER_SITE
+        );
+        // файл общий: 4 сайта по 50 заполняют его целиком, правило пятого
+        // вытесняет старейшее (FIFO), длина файла не растёт
+        for s in ["b", "c", "d"] {
+            assert_eq!(fill(&svc, &format!("site-{s}.example"), s), LEARN_PER_SITE, "сайт {s}");
+        }
+        let before = svc.status().learned;
+        assert_eq!(before.len(), LEARN_TOTAL);
+        assert_eq!(before[0].host, "a0.ad-example.test");
+        age(&svc);
+        assert_eq!(
+            svc.learn_ad_hosts("site-z.example", &["z0.ad-example.test".into()], &[], &[]),
+            1
+        );
+        let after = svc.status().learned;
+        assert_eq!(after.len(), LEARN_TOTAL);
+        assert_eq!(after[0].host, "a1.ad-example.test", "старейшее вытеснено");
+        assert_eq!(after.last().unwrap().host, "z0.ad-example.test");
+        // вытесненное больше не режет, свежее режет
+        assert!(!svc.should_block(
+            Some("https://site-a.example/"),
+            "https://a0.ad-example.test/x",
+            "script",
+            Some("https://site-a.example/")
+        ));
+        assert!(svc.should_block(
+            Some("https://site-z.example/"),
+            "https://z0.ad-example.test/x",
+            "script",
+            Some("https://site-z.example/")
+        ));
+        // потолок файла действует и при чтении
+        let text = std::fs::read_to_string(svc.learned_path()).unwrap();
+        assert_eq!(parse_learned_text(&text).len(), LEARN_TOTAL);
+    }
+
+    /// Негативный кэш контента — по сайту и с потолком: «контент» страницы A
+    /// не гасит выучивание прероллов на сайте B; лавина хостов очищает кэш.
+    #[test]
+    fn content_cache_is_per_site_and_bounded() {
+        let svc = learned_service("content");
+        assert_eq!(
+            svc.learn_ad_hosts("site-a.example", &[], &[], &["cdn.shared.example".into()]),
+            0
+        );
+        // на сайте A хост — контент, учить нельзя
+        assert_eq!(svc.learn_ad_hosts("site-a.example", &["cdn.shared.example".into()], &[], &[]), 0);
+        // на сайте B тот же хост — преролл: учится (область — сайт B)
+        assert_eq!(svc.learn_ad_hosts("site-b.example", &["cdn.shared.example".into()], &[], &[]), 1);
+        assert!(!svc.should_block(
+            Some("https://site-a.example/"),
+            "https://cdn.shared.example/x.mp4",
+            "media",
+            Some("https://site-a.example/")
+        ));
+        assert!(svc.should_block(
+            Some("https://site-b.example/"),
+            "https://cdn.shared.example/x.mp4",
+            "media",
+            Some("https://site-b.example/")
+        ));
+        // лавина «контента» с одной страницы: кэш ограничен
+        let flood: Vec<String> = (0..CONTENT_HOSTS_MAX * 2).map(|i| format!("h{i}.long-content.test")).collect();
+        for chunk in flood.chunks(LEARN_REPORT_MAX) {
+            svc.learn_ad_hosts("site-c.example", &[], &[], chunk);
+        }
+        let cached: usize = svc
+            .inner
+            .lock()
+            .unwrap()
+            .content_hosts
+            .values()
+            .map(std::collections::HashSet::len)
+            .sum();
+        assert!(cached <= CONTENT_HOSTS_MAX, "кэш вырос до {cached}");
+    }
+
+    /// Файл прежних версий (глобальные `||host^`): правило наследует сайт и
+    /// дату из комментария и действует только на сайте-источнике; правило
+    /// без комментария не загружается; первая допись переписывает файл.
+    #[test]
+    fn legacy_learned_file_migrates_scoped() {
+        let dir = {
+            let _env = ENV_LOCK.lock().unwrap();
+            let dir = std::env::temp_dir().join(format!("duopulse-adblock-learn-legacy-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("filters")).unwrap();
+            std::env::remove_var("DUOPULSE_ADBLOCK_LISTS");
+            dir
+        };
+        std::fs::write(
+            dir.join("filters").join("duopulse-learned.txt"),
+            "! 2026-12-20 преролл на mentalist-hdrezka.net\n\
+             ||hg.korotinushka.org^\n\
+             ! 2026-12-21 преролл на www.uakinogo.io\n\
+             ||ads.uak-cdn.example^\n\
+             ||orphan.ad.example^\n",
+        )
+        .unwrap();
+        let svc = AdblockService::new(&dir);
+        let st = svc.status();
+        assert_eq!(st.learned.len(), 2, "{:?}", st.learned);
+        assert_eq!(
+            st.learned[0],
+            AdblockLearnedInfo {
+                host: "hg.korotinushka.org".into(),
+                site: "mentalist-hdrezka.net".into(),
+                date: "2026-12-20".into(),
+            }
+        );
+        assert_eq!(st.learned[1].site, "uakinogo.io");
+        assert_eq!(st.lists.iter().find(|l| l.name == "duopulse-learned").unwrap().rules, 2);
+        assert!(svc.should_block(
+            Some("https://mentalist-hdrezka.net/1"),
+            "https://hg.korotinushka.org/cover.png",
+            "image",
+            Some("https://mentalist-hdrezka.net/1")
+        ));
+        assert!(!svc.should_block(
+            Some("https://other.site/"),
+            "https://hg.korotinushka.org/cover.png",
+            "image",
+            Some("https://other.site/")
+        ));
+        assert!(!svc.should_block(
+            Some("https://www.uakinogo.io/"),
+            "https://orphan.ad.example/x",
+            "script",
+            Some("https://www.uakinogo.io/")
+        ));
+        // первая допись переписывает файл новым форматом, сироту не возвращает
+        assert_eq!(
+            svc.learn_ad_hosts("mentalist-hdrezka.net", &["ads.adsvelio.com".into()], &[], &[]),
+            1
+        );
+        let text = std::fs::read_to_string(dir.join("filters").join("duopulse-learned.txt")).unwrap();
+        assert!(text.contains("||hg.korotinushka.org^$domain=mentalist-hdrezka.net"), "{text}");
+        assert!(!text.contains("orphan"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// «Очистить»: движок, список и файл пропадают и не возвращаются после
+    /// перезапуска; повторный доклад учит снова.
+    #[test]
+    fn clear_learned_resets_rules_engine_and_file() {
+        let dir = {
+            let _env = ENV_LOCK.lock().unwrap();
+            let dir = std::env::temp_dir().join(format!("duopulse-adblock-learn-clear-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::env::remove_var("DUOPULSE_ADBLOCK_LISTS");
+            dir
+        };
+        let file = dir.join("filters").join("duopulse-learned.txt");
+        {
+            let svc = AdblockService::new(&dir);
+            assert_eq!(svc.learn_ad_hosts("a.site", &["ad.host".into()], &[], &[]), 1);
+            let uri = "https://ad.host/x.mp4";
+            assert!(svc.should_block(Some("https://a.site/"), uri, "media", Some("https://a.site/")));
+            let st = svc.clear_learned();
+            assert!(st.learned.is_empty() && !st.lists.iter().any(|l| l.name == "duopulse-learned"));
+            assert!(!svc.should_block(Some("https://a.site/"), uri, "media", Some("https://a.site/")));
+            assert!(!file.exists());
+            assert_eq!(svc.learn_ad_hosts("a.site", &["ad.host".into()], &[], &[]), 1, "после очистки учит снова");
+            assert!(svc.should_block(Some("https://a.site/"), uri, "media", Some("https://a.site/")));
+            svc.clear_learned();
+        }
+        let svc = AdblockService::new(&dir);
+        assert!(svc.status().learned.is_empty());
+        assert!(!svc.should_block(Some("https://a.site/"), "https://ad.host/x.mp4", "media", Some("https://a.site/")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,141 @@
 {
   "commands": {
+    "adblock.clear_learned": {
+      "handler": "adblock_clear_learned",
+      "params": null,
+      "result": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "AdblockLearnedInfo": {
+            "description": "Выученное правило самообучения (duopulse-342): хост режется только на страницах сайта-источника (`||host^$domain=site`).",
+            "properties": {
+              "date": {
+                "description": "Дата выучивания (YYYY-MM-DD, UTC) — потолок «N новых за сутки».",
+                "type": "string"
+              },
+              "host": {
+                "description": "Хост, который блокируется.",
+                "type": "string"
+              },
+              "site": {
+                "description": "Сайт-источник (eTLD+1 страницы, доложившей преролл): правило действует только на страницах этого сайта.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "host",
+              "site"
+            ],
+            "type": "object"
+          },
+          "AdblockListInfo": {
+            "properties": {
+              "error": {
+                "description": "Последняя ошибка загрузки (None — ошибок нет).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "rules": {
+                "description": "Число правил в последней загруженной версии.",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "http(s)-адрес или путь файла-источника.",
+                "type": "string"
+              },
+              "updatedAt": {
+                "description": "Успешная загрузка, unix-ms (0 — списка ещё не было).",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "rules",
+              "source",
+              "updatedAt"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "adblock.status (и результат set_enabled/update_lists): снапшот состояния блокировщика для меню и e2e.",
+        "properties": {
+          "blockedTotal": {
+            "description": "Заблокировано запросов за сеанс.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Глобальный тумблер.",
+            "type": "boolean"
+          },
+          "learned": {
+            "description": "Выученные правила самообучения (duopulse-342): хост, сайт, на страницах которого он режется, и дата; пусто — ничего не выучено.",
+            "items": {
+              "$ref": "#/definitions/AdblockLearnedInfo"
+            },
+            "type": "array"
+          },
+          "lists": {
+            "items": {
+              "$ref": "#/definitions/AdblockListInfo"
+            },
+            "type": "array"
+          },
+          "ready": {
+            "description": "Движок построен (списки загружены/из кэша) — фильтрация активна.",
+            "type": "boolean"
+          },
+          "replaceRules": {
+            "description": "Загружено $replace-правил перезаписи ответов (карточка duopulse-050; живые правила uBO движок adblock-rs игнорирует — парсит их наш слой).",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "replacedTotal": {
+            "description": "Ответов, чьи тела реально переписаны ($replace), за сеанс.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "seenTotal": {
+            "description": "Всех http(s)-запросов через перехватчик (диагностика P-07).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "siteExceptions": {
+            "description": "Сайты-исключения (хосты).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "blockedTotal",
+          "enabled",
+          "learned",
+          "lists",
+          "ready",
+          "replaceRules",
+          "replacedTotal",
+          "seenTotal",
+          "siteExceptions"
+        ],
+        "title": "AdblockStatusResult",
+        "type": "object"
+      }
+    },
     "adblock.set_enabled": {
       "handler": "adblock_set_enabled",
       "params": {
@@ -25,6 +161,29 @@
       "result": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
+          "AdblockLearnedInfo": {
+            "description": "Выученное правило самообучения (duopulse-342): хост режется только на страницах сайта-источника (`||host^$domain=site`).",
+            "properties": {
+              "date": {
+                "description": "Дата выучивания (YYYY-MM-DD, UTC) — потолок «N новых за сутки».",
+                "type": "string"
+              },
+              "host": {
+                "description": "Хост, который блокируется.",
+                "type": "string"
+              },
+              "site": {
+                "description": "Сайт-источник (eTLD+1 страницы, доложившей преролл): правило действует только на страницах этого сайта.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "host",
+              "site"
+            ],
+            "type": "object"
+          },
           "AdblockListInfo": {
             "properties": {
               "error": {
@@ -74,6 +233,13 @@
             "description": "Глобальный тумблер.",
             "type": "boolean"
           },
+          "learned": {
+            "description": "Выученные правила самообучения (duopulse-342): хост, сайт, на страницах которого он режется, и дата; пусто — ничего не выучено.",
+            "items": {
+              "$ref": "#/definitions/AdblockLearnedInfo"
+            },
+            "type": "array"
+          },
           "lists": {
             "items": {
               "$ref": "#/definitions/AdblockListInfo"
@@ -113,6 +279,7 @@
         "required": [
           "blockedTotal",
           "enabled",
+          "learned",
           "lists",
           "ready",
           "replaceRules",
@@ -130,6 +297,29 @@
       "result": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
+          "AdblockLearnedInfo": {
+            "description": "Выученное правило самообучения (duopulse-342): хост режется только на страницах сайта-источника (`||host^$domain=site`).",
+            "properties": {
+              "date": {
+                "description": "Дата выучивания (YYYY-MM-DD, UTC) — потолок «N новых за сутки».",
+                "type": "string"
+              },
+              "host": {
+                "description": "Хост, который блокируется.",
+                "type": "string"
+              },
+              "site": {
+                "description": "Сайт-источник (eTLD+1 страницы, доложившей преролл): правило действует только на страницах этого сайта.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "host",
+              "site"
+            ],
+            "type": "object"
+          },
           "AdblockListInfo": {
             "properties": {
               "error": {
@@ -179,6 +369,13 @@
             "description": "Глобальный тумблер.",
             "type": "boolean"
           },
+          "learned": {
+            "description": "Выученные правила самообучения (duopulse-342): хост, сайт, на страницах которого он режется, и дата; пусто — ничего не выучено.",
+            "items": {
+              "$ref": "#/definitions/AdblockLearnedInfo"
+            },
+            "type": "array"
+          },
           "lists": {
             "items": {
               "$ref": "#/definitions/AdblockListInfo"
@@ -218,6 +415,7 @@
         "required": [
           "blockedTotal",
           "enabled",
+          "learned",
           "lists",
           "ready",
           "replaceRules",
@@ -247,6 +445,29 @@
       "result": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
+          "AdblockLearnedInfo": {
+            "description": "Выученное правило самообучения (duopulse-342): хост режется только на страницах сайта-источника (`||host^$domain=site`).",
+            "properties": {
+              "date": {
+                "description": "Дата выучивания (YYYY-MM-DD, UTC) — потолок «N новых за сутки».",
+                "type": "string"
+              },
+              "host": {
+                "description": "Хост, который блокируется.",
+                "type": "string"
+              },
+              "site": {
+                "description": "Сайт-источник (eTLD+1 страницы, доложившей преролл): правило действует только на страницах этого сайта.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "host",
+              "site"
+            ],
+            "type": "object"
+          },
           "AdblockListInfo": {
             "properties": {
               "error": {
@@ -296,6 +517,13 @@
             "description": "Глобальный тумблер.",
             "type": "boolean"
           },
+          "learned": {
+            "description": "Выученные правила самообучения (duopulse-342): хост, сайт, на страницах которого он режется, и дата; пусто — ничего не выучено.",
+            "items": {
+              "$ref": "#/definitions/AdblockLearnedInfo"
+            },
+            "type": "array"
+          },
           "lists": {
             "items": {
               "$ref": "#/definitions/AdblockListInfo"
@@ -335,6 +563,7 @@
         "required": [
           "blockedTotal",
           "enabled",
+          "learned",
           "lists",
           "ready",
           "replaceRules",

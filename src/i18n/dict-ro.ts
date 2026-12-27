@@ -1051,4 +1051,11 @@ export const dict: Record<string, string> = {
   "Переносить строки": "Rupere rânduri",
   "исходный ответ сервера": "răspunsul original al serverului",
   "снимок DOM страницы": "instantaneu DOM al paginii",
+  // самообучение блокировщика (duopulse-342, страница «Диагностика»)
+  "Самообучение блокировщика": "Auto-învățarea blocatorului de reclame",
+  "Преролл-детектор выучивает хосты рекламных сетей. Правило действует только на страницах сайта-источника. Потолки: {d} новых хостов на сайт за сутки, {s} на сайт, {t} всего.": "Detectorul de pre-roll învață gazdele rețelelor publicitare. O regulă se aplică doar pe paginile site-ului care a raportat-o. Limite: {d} gazde noi pe site pe zi, {s} pe site, {t} în total.",
+  "Очистить выученное": "Șterge cele învățate",
+  "Выучено правил: {n}": "Reguli învățate: {n}",
+  "Пока ничего не выучено.": "Nimic învățat încă.",
+  "только на {site} · {date}": "doar pe {site} · {date}",
 };

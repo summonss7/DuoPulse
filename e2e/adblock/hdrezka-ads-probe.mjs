@@ -11,7 +11,8 @@
 // самообучение — преролл-детектор content/ad-learn.ts (играющее короткое
 // видео + маркер «Реклама» → WebMessage «ad-learn» → Core дописывает правила
 // в profile/filters/duopulse-learned.txt, крошечный learned-движок режет
-// выученные хосты на всех сайтах без пересборки списков).
+// выученные хосты без пересборки списков; с duopulse-342 правило несёт
+// область сайта-докладчика `||host^$domain=сайт`).
 //
 // Фазы (каждая — свой процесс со свежим профилем):
 //   A «статика»: списки по умолчанию (включая duopulse-sites с разделом
@@ -39,6 +40,23 @@
 //   (та же, что у e2e/subs/hdrezka-subs-probe.mjs).
 // Результат — e2e/adblock/hdrezka-ads-last-run.json (gitignore, рантайм);
 // скриншоты — %TEMP%/duopulse-314-*.png.
+// duopulse-342 (доверие к докладу — та же локальная страница, после фазы C):
+//   C1c правило записано с областью сайта-докладчика ($domain=localhost);
+//   D1 чужой сайт не задет: страница на 127.0.0.1 грузит выученный на
+//      localhost креатив (страница открыта, видео без ошибки, байты дошли);
+//   D2 подделка «от чужого имени»: страница 127.0.0.1 шлёт WebMessage
+//      «ad-learn» с page=localhost и новым хостом — Core обязан отбросить
+//      (сайт доклада = адрес САМОЙ вкладки по данным Core);
+//   D3 подделка «от своего имени»: та же страница шлёт page=127.0.0.1 и
+//      хост ads.localhost — правило выучено, но с областью 127.0.0.1: страница
+//      localhost грузит креатив с ads.localhost свободно (D3b);
+//   U1 «Диагностика»: секция «Самообучение блокировщика» — 2 правила
+//      списком, «Очистить» → статус без learned, файл удалён;
+//   D4 после очистки движок пуст: страница localhost без маркера рекламы снова
+//      грузит выученный прежде хост, learned не появляется.
+//   A/B на коде до правки (старый debug-exe — env DP314_EXE): C1c, B1c,
+//   D1–D3, U1 красные — правило было глобальным, поле «page» сообщения
+//   Core брал из самого сообщения.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -46,15 +64,23 @@ import os from "node:os";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
-const EXE = path.join(ROOT, "src-tauri", "target", "debug", "duopulse.exe");
+// DP314_EXE — чужой бинарник (A/B старого кода, duopulse-342); убийство
+// процессов идёт по этому же пути.
+const EXE = process.env.DP314_EXE
+  ? path.resolve(process.env.DP314_EXE)
+  : path.join(ROOT, "src-tauri", "target", "debug", "duopulse.exe");
 const CDP_PORT = 9258;
 const URL_ = process.argv[2] || "https://mentalist-hdrezka.net/238-subtitles/1-season/1-episode";
 const SECS = Number(process.env.DUOPULSE_E2E_SECS) || 45;
-// Фаза B: прод-набор списков БЕЗ наших вшитых (sites/compat/tubes/quickfix) —
+// Фаза B: прод-набор списков БЕЗ наших вшитых (sites/compat/tubes/quickfix) и
+// БЕЗ правил преролл-цепочки (живые тексты, вырезаны строки с хостами
+// цепочки — первую ступень serv01001.xyz с 27.12 знают сами EasyList/uBO) —
 // «сайт сменил сеть, списки её ещё не знают».
 const LEARN_LISTS =
   "easylist=https://easylist-downloads.adblockplus.org/easylist.txt;ubo=https://ublockorigin.github.io/uAssets/filters/filters.txt";
 const AD_CHAIN_RE = /(beloboka\.link|(ads|t)\.adsvelio\.com|korotinushka\.org|servetraff\.com|serv01001\.xyz|adpod\.in|traffer\.(net|biz)|agl\d+\.(site|shop)|adstag\d+\.xyz)$/i;
+// токены хостов цепочки — по ним из живых списков фазы B вырезаются строки
+const AD_CHAIN_TOKENS = ["serv01001", "traffer", "beloboka", "adsvelio", "korotinushka", "servetraff", "adpod"];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (cmd, args, opts) =>
@@ -194,7 +220,11 @@ const contentPlaying = (samples) =>
 async function phaseRun(phase, extraEnv) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `duopulse-314-${phase}-`));
   const app = spawn(EXE, [], {
-    stdio: ["ignore", fs.openSync(path.join(tmp, "app-stdio.log"), "a"), "ignore"],
+    stdio: [
+      "ignore",
+      fs.openSync(path.join(tmp, "app-stdio.log"), "a"),
+      fs.openSync(path.join(tmp, "app-stderr.log"), "a"),
+    ],
     env: {
       ...process.env,
       APPDATA: tmp,
@@ -389,10 +419,21 @@ async function phaseRun(phase, extraEnv) {
       const learnedList = stLearned.lists.find((l) => l.name === "duopulse-learned");
       const learnedFile = findLearnedFile(tmp);
       const learnedLines = (learnedFile || "").split("\n").filter((l) => l.trim().startsWith("||")).map((l) => l.trim());
+      const siteHost = new URL(URL_).hostname.replace(/^www\./, "");
       check(
         "B1b самообучение сработало: duopulse-learned в статусе, файл с чужими хостами, детектор доложил (DPADLEARN)",
-        (learnedList?.rules ?? 0) > 0 && learnedLines.length > 0 && learnedLines.every((r) => !r.includes(new URL(URL_).host)) && consoleLines.some((l) => /DPADLEARN/.test(l)),
+        (learnedList?.rules ?? 0) > 0 &&
+          learnedLines.length > 0 &&
+          learnedLines.map(ruleHost).every((h) => h !== siteHost && !h.endsWith("." + siteHost)) &&
+          (consoleLines.some((l) => /DPADLEARN/.test(l)) ||
+            /\[adblock-learn\] вкладка[^\n]*\+[1-9]/.test(stderrText(tmp))),
         `rules=${learnedList?.rules ?? 0}, выучено: ${learnedLines.join(", ") || "—"}`,
+      );
+      // duopulse-342: каждое правило — с областью сайта-докладчика
+      check(
+        "B1c правила выучены с областью сайта-докладчика ($domain=<сайт>), не глобальные",
+        learnedLines.length > 0 && learnedLines.every((r) => ruleSite(r) === siteHost),
+        `файл: ${learnedLines.join(", ") || "—"}`,
       );
       if ((learnedList?.rules ?? 0) === 0) {
         // учить нечего — финальное окно бессмысленно, не валим прогон молча
@@ -416,7 +457,7 @@ async function phaseRun(phase, extraEnv) {
           }
           await sleep(3000);
         }
-        const learnedHosts = learnedLines.map((r) => r.replace(/^\|\|/, "").replace(/\^$/, ""));
+        const learnedHosts = learnedLines.map(ruleHost);
         const leak = [...net.requests.values()].filter(
           (x) => learnedHosts.some((h) => hostOf(x.url) === h || hostOf(x.url)?.endsWith("." + h)) && !x.failed && x.status >= 200 && x.status < 300,
         );
@@ -457,6 +498,10 @@ async function phaseRun(phase, extraEnv) {
 }
 
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
+/** Хост правила `||host^…` (область `$domain=` не мешает). */
+const ruleHost = (r) => r.replace(/^\|\|/, "").replace(/[\^$].*$/, "");
+/** Сайт области правила (`$domain=site`) или null у глобального. */
+const ruleSite = (r) => (r.match(/\$domain=([^,|\s]+)/) || [])[1] || null;
 const rumAdHosts = async (page) => JSON.parse((await evalIn(page, RUM, 15000).catch(() => "[]")) || "[]")
   .filter((x) => AD_CHAIN_RE.test(x.host));
 
@@ -483,8 +528,16 @@ async function phaseMechanic() {
       fs.createReadStream(adFile).on("data", (c) => { servedBytes += c.length; }).pipe(res);
       return;
     }
+    // duopulse-342: страницы фазы D — та же раздача отвечает на localhost
+    // (сайт-докладчик) и 127.0.0.1 («чужой» сайт); креатив — без маркера рекламы
+    const page =
+      req.url === "/other.html"
+        ? `<!doctype html><meta charset=utf-8><title>other</title><body><video autoplay muted playsinline src="http://127.0.0.1:${PORT}/ad.mp4"></video><div>Основной контент</div></body>`
+        : req.url === "/preroll-lh.html"
+          ? `<!doctype html><meta charset=utf-8><title>preroll-lh</title><body><video autoplay muted playsinline src="http://ads.localhost:${PORT}/ad.mp4"></video><div>Основной контент</div></body>`
+          : `<!doctype html><meta charset=utf-8><title>preroll</title><body><video autoplay muted playsinline src="http://127.0.0.1:${PORT}/ad.mp4"></video><div>Реклама Пропустить через 10</div></body>`;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(`<!doctype html><meta charset=utf-8><title>preroll</title><body><video autoplay muted playsinline src="http://127.0.0.1:${PORT}/ad.mp4"></video><div>Реклама Пропустить через 10</div></body>`);
+    res.end(page);
   });
   const PORT = await new Promise((res) => srv.listen(0, "127.0.0.1", () => res(srv.address().port)));
   const PAGE_URL = `http://localhost:${PORT}/preroll.html`;
@@ -497,7 +550,11 @@ async function phaseMechanic() {
   try {
     await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "12", "-pix_fmt", "yuv420p", "-c:v", "libx264", adFile], { timeout: 60000 });
     app = spawn(EXE, [], {
-      stdio: ["ignore", fs.openSync(path.join(tmp, "app-stdio.log"), "a"), "ignore"],
+      stdio: [
+        "ignore",
+        fs.openSync(path.join(tmp, "app-stdio.log"), "a"),
+        fs.openSync(path.join(tmp, "app-stderr.log"), "a"),
+      ],
       env: {
         ...process.env,
         APPDATA: tmp,
@@ -506,6 +563,7 @@ async function phaseMechanic() {
         WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
         DUOPULSE_ADBLOCK_LISTS: `t=${listFile}`,
+        DUOPULSE_CDP_PORT: String(CDP_PORT),
       },
     });
     // UI-цель (статус) + вкладка преролла
@@ -552,10 +610,16 @@ async function phaseMechanic() {
     const servedBefore = served;
     const learnedFile = findLearnedFile(tmp);
     const learnedLines = (learnedFile || "").split("\n").filter((l) => l.trim().startsWith("||")).map((l) => l.trim());
+    // доклад детектора: консоль страницы (DPADLEARN) либо журнал Core
+    // («[adblock-learn] вкладка …: +N», stderr) — консоль ловится только
+    // после подписки, первый тик детектора её может обогнать
+    const coreLearned = () => /\[adblock-learn\] вкладка[^\n]*\+[1-9]/.test(stderrText(tmp));
     check(
       "C1 детектор выучил преролл: duopulse-learned rules>0, правило ||127.0.0.1^ в файле, доклад DPADLEARN",
-      (learned?.rules ?? 0) > 0 && learnedLines.some((r) => r.includes("127.0.0.1")) && consoleLines.some((l) => /DPADLEARN/.test(l)),
-      `rules=${learned?.rules ?? 0}, файл: ${learnedLines.join(", ") || "—"}, доклад: ${consoleLines.find((l) => /DPADLEARN/.test(l)) || "нет"}`,
+      (learned?.rules ?? 0) > 0 &&
+        learnedLines.some((r) => r.includes("127.0.0.1")) &&
+        (consoleLines.some((l) => /DPADLEARN/.test(l)) || coreLearned()),
+      `rules=${learned?.rules ?? 0}, файл: ${learnedLines.join(", ") || "—"}, доклад: ${consoleLines.find((l) => /DPADLEARN/.test(l)) || (coreLearned() ? "журнал Core" : "нет")}`,
     );
     check("C1b до выучивания креатив прошёл к странице (счётчик сервера)", servedBefore >= 1, `served=${servedBefore}`);
     // перезагрузка — выученный хост обязан резаться БЕЗ сети
@@ -573,6 +637,150 @@ async function phaseMechanic() {
       served === servedBefore && adRum.every((x) => x.transfer === 0) && (stAfter?.blockedTotal ?? 0) > blockedBefore && vid?.err === true,
       `served: ${servedBefore}→${served}, rum=${JSON.stringify(adRum)}, video=${JSON.stringify(vid)}, blocked: ${blockedBefore}→${stAfter?.blockedTotal}`,
     );
+    // ── duopulse-342: доверие к докладу (фаза D на той же локальной странице) ──
+    const learnedText = () => findLearnedFile(tmp);
+    const learnedRules = () => learnedText().split("\n").map((l) => l.trim()).filter((l) => l.startsWith("||"));
+    const videoState = async () =>
+      JSON.parse(
+        (await evalIn(page, `(() => {
+          const v = document.querySelector('video');
+          return JSON.stringify({ rs: v ? v.readyState : -1, err: v ? !!v.error : null,
+            rum: performance.getEntriesByType('resource').filter((e) => e.name.includes('ad.mp4')).map((e) => e.transferSize || 0) });
+        })()`).catch(() => "null")) || "null",
+      ) || null;
+    const step = async (name, fn) => {
+      try {
+        return await fn();
+      } catch (e) {
+        console.log(`  [D] ${name}: сбой шага — ${e.message}`);
+        return null;
+      }
+    };
+    // поддельный доклад — как в задаче: любой скрипт страницы шлёт WebMessage
+    // СТРОКОЙ (JSON.stringify — так шлёт и сам бандл: Core читает сообщение
+    // через TryGetWebMessageAsString, объектную форму отбрасывает молча)
+    const postReport = (pageClaim, hosts) =>
+      evalIn(
+        page,
+        `(() => { chrome.webview.postMessage(JSON.stringify({ duopulse: "ad-learn", page: ${JSON.stringify(pageClaim)}, media: ${JSON.stringify(hosts)}, vast: [], content: [] })); return '1'; })()`,
+      ).then((r) => r === "1");
+    // C1c: правило записано с областью сайта-докладчика, а не глобальное
+    check(
+      "C1c правило с областью сайта-источника: ||127.0.0.1^$domain=localhost (не глобальное)",
+      learnedRules().includes("||127.0.0.1^$domain=localhost"),
+      `файл: ${learnedRules().join(", ") || "—"}`,
+    );
+    // D2: подделка «от чужого имени» — страница localhost называет доклад
+    // сайтом 127.0.0.1 (новый хост): сайт доклада = адрес САМОЙ вкладки,
+    // Core обязан отбросить
+    const before2 = learnedRules().length;
+    const posted2 = await step("D2 post", () => postReport("127.0.0.1", ["forged-a.creative.test"]));
+    await sleep(2500);
+    const rejectedLine = (stderrText(tmp).match(/adblock-learn\][^\n]*отброшен[^\n]*/) || ["нет строки"])[0];
+    check(
+      "D2 подделка от чужого имени отброшена: доклад page=127.0.0.1 со страницы localhost не выучен (журнал Core — «отброшен»)",
+      posted2 === true && learnedRules().length === before2 && !learnedText().includes("forged-a") && /отброшен/.test(rejectedLine),
+      `файл: ${learnedRules().join(", ") || "—"}, журнал: ${rejectedLine.slice(0, 120)}, posted=${posted2}, канал=${await evalIn(page, "typeof (window.chrome && chrome.webview && chrome.webview.postMessage)").catch(() => "?")}, stderr: ${stderrText(tmp).slice(-400).replace(/\s+/g, " ").slice(-300)}`,
+    );
+    // D1: страница на другом сайте (127.0.0.1) грузит тот же креатив — проходит
+    let served0 = served;
+    await step("D1 navigate", () => page.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/other.html` }));
+    await sleep(7000);
+    let v = await step("D1 video", videoState);
+    check(
+      "D1 чужой сайт не задет: страница 127.0.0.1 грузит выученный на localhost хост (страница открыта, видео без ошибки, сервер получил байты)",
+      !!v && v.err === false && v.rs >= 2 && served > served0,
+      `video=${JSON.stringify(v)}, served: ${served0}→${served}`,
+    );
+    // D3: подделка «от своего имени» — Core учит, но только для сайта 127.0.0.1
+    // хост — DNS-имя: «localhost» без точки Core не учит (learned_host_of)
+    await step("D3 post", () => postReport("127.0.0.1", ["ads.localhost"]));
+    await sleep(2500);
+    check(
+      "D3 доклад от своего имени выучен с областью своего сайта: ||ads.localhost^$domain=127.0.0.1",
+      learnedRules().includes("||ads.localhost^$domain=127.0.0.1"),
+      `файл: ${learnedRules().join(", ") || "—"}`,
+    );
+    served0 = served;
+    await step("D3b navigate", () => page.send("Page.navigate", { url: `http://localhost:${PORT}/preroll-lh.html` }));
+    await sleep(7000);
+    v = await step("D3b video", videoState);
+    check(
+      "D3b правило сайта 127.0.0.1 не задевает localhost: страница localhost грузит креатив с ads.localhost",
+      !!v && v.err === false && v.rs >= 2 && served > served0,
+      `video=${JSON.stringify(v)}, served: ${served0}→${served}`,
+    );
+    // U1: «Диагностика» — секция «Самообучение блокировщика» и «Очистить»
+    const uiStep = (expr) => step("U1 " + expr.slice(0, 24), () => evalIn(ui, expr));
+    await uiStep(`window.__duopulse.tabs.open({ url: "duopulse://diagnostics" }).then(() => '1')`);
+    let diag = null;
+    for (let i = 0; i < 30 && !diag; i++) {
+      const t = await getJson();
+      for (const cand of t.filter((x) => x.type === "page" && /localhost:5173/.test(x.url))) {
+        const probe = connect(cand.webSocketDebuggerUrl);
+        const has = await evalIn(probe, `!!document.querySelector('[data-page="diagnostics"]')`).catch(() => null);
+        probe.close();
+        if (has === true) diag = cand;
+      }
+      if (!diag) await sleep(1000);
+    }
+    const diagWs = diag ? connect(diag.webSocketDebuggerUrl) : null;
+    const diagSnap = async () =>
+      diagWs
+        ? JSON.parse(await evalIn(diagWs, `(() => JSON.stringify({
+            btn: !!document.getElementById('diagClearLearned'),
+            count: document.getElementById('diagLearnedCount')?.textContent || null,
+            rows: [...document.querySelectorAll('#diagLearnedList .diag-learn-row')].map((r) => r.textContent),
+            empty: (document.getElementById('diagLearnedList')?.textContent || '').includes('Пока ничего не выучено'),
+          }))()`).catch(() => "null")) || null
+        : null;
+    let uiSnap = null;
+    for (let i = 0; i < 12; i++) {
+      uiSnap = await step("U1 snap", diagSnap);
+      if (uiSnap?.rows?.length === 2) break;
+      await sleep(1000);
+    }
+    check(
+      "U1 «Диагностика»: секция «Самообучение блокировщика» — кнопка «Очистить», счётчик и 2 правила списком (хост — только на сайте)",
+      !!uiSnap && uiSnap.btn === true && uiSnap.rows.length === 2 && /2/.test(uiSnap.count || "") && uiSnap.rows.every((r) => /только на /.test(r)),
+      JSON.stringify(uiSnap),
+    );
+    await step("U1 click", () => evalIn(diagWs, `document.getElementById('diagClearLearned').click(); '1'`));
+    await sleep(2000);
+    uiSnap = await step("U1 snap after", diagSnap);
+    const stCleared = await adblockStatus();
+    check(
+      "U1b «Очистить»: список пуст, в статусе нет learned, файла в профиле нет",
+      !!uiSnap &&
+        uiSnap.empty === true &&
+        uiSnap.rows.length === 0 &&
+        (stCleared?.learned?.length ?? 0) === 0 &&
+        !(stCleared?.lists || []).some((l) => l.name === "duopulse-learned") &&
+        learnedText() === "",
+      `snap=${JSON.stringify(uiSnap)}, статус: learned=${stCleared?.learned?.length ?? "нет поля"}, списки: ${(stCleared?.lists || []).map((l) => l.name).join(",")}`,
+    );
+    try {
+      diagWs?.close();
+    } catch {}
+    // вкладку диагностики закрываем: страница преролла снова на экране
+    const tabList = JSON.parse(
+      (await uiStep(`window.__duopulse.tabs.list().then((l) => JSON.stringify(l.tabs.map((t) => ({ id: t.id, url: t.url }))))`)) || "[]",
+    ) || [];
+    const diagTab = tabList.find((t) => /^duopulse:\/\/diagnostics/.test(t.url || ""));
+    if (diagTab) await uiStep(`window.__duopulse.tabs.close({ id: ${JSON.stringify(diagTab.id)} }).then(() => '1')`);
+    await sleep(1500);
+    // D4: после очистки движок пуст — страница localhost БЕЗ маркера рекламы
+    // (детектор не переучит) снова грузит выученный прежде хост
+    served0 = served;
+    await step("D4 navigate", () => page.send("Page.navigate", { url: `http://localhost:${PORT}/other.html` }));
+    await sleep(7000);
+    v = await step("D4 video", videoState);
+    const stAfterClear = await adblockStatus();
+    check(
+      "D4 после «Очистить» движок пуст: страница без рекламы снова грузит выученный прежде хост (сервер получил байты, видео без ошибки, learned пуст)",
+      !!v && v.err === false && v.rs >= 2 && served > served0 && (stAfterClear?.learned?.length ?? 0) === 0,
+      `video=${JSON.stringify(v)}, served: ${served0}→${served}, learned=${stAfterClear?.learned?.length ?? "—"}`,
+    );
     return { phase: "mechanic", checks, consoleLines: consoleLines.filter((l) => /DPADLEARN/.test(l)).slice(0, 3), shot: null, netAd: [] };
   } finally {
     try { ui?.close(); } catch {}
@@ -587,6 +795,14 @@ async function phaseMechanic() {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }
 }
+/** Журнал Core (stderr процесса): доклады детектора «[adblock-learn] …». */
+const stderrText = (tmp) => {
+  try {
+    return fs.readFileSync(path.join(tmp, "app-stderr.log"), "utf8");
+  } catch {
+    return "";
+  }
+};
 const findLearnedFile = (tmp) => {
   const out = [];
   const walk = (d) => {
@@ -620,35 +836,52 @@ try {
   await killOurExes();
   await waitCdpFree();
   console.log(`стенд duopulse-314: ${URL_}`);
+  // DP314_PHASES — выбор фаз (по умолчанию ABC; A/B старого кода — «C»:
+  // фаза C несёт и проверки доверия duopulse-342)
+  const only = (process.env.DP314_PHASES || "ABC").toUpperCase();
   const results = [];
-  for (const attempt of [1, 2]) {
-    try {
-      results.push(await phaseRun("static", {}));
-      break;
-    } catch (e) {
-      console.log(`  фаза A не удалась (попытка ${attempt}) — ${e.message}`);
-      if (!(await viteUp())) await viteRestart();
+  const runPhase = async (label, fn) => {
+    for (const attempt of [1, 2]) {
+      try {
+        results.push(await fn());
+        return;
+      } catch (e) {
+        console.log(`  фаза ${label} не удалась (попытка ${attempt}) — ${e.message}`);
+        if (!(await viteUp())) await viteRestart();
+      }
     }
-  }
-  for (const attempt of [1, 2]) {
+  };
+  if (only.includes("A")) await runPhase("A", () => phaseRun("static", {}));
+  // duopulse-342: с 27.12 первая ступень преролл-цепочки hdrezka
+  // (www.serv01001.xyz) уже есть в живых EasyList/uBO — цепочка не стартует,
+  // преролла нет и B молча пропускается. Модель «списки не знают сеть»
+  // держится только на живых текстах БЕЗ правил цепочки: качаем и вырезаем
+  // строки с хостами цепочки (не вышло — живые URL, как прежде).
+  const filteredLists = async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duopulse-314-lists-"));
+    const out = [];
     try {
-      results.push(await phaseRun("learn", { DUOPULSE_ADBLOCK_LISTS: LEARN_LISTS }));
-      break;
+      for (const [name, url] of LEARN_LISTS.split(";").map((kv) => kv.split("="))) {
+        const res = await fetch(url, { signal: AbortSignal.timeout(60000) });
+        if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
+        const lines = (await res.text()).split("\n");
+        const kept = lines.filter((l) => !AD_CHAIN_TOKENS.some((tok) => l.toLowerCase().includes(tok)));
+        const file = path.join(dir, `${name}.txt`);
+        fs.writeFileSync(file, kept.join("\n"));
+        out.push(`${name}=${file}`);
+        console.log(`  списки фазы B без цепочки: ${name} ${lines.length} → ${kept.length} (−${lines.length - kept.length})`);
+      }
+      return out.join(";");
     } catch (e) {
-      console.log(`  фаза B не удалась (попытка ${attempt}) — ${e.message}`);
-      if (!(await viteUp())) await viteRestart();
+      console.log(`  отфильтрованные списки не готовы (${e.message}) — живые URL`);
+      return LEARN_LISTS;
     }
-  }
-  // фаза C — детерминированная механика самообучения (локальный преролл)
-  for (const attempt of [1, 2]) {
-    try {
-      results.push(await phaseMechanic());
-      break;
-    } catch (e) {
-      console.log(`  фаза C не удалась (попытка ${attempt}) — ${e.message}`);
-      if (!(await viteUp())) await viteRestart();
-    }
-  }
+  };
+  if (only.includes("B"))
+    await runPhase("B", async () => phaseRun("learn", { DUOPULSE_ADBLOCK_LISTS: await filteredLists() }));
+  // фаза C — детерминированная механика самообучения + доверие к докладу
+  // (duopulse-342: C1c, D1–D4, U1)
+  if (only.includes("C")) await runPhase("C", () => phaseMechanic());
   if (!results.length) throw new Error("обе фазы не дали результата");
   const failed = results.flatMap((r) => r.checks.filter((c) => !c.ok));
   fs.writeFileSync(

@@ -352,6 +352,9 @@ export const bridge = {
     /** adblock.update_lists: фоновое обновление списков (force — даже свежих). */
     updateLists: (params: AdblockUpdateListsParams) =>
       invoke<AdblockStatusResult>("adblock_update_lists", { params }),
+    /** adblock.clear_learned: убрать все выученные правила самообучения
+     *  (duopulse-342; кнопка «Очистить» на странице «Диагностика»). */
+    clearLearned: () => invoke<AdblockStatusResult>("adblock_clear_learned"),
   },
   perf: {
     /** perf.snapshot: живой срез сеанса — старт, вкладки, RAM, блокировщик. */

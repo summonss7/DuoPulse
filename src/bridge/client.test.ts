@@ -177,6 +177,7 @@ const cases: Record<string, { path: string[]; params?: unknown }> = {
   "adblock.set_enabled": { path: ["adblock", "setEnabled"], params: { site: null, on: true } },
   "adblock.status": { path: ["adblock", "status"] },
   "adblock.update_lists": { path: ["adblock", "updateLists"], params: { force: true } },
+  "adblock.clear_learned": { path: ["adblock", "clearLearned"] },
   "perf.snapshot": { path: ["perf", "snapshot"] },
   "perf.save_run": {
     path: ["perf", "saveRun"],

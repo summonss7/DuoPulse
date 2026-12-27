@@ -2973,6 +2973,35 @@ body.internal-page {
   color: var(--text-muted);
   font-size: 12px;
 }
+.diag-learn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.diag-learn-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-2);
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+}
+.diag-learn-row:nth-child(odd) {
+  background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
+}
+.diag-learn-host {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.diag-learn-site {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .diag-row {
   display: grid;
   grid-template-columns: minmax(200px, 280px) 1fr auto auto;

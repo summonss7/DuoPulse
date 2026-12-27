@@ -8,13 +8,19 @@
 // по каждой метике + бюджеты docs/04 §2. «Снять срез» сохраняет доступные
 // живые значения как прогон (P-01/P-02 по холодному/тёплому старту + P-03);
 // полные прогоны пишет эталонный стенд (e2e/perf/save-run.mjs).
+// Секция «Самообучение блокировщика» (duopulse-342): выученные преролл-хосты
+// (adblock.status.learned — правило действует только на сайте-источнике)
+// списком и «Очистить» (adblock.clear_learned).
 // Стиль — гайд 06: сине-чёрные поверхности, неон — только акценты.
 import { listen } from "@tauri-apps/api/event";
 import { bridge } from "../bridge";
-import type { PerfSnapshotResult } from "../bridge/gen/types";
+import type { AdblockLearnedInfo, AdblockStatusResult, PerfSnapshotResult } from "../bridge/gen/types";
 import { t, uiLocale } from "../i18n";
 
 const err = (e: unknown): void => console.error("diagnostics-page:", e);
+
+/** Потолки самообучения Core (adblock/mod.rs: LEARN_*) — подпись секции. */
+const LEARN_LIMITS = { d: 25, s: 50, t: 200 };
 
 /** Словарь метрик docs/04 §2: идентификатор прогона → имя, бюджет, единица.
  *  budgetMax — числовой порог «в бюджете» для подсветки (null — сравнительная
@@ -115,6 +121,47 @@ function renderLive(root: HTMLElement, snap: PerfSnapshotResult): void {
   grid.replaceChildren(...kids);
 }
 
+// --- самообучение блокировщика (duopulse-342) --------------------------------
+
+/** Части секции «Самообучение»: список правил, счётчик, ключ последней
+ *  отрисовки (опрос каждые 3 с не перестраивает неизменившийся список). */
+interface LearnParts {
+  list: HTMLElement;
+  count: HTMLElement;
+  last: string;
+}
+
+/** adblock.status → секция: выученные правила «хост — только на сайте». */
+function renderLearned(parts: LearnParts, st: AdblockStatusResult): void {
+  const learned: AdblockLearnedInfo[] = st.learned ?? [];
+  const key = JSON.stringify(learned);
+  if (key === parts.last) return;
+  parts.last = key;
+  parts.count.textContent = t("Выучено правил: {n}", { n: learned.length });
+  if (!learned.length) {
+    const empty = document.createElement("div");
+    empty.className = "diag-note";
+    empty.textContent = t("Пока ничего не выучено.");
+    parts.list.replaceChildren(empty);
+    return;
+  }
+  parts.list.replaceChildren(
+    ...learned.map((e) => {
+      const row = document.createElement("div");
+      row.className = "diag-learn-row";
+      const host = document.createElement("span");
+      host.className = "diag-learn-host";
+      host.textContent = e.host;
+      const site = document.createElement("span");
+      site.className = "diag-learn-site";
+      site.textContent = t("только на {site} · {date}", { site: e.site, date: e.date || "—" });
+      row.append(host, site);
+      return row;
+    }),
+  );
+}
+
+// --- график истории ----------------------------------------------------------
 // --- график истории ----------------------------------------------------------
 
 /** Спарклайн метрики: значения прогонов (хронология), бюджет — пунктиром,
@@ -313,6 +360,48 @@ export function initDiagnosticsPage(): void {
   });
   saveRow.append(label, saveBtn, saveErr);
 
+  // секция «Самообучение блокировщика» (duopulse-342): выученные преролл-хосты
+  // видны списком и убираются одной кнопкой; правило действует только на
+  // страницах сайта-источника — подпись говорит об этом прямо
+  const learnTitle = document.createElement("h2");
+  learnTitle.textContent = t("Самообучение блокировщика");
+  const learnNote = document.createElement("div");
+  learnNote.className = "diag-note";
+  learnNote.textContent = t(
+    "Преролл-детектор выучивает хосты рекламных сетей. Правило действует только на страницах сайта-источника. Потолки: {d} новых хостов на сайт за сутки, {s} на сайт, {t} всего.",
+    LEARN_LIMITS,
+  );
+  const learnBar = document.createElement("div");
+  learnBar.className = "diag-save";
+  const clearBtn = document.createElement("button");
+  clearBtn.id = "diagClearLearned";
+  clearBtn.type = "button";
+  clearBtn.textContent = t("Очистить выученное");
+  const learnCount = document.createElement("span");
+  learnCount.className = "diag-stat-label";
+  learnCount.id = "diagLearnedCount";
+  const learnErr = document.createElement("span");
+  learnErr.className = "diag-save-err";
+  learnBar.append(clearBtn, learnCount, learnErr);
+  const learnList = document.createElement("div");
+  learnList.className = "diag-learn-list";
+  learnList.id = "diagLearnedList";
+  const learnParts: LearnParts = { list: learnList, count: learnCount, last: "" };
+  clearBtn.addEventListener("click", () => {
+    clearBtn.disabled = true;
+    learnErr.textContent = "";
+    bridge.adblock
+      .clearLearned()
+      .then((st) => renderLearned(learnParts, st))
+      .catch((e) => {
+        learnErr.textContent = String(e);
+        err(e);
+      })
+      .finally(() => {
+        clearBtn.disabled = false;
+      });
+  });
+
   // секция истории
   const histTitle = document.createElement("h2");
   histTitle.textContent = t("Метрики P-01..P-08 — история прогонов");
@@ -331,7 +420,21 @@ export function initDiagnosticsPage(): void {
   const runsList = document.createElement("div");
   runsList.className = "diag-runs";
 
-  root.append(head, liveTitle, live, saveRow, histTitle, histNote, rows, empty, runsList);
+  root.append(
+    head,
+    liveTitle,
+    live,
+    saveRow,
+    learnTitle,
+    learnNote,
+    learnBar,
+    learnList,
+    histTitle,
+    histNote,
+    rows,
+    empty,
+    runsList,
+  );
   document.body.append(root);
 
   // живой срез: первичный + по событиям perf + лёгкий поллинг (RAM/счётчики
@@ -342,6 +445,7 @@ export function initDiagnosticsPage(): void {
       .snapshot()
       .then((snap) => renderLive(root, snap))
       .catch(err);
+    bridge.adblock.status().then((st) => renderLearned(learnParts, st)).catch(err);
   };
   refresh();
   void listen(bridge.events.perfStartupMs, refresh);

@@ -1494,6 +1494,8 @@ pub fn contract_json() -> serde_json::Value {
             "adblock.update_lists": { "handler": "adblock_update_lists",
                                        "params": schema!(AdblockUpdateListsParams),
                                        "result": schema!(AdblockStatusResult) },
+            "adblock.clear_learned": { "handler": "adblock_clear_learned", "params": null,
+                                       "result": schema!(AdblockStatusResult) },
             "perf.snapshot": { "handler": "perf_snapshot", "params": null,
                                 "result": schema!(crate::perf::PerfSnapshotResult) },
             "perf.save_run": { "handler": "perf_save_run",
@@ -3286,6 +3288,15 @@ fn adblock_update_lists(
     adblock.update_lists(params.force)
 }
 
+/// adblock.clear_learned (duopulse-342): убрать все выученные правила
+/// самообучения — файл профиля и движок (кнопка «Очистить» в «Диагностике»).
+#[tauri::command]
+fn adblock_clear_learned(
+    adblock: tauri::State<'_, std::sync::Arc<crate::adblock::AdblockService>>,
+) -> AdblockStatusResult {
+    adblock.clear_learned()
+}
+
 /// perf.snapshot: живой срез сеанса для страницы «Диагностика» (задача 2.5) —
 /// старт и его фазы, переключения вкладок, RAM оболочки, вкладки, счётчики
 /// блокировщика.
@@ -4311,6 +4322,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
         adblock_set_enabled,
         adblock_status,
         adblock_update_lists,
+        adblock_clear_learned,
         perf_snapshot,
         perf_save_run,
         perf_list_runs,

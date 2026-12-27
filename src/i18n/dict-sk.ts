@@ -1051,4 +1051,11 @@ export const dict: Record<string, string> = {
   "Переносить строки": "Zalamovať riadky",
   "исходный ответ сервера": "pôvodná odpoveď servera",
   "снимок DOM страницы": "snímka DOM stránky",
+  // самообучение блокировщика (duopulse-342, страница «Диагностика»)
+  "Самообучение блокировщика": "Samoučenie blokovača reklám",
+  "Преролл-детектор выучивает хосты рекламных сетей. Правило действует только на страницах сайта-источника. Потолки: {d} новых хостов на сайт за сутки, {s} на сайт, {t} всего.": "Detektor predreklamy sa učí hostiteľov reklamných sietí. Pravidlo platí iba na stránkach webu, ktorý ho nahlásil. Limity: {d} nových hostiteľov na web za deň, {s} na web, {t} spolu.",
+  "Очистить выученное": "Vymazať naučené",
+  "Выучено правил: {n}": "Naučené pravidlá: {n}",
+  "Пока ничего не выучено.": "Zatiaľ nič naučené.",
+  "только на {site} · {date}": "iba na {site} · {date}",
 };

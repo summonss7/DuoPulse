@@ -1065,4 +1065,11 @@ export const dict: Record<string, string> = {
   "Переносить строки": "Wrap lines",
   "исходный ответ сервера": "server response source",
   "снимок DOM страницы": "DOM snapshot of the page",
+  // самообучение блокировщика (duopulse-342, страница «Диагностика»)
+  "Самообучение блокировщика": "Ad blocker self-learning",
+  "Преролл-детектор выучивает хосты рекламных сетей. Правило действует только на страницах сайта-источника. Потолки: {d} новых хостов на сайт за сутки, {s} на сайт, {t} всего.": "The preroll detector learns ad network hosts. A rule applies only on pages of the site that reported it. Limits: {d} new hosts per site per day, {s} per site, {t} in total.",
+  "Очистить выученное": "Clear learned",
+  "Выучено правил: {n}": "Learned rules: {n}",
+  "Пока ничего не выучено.": "Nothing learned yet.",
+  "только на {site} · {date}": "only on {site} · {date}",
 };

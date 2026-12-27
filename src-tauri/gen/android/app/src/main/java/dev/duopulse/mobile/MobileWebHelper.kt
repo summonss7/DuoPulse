@@ -1809,8 +1809,19 @@ object MobileWebHelper {
     if (msg.startsWith("DPADLEARN:")) {
       if (privateMode) return
       val json = msg.removePrefix("DPADLEARN:")
-      val n = MobileAdblockNative.learnHosts(json)
+      // duopulse-342: сайт доклада — адрес САМОГО WebView, а не поле JSON
+      // (пейлоад исполняется в главном мире страницы — любой её скрипт может
+      // прислать поддельный «DPADLEARN» от имени другого сайта). Core
+      // применяет выученное правило только к страницам этого сайта.
+      val trusted = try {
+        org.json.JSONObject(json).put("page", view.url ?: "").toString()
+      } catch (e: org.json.JSONException) {
+        Log.d(TAG, "ad-learn: доклад не разобран")
+        return
+      }
+      val n = MobileAdblockNative.learnHosts(trusted)
       Log.d(TAG, "ad-learn: +$n правил ($json)")
+      return
       return
     }
     if (!msg.startsWith("DPURL:")) return
