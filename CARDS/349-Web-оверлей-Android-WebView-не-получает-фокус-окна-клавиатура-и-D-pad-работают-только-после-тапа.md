@@ -1,7 +1,7 @@
 ---
 id: duopulse-349
 title: Web-оверлей Android — WebView оверлея не получает фокус окна при показе и не берёт его от свайпа: аппаратная клавиатура/D-pad работают в оверлее только после тапа по странице (google-video, проверка 8)
-status: in_progress
+status: done
 priority: 2
 created: 2026-12-27
 updated: 2026-12-28
@@ -39,7 +39,7 @@ WebView оверлея (requestFocus), кроме случая «пустая в
 - [x] google-video-smoke — 12/12 (проверка 8 зелёная)
 - [x] Регрессия показа/скрытия оверлея на новом debug-APK: web-tabs-smoke (56), header-live (10),
   yt-mobile-force (23), rotate-fullscreen (13), background-audio (35), settings-menu (26) — зелёные
-- [ ] CHANGELOG.md — запись; изменения закоммичены и запушены
+- [x] CHANGELOG.md — запись; изменения закоммичены и запушены
 
 ## Журнал
 
@@ -74,3 +74,10 @@ WebView оверлея (requestFocus), кроме случая «пустая в
   background-audio 35/35 (soft 1), settings-menu 26 PASS + 1 SKIP (C2 — неприменимо). Грабля: два
   последних стенда не запускают приложение сами — нужен поднятым. Далее: версия 2.0.32, мобильный
   релиз (десктопный код не менялся).
+- 28.12.2026, 01:30: типы/юниты — typecheck чист, vitest 104 файла / 1323 passed. Версия 2.0.32 (одна во всех
+  файлах); мобильный релиз (код Windows не менялся): scripts/android-build.sh debug 01:21:01–01:23:59 →
+  builds/duopulse_2.0.32_android_debug/, release 01:23:59–01:28:39 → подписанный APK
+  builds/duopulse_2.0.32_android_release/, хаб «Скачать» Aila, канал обновлений Aila — «Опубликовано ✔
+  duopulse 2.0.32» (манифест с APK). Коммиты: 5e74ee5 (правка + стенд + документация + карточка), 19d8b03
+  (release-версия), закрывающий — карточка done и CHANGELOG; push в GitHub тем же сеансом. Документация:
+  AGENTS.md (секция стенда overlay-focus-smoke), .gitignore, CHANGELOG.md. ROADMAP не менялся (фикс).
