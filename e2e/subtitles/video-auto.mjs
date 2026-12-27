@@ -236,6 +236,10 @@ try {
 } finally {
   try { app?.kill(); } catch { /* best-effort */ }
   try { vite?.kill(); } catch { /* best-effort */ }
+  // vite.kill() на Windows убивает только npm-оболочку — дерево npm→node переживает скрипт
+  // и держит порт 5173 (strictPort) для следующих прогонов (duopulse-344: SKIP-путь
+  // завершает процесс из finally — без чистки дерева оставался vite-сирота)
+  await new Promise((r) => execFile("taskkill", ["/PID", String(vite?.pid), "/T", "/F"], () => r()));
   await killOurExes();
   try { vite?.kill(); } catch { /* best-effort */ }
   // SKIP (внешнее): очистка выполнена — честный код 0 без итога проверок
