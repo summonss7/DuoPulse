@@ -25,7 +25,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
 
@@ -36,9 +36,32 @@ const ADB = process.env.ANDROID_HOME
 const CDP_PORT = Number(process.env.CDP_PORT || 9223);
 const HTTP_PORT = Number(process.env.DP212_HTTP_PORT || 8898); // 8899 — excluded-диапазон Windows
 const PKG = "dev.duopulse.mobile";
+/** debug-APK: env DP212_APK / DP212_VER (каталог builds/) либо новейший по
+ *  ВРЕМЕНИ debug-артефакт из gen-выходов и builds/ (паттерн смоуков 299/290).
+ *  До duopulse-346 путь был зашит на 0.1.99 — стенд падал на install. */
+function newestApk() {
+  const found = [];
+  const walk = (d, depth) => {
+    if (depth > 4) return;
+    let ents = [];
+    try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (/debug\.apk$/i.test(e.name)) found.push(p);
+    }
+  };
+  walk(join(ROOT, "src-tauri", "gen", "android", "app", "build", "outputs", "apk"), 0);
+  walk(join(ROOT, "builds"), 0);
+  found.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  return found[0];
+}
 const APK = process.env.DP212_APK ||
-  join(ROOT, "builds", `duopulse_${process.env.DP212_VER || "0.1.99"}_android_debug`,
-    `DuoPulse-${process.env.DP212_VER || "0.1.99"}-android-debug.apk`);
+  (process.env.DP212_VER
+    ? join(ROOT, "builds", `duopulse_${process.env.DP212_VER}_android_debug`,
+      `DuoPulse-${process.env.DP212_VER}-android-debug.apk`)
+    : newestApk());
+if (!APK || !statSync(APK, { throwIfNoEntry: false })) throw new Error("debug-APK не найден");
 const WG_STAND = process.env.E2E_WG_STAND ||
   join(ROOT, "e2e", "wg-stand", "target", "debug", "wg-stand.exe");
 

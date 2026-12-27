@@ -85,6 +85,8 @@ const SERIAL = process.env.ANDROID_SERIAL ||
 if (!SERIAL) throw new Error("эмулятор не найден (adb devices)");
 const adb = (...args) =>
   execFileSync("adb", ["-s", SERIAL, ...args], {
+    // duopulse-346: полный logcat / дамп uiautomator переполняли буфер adb (ENOBUFS)
+    maxBuffer: 64 * 1024 * 1024,
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 45000,
   });
 const shot = (name) => {

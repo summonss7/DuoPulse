@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
@@ -19,7 +20,14 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    // duopulse-346: интерфейс всегда тёмный, а enableEdgeToEdge() без аргументов
+    // выбирает вид системных панелей по системному «дню/ночи» — в дневном режиме
+    // Android рисовал иконки статус-бара тёмными по тёмному фону (часы и
+    // индикаторы были почти не видны). Панели прозрачные, иконки — светлые.
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+    )
     super.onCreate(savedInstanceState)
     current = this
     // duopulse-218: зонд фоновой музыки (веб-окна + MediaSession + сервис)

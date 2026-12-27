@@ -380,3 +380,6 @@ writeFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "settings-menu-smoke-last-run.json"),
   JSON.stringify({ apk: APK, date: new Date().toISOString(), ok, skip, total: checks.length, checks }, null, 2),
 );
+// duopulse-346: после итога процесс не завершался (открытые CDP-соединения держали
+// цикл событий) — запускающий снимал его по таймауту (rc=124 при 26 ok / 0 fail).
+process.exit(process.exitCode || 0);
