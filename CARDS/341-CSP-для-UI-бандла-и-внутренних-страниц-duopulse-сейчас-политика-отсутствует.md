@@ -1,7 +1,7 @@
 ---
 id: duopulse-341
 title: CSP для UI-бандла и внутренних страниц duopulse:// — сейчас политика отсутствует (tauri.conf.json security.csp: null)
-status: in_progress
+status: done
 priority: 2
 created: 2026-12-27
 updated: 2026-12-27
@@ -52,3 +52,5 @@ wish: w_Dp321CspHarden
 - 27.12.2026, 13:12: критерий 1 — разделы работают (скриншоты user-walk), нарушений 0; смежные стенды на релизном exe: file-open-activate 13/13, isolation-smoke 14/14, local-video-sound-smoke 12/12.
 - 27.12.2026, 13:12: вне карточки — фаза keyboard-tabs стенда падает таймаутом Input.dispatchKeyEvent и на исходном стенде из HEAD с exe 2.0.28: карточка duopulse-352. Проверки: typecheck чист, vitest 104/1323, cargo test lib 47 / bin 643 — зелёные.
 - 27.12.2026, 13:12: docs/02-architecture.md §9, AGENTS.md, CHANGELOG — запись внесена. Критерий 4.
+
+- 27.12.2026, 13:36: коммит 2f80fac (политика + стенд + документация + карточки 351/352) запушен; релиз 2.0.29 по полной цепочке (13:12:55–13:19:48: Windows-сетап + подпись, Android-APK, каналы Aila stable+canary — полный набор 5 ассетов, GitHub Pages, хаб «Скачать», C:\DuoPulse); контрольный user-walk на релизном exe — CSP 4/4, rc=0 (заголовок 9/9, нарушений 0); мерж конфигов проверен самим read_from Tauri (Windows с политикой, Android — csp снят); cargo test на финальном дереве — lib 47 / bin 643 зелёные; карточка done — 4/4.
