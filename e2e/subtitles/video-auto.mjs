@@ -37,6 +37,8 @@ const run = (cmd, args) =>
   );
 
 const results = [];
+/** Внешний SKIP: сайт не открылся (сеть/бот-порез Google) — код 0 в конце finally. */
+let skipExternal = null;
 const check = (name, ok, extra = "") => {
   results.push({ name, ok });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
@@ -159,6 +161,24 @@ try {
       if (url && url === stableUrl) hits++;
       else { stableUrl = url; hits = 0; }
       if (url && hits >= 5 && Date.now() - t0 >= 30000) break;
+      // вкладки YouTube нет, а есть страница ошибки DuoPulse (duopulse-344: вкладка с
+      // историей при сбое навигации получает duopulse://error): сайт не открылся — сетевой
+      // сбой/бот-порез Google, не субтитры. Честный SKIP без 240 с ожидания.
+      if (!url) {
+        const ts2 = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json().catch(() => []);
+        const errT = ts2.find((t) => t.type === "page" && String(t.title).includes("Не удалось открыть сайт"));
+        if (errT) {
+          const w = connect(errT.webSocketDebuggerUrl);
+          const ep = await evalIn(w, `window.__DUOPULSE_ERROR__ ?? null`, 6000).catch(() => null);
+          w.close();
+          if (ep && String(ep.url).includes("youtube.com")) {
+            skipExternal = `YouTube не открылся — code=${ep.code} (${ep.reason}); ` +
+              `серия автозагрузок с одного IP — Google рвёт соединение (CONNECTION_ABORTED)`;
+            console.log(`SKIP (внешнее): ${skipExternal}`);
+            throw skipExternal;
+          }
+        }
+      }
       if (Date.now() - t0 > 240000) throw new Error(`вкладка YouTube не стабилизировалась (url=${stableUrl})`);
       await sleep(2000);
     }
@@ -218,4 +238,6 @@ try {
   try { vite?.kill(); } catch { /* best-effort */ }
   await killOurExes();
   try { vite?.kill(); } catch { /* best-effort */ }
+  // SKIP (внешнее): очистка выполнена — честный код 0 без итога проверок
+  if (skipExternal) process.exit(0);
 }

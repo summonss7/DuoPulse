@@ -2217,9 +2217,12 @@ unsafe fn install_download_safety_watcher(core: &ICoreWebView2, app: &AppHandle,
             let uri = CoTaskMemPWSTR::from(uri_pw).to_string();
             // duopulse-343: новая навигация вкладки — метка «ответ-загрузка»
             // прошлой снята (эта решает по своему ответу)
-            app_nav
-                .state::<tabs::TabManager>()
-                .clear_download_nav(&tab_nav);
+            let tabs_nav = app_nav.state::<tabs::TabManager>();
+            tabs_nav.clear_download_nav(&tab_nav);
+            // duopulse-344: документ текущей навигации ещё не закоммичен —
+            // поднимет ContentLoading (иначе «закоммичена» живёт с первого
+            // ContentLoading вкладки, и страница ошибки не строится никогда)
+            tabs_nav.note_nav_start(&tab_nav);
             if !(uri.starts_with("http://") || uri.starts_with("https://")) {
                 return Ok(());
             }
@@ -2456,7 +2459,7 @@ unsafe fn install_nav_failure_watcher(core: &ICoreWebView2, app: &AppHandle, tab
             }
             auth::on_nav_completed(&app, &tab_id);
             app.state::<tabs::TabManager>()
-                .on_nav_failed(&app, &tab_id, status.0);
+                .on_nav_failed(&app, &tab_id, status.0, None);
             Ok(())
         })),
         std::ptr::null_mut(),

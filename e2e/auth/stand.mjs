@@ -195,22 +195,33 @@ try {
   }
   await sleep(2500);
 
-  // 2. панель auth открылась с формой (панельный webview грузит index.html?panel=auth)
+  // 2. панель auth открылась с формой (панельный webview грузит index.html?panel=auth).
+  //    Ловушка готовности (duopulse-344): цель «?panel=auth» появляется в /json раньше,
+  //    чем панельный бандл дорисует форму (renderDialog вешает onsubmit/onclick и
+  //    заголовок хоста) — сабмит/клик по статической разметке уходит в пустоту, панель
+  //    висит открытой и стенд падает «цель не найдена». Готовность = обработчики
+  //    на месте + заголовок нужного роутера.
   const panelUrl = (t) => t.url.includes("panel=auth");
-  const form = await evalIn(panelUrl, `(() => ({
+  const formExpr = `(() => ({
     title: document.getElementById('authTitle')?.textContent ?? null,
     realm: document.getElementById('authRealm')?.textContent ?? null,
     errorHidden: document.getElementById('authError')?.hidden ?? null,
     login: !!document.getElementById('authLogin'),
     password: !!document.getElementById('authPassword'),
-  }))()`, 20000);
-  check("панель auth открылась с формой", !!form?.login && !!form?.password, JSON.stringify(form));
+    wired: typeof document.getElementById('authDialog')?.onsubmit === 'function' &&
+      typeof document.getElementById('authCancel')?.onclick === 'function',
+  }))()`;
+  const formReady = (port) =>
+    `(() => { const f = ${formExpr}; return f.wired && f.title === ${JSON.stringify(`Вход на 127.0.0.1:${port}`)}; })()`;
+  await evalIn(panelUrl, formReady(AUTH_PORT), 20000, true);
+  const form = await evalIn(panelUrl, formExpr, 20000);
+  check("панель auth открылась с формой", !!form?.login && !!form?.password && form.wired === true, JSON.stringify(form));
   check("заголовок — хост стенда, realm из WWW-Authenticate",
     form?.title === `Вход на 127.0.0.1:${AUTH_PORT}` && form?.realm === "Router Console", JSON.stringify(form));
   await shot(panelUrl, TMP("duopulse-148-dialog.png"));
 
   // 3. неверный пароль → сервер повторяет 401 → диалог вернулся с ошибкой и логином
-  //    (пауза: ретрай-нога + повторный челлендж + перерисовка панели ~1 c)
+  //    (ретрай-нога + повторный челлендж + перерисовка панели ~1 c — опрос вместо паузы)
   await evalIn(panelUrl, `
     (() => {
       document.getElementById('authLogin').value = 'admin';
@@ -218,12 +229,15 @@ try {
       document.getElementById('authDialog').requestSubmit();
       return 'submitted-wrong';
     })()`);
-  await sleep(2000);
-  const retry = await evalIn(panelUrl, `(() => ({
-    errorHidden: document.getElementById('authError')?.hidden ?? null,
-    login: document.getElementById('authLogin')?.value ?? null,
-    title: document.getElementById('authTitle')?.textContent ?? null,
-  }))()`, 20000);
+  const retry = await evalIn(panelUrl, `(() => {
+    const e = document.getElementById('authError');
+    if (!e || e.hidden !== false) return null;
+    return {
+      errorHidden: e.hidden,
+      login: document.getElementById('authLogin')?.value ?? null,
+      title: document.getElementById('authTitle')?.textContent ?? null,
+    };
+  })()`, 20000, true);
   check("неверный пароль — диалог вернулся с «Неверный логин или пароль»",
     retry?.errorHidden === false && retry?.login === "admin", JSON.stringify(retry));
   await shot(panelUrl, TMP("duopulse-148-retry.png"));
@@ -255,6 +269,9 @@ try {
       i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       return 'entered-alt';
     })()`, 20000, true);
+  //    форма ГОТОВА (обработчик «Отмена» на месте, заголовок — второй роутер):
+  //    клик раньше готовности — в статическую кнопку, respond не уходит
+  await evalIn(panelUrl, formReady(ALT_PORT), 20000, true);
   await evalIn(panelUrl, `
     (() => {
       document.getElementById('authCancel').click();

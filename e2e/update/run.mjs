@@ -4,7 +4,8 @@
 // установленного DuoPulse (деинсталляция до старта) + изолированный APPDATA
 // (свежий профиль с нуля).
 //
-//   фаза A «чистая установка» (релизный пакет 0.1.0 из builds/duopulse_0.1.0_release):
+//   фаза A «чистая установка» (релизный пакет СТАРОЙ версии из
+//   builds/duopulse_<вер>_release — параметры ниже, по умолчанию 0.1.0):
 //     1) деинсталляция прежнего DuoPulse (если был) — чистая машина;
 //     2) тихая установка setup.exe /S (PowerShell Start-Process: в Git Bash
 //        «/S» превращается в путь);
@@ -14,8 +15,9 @@
 //        updater.status — версия 0.1.0, канал stable, источник github,
 //        автопроверка вкл.
 //
-//   фаза B «обновление канарейки» (пакет 0.1.1 — синтетический, та же подпись):
-//     5) сборка 0.1.1 (tauri build --config с override версии) — подписанный;
+//   фаза B «обновление канарейки» (пакет НОВОЙ версии — та же подпись):
+//     5) готовый релизный пакет builds/duopulse_<новая>_release, иначе сборка
+//        (tauri build --config с override версии) — подписанный;
 //     6) локальный фид: /canary/... → latest.json (0.1.1, подпись) + пакет;
 //     7) профиль машины: канал canary, автопроверка выкл (триггер — руками);
 //     8) установленное 0.1.0 (DUOPULSE_UPDATE_BASE → локальный фид):
@@ -31,7 +33,15 @@
 //
 //   фаза C «деинсталляция»: uninstall /S сносит каталог и запись реестра.
 //
-// Запуск: node e2e/update/run.mjs [--skip-build]  (по умолчанию собирает 0.1.1)
+// Запуск: node e2e/update/run.mjs [--skip-build] [--dry-run]
+//        [--old=<вер>] [--new=<вер>] [--old-dir=<каталог>]
+//   (env: E2E_UPDATE_OLD_VER / E2E_UPDATE_NEW_VER / E2E_UPDATE_OLD_DIR).
+// ВАЖНО (duopulse-344): стенд работает с НАСТОЯЩЕЙ установкой машины — сносит
+// установленное DuoPulse (фаза A «чистая машина») и ставит пакеты стенда.
+// Пакеты: по умолчанию — два соседних новейших релизных пакета builds/
+// (старый → новый); зашитых версий больше нет. Без «старого» пакета — SKIP
+// (код 0): регрессионный прогон не должен падать «по гнили стендов».
+// --dry-run: показать выбранные пакеты и выйти — ничего не устанавливает.
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -42,9 +52,37 @@ const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const SKIP_BUILD = process.argv.includes("--skip-build");
 const CDP_PORT = 9242;
 const FEED_PORT = 8898;
-const OLD_VER = "0.1.0";
-const NEW_VER = "0.1.1";
-const OLD_DIR = path.join(ROOT, "builds", `duopulse_${OLD_VER}_release`);
+const DRY_RUN = process.argv.includes("--dry-run");
+const argvOpt = (name) => {
+  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : null;
+};
+/** Релизные пакеты builds/duopulse_<вер>_release — по возрастанию версии. */
+const releaseVersions = () => {
+  const dir = path.join(ROOT, "builds");
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  return names
+    .map((n) => n.match(/^duopulse_(\d+\.\d+\.\d+)_release$/))
+    .filter(Boolean)
+    .map((m) => m[1])
+    .sort((a, b) => {
+      const [a1, a2, a3] = a.split(".").map(Number);
+      const [b1, b2, b3] = b.split(".").map(Number);
+      return a1 - b1 || a2 - b2 || a3 - b3;
+    });
+};
+// дефолт — два соседних новейших релизных пакета (старый → новый); их нет —
+// прежние фиксированные 0.1.0 → 0.1.1 (пакет 0.1.0 давно убран из builds/)
+const releases = releaseVersions();
+const pair = releases.length >= 2 ? [releases[releases.length - 2], releases[releases.length - 1]] : ["0.1.0", "0.1.1"];
+const OLD_VER = argvOpt("old") || process.env.E2E_UPDATE_OLD_VER || pair[0];
+const NEW_VER = argvOpt("new") || process.env.E2E_UPDATE_NEW_VER || pair[1];
+const OLD_DIR =
+  argvOpt("old-dir") ||
+  process.env.E2E_UPDATE_OLD_DIR ||
+  path.join(ROOT, "builds", `duopulse_${OLD_VER}_release`);
+// готовый «новый» пакет (тот же ключ подписи) избавляет от синтетической сборки
+const NEW_RELEASE_DIR = path.join(ROOT, "builds", `duopulse_${NEW_VER}_release`);
 const NEW_TMP = path.join(os.tmpdir(), `duopulse-update-${NEW_VER}`);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -226,18 +264,37 @@ const feedServer = http.createServer((req, res) => {
   }
 });
 
+// ===== препарат: «старый» пакет обязателен — нет его, честный SKIP (код 0) =====
+const oldSetup = path.join(OLD_DIR, `DuoPulse_${OLD_VER}_x64-setup.exe`);
+const oldSetupSig = path.join(OLD_DIR, `DuoPulse_${OLD_VER}_x64-setup.exe.sig`);
+if (!fs.existsSync(oldSetup) || !fs.existsSync(oldSetupSig)) {
+  console.log(
+    `SKIP: нет релизного пакета ${oldSetup} (+ .sig) — стенду установки/обновления нужен «старый» пакет. ` +
+      `Параметры: --old=<вер> --new=<вер> [--old-dir=<каталог>] или env E2E_UPDATE_OLD_VER/E2E_UPDATE_NEW_VER/E2E_UPDATE_OLD_DIR. ` +
+      `Релизные пакеты в builds/: ${releases.length ? releases.join(", ") : "нет"}`,
+  );
+  process.exit(0);
+}
+const newReleaseSetup = path.join(NEW_RELEASE_DIR, `DuoPulse_${NEW_VER}_x64-setup.exe`);
+const newReleaseReady =
+  fs.existsSync(newReleaseSetup) && fs.existsSync(`${newReleaseSetup}.sig`);
+console.log(
+  `пакеты стенда: старый ${OLD_VER} (${OLD_DIR}) → новый ${NEW_VER} ` +
+    `(готовый релизный пакет в builds/: ${newReleaseReady ? "да" : "нет — сборка"}); доступные релизы: ${releases.join(", ") || "нет"}`,
+);
+if (DRY_RUN) {
+  console.log("dry-run: ничего не устанавливается");
+  process.exit(0);
+}
+
 let failures = 0;
 try {
-  // ===== подготовка: чистая машина + подписанный пакет 0.1.1 ==================
-  const oldSetup = path.join(OLD_DIR, `DuoPulse_${OLD_VER}_x64-setup.exe`);
-  if (!fs.existsSync(oldSetup)) {
-    throw new Error(`нет релизного пакета ${oldSetup} — сначала npm run release (задача 5.2)`);
-  }
-  const oldSig = fs.readFileSync(path.join(OLD_DIR, `DuoPulse_${OLD_VER}_x64-setup.exe.sig`), "utf8");
+  // ===== подготовка: чистая машина + подписанный «новый» пакет =================
+  const oldSig = fs.readFileSync(oldSetupSig, "utf8");
   // bundler пишет .sig чистым base64-блобом (без текстовой шапки minisign) —
   // проверяем, что блоб декодируется в minisign-подпись
   const sigOk = Buffer.from(oldSig.trim(), "base64").toString("utf8").startsWith("untrusted comment:");
-  check("препарат: релизный пакет 0.1.0 подписан (.sig присутствует)", sigOk, `${(fs.statSync(oldSetup).size / 1024 / 1024).toFixed(1)} МБ`);
+  check(`препарат: релизный пакет ${OLD_VER} подписан (.sig присутствует)`, sigOk, `${(fs.statSync(oldSetup).size / 1024 / 1024).toFixed(1)} МБ`);
 
   let oldExe = await installedExe();
   if (oldExe) {
@@ -249,6 +306,13 @@ try {
   }
   check("A0 чистая машина: установленного DuoPulse нет", (await uninstallEntry()) === null);
 
+  if (!fs.existsSync(path.join(NEW_TMP, "setup.exe")) && newReleaseReady) {
+    // готовый релизный пакет builds/duopulse_<новая>_release — той же подписью
+    console.log(`«новый» пакет ${NEW_VER} — готовый релизный (${NEW_RELEASE_DIR})`);
+    fs.mkdirSync(NEW_TMP, { recursive: true });
+    fs.copyFileSync(newReleaseSetup, path.join(NEW_TMP, "setup.exe"));
+    fs.copyFileSync(`${newReleaseSetup}.sig`, path.join(NEW_TMP, "setup.exe.sig"));
+  }
   if (!SKIP_BUILD && !fs.existsSync(path.join(NEW_TMP, "setup.exe"))) {
     console.log(`сборка синтетического пакета ${NEW_VER} (подпись та же)…`);
     fs.mkdirSync(NEW_TMP, { recursive: true });
@@ -271,6 +335,9 @@ try {
     const bundle = path.join(ROOT, "src-tauri", "target", "release", "bundle", "nsis");
     fs.copyFileSync(path.join(bundle, `DuoPulse_${NEW_VER}_x64-setup.exe`), path.join(NEW_TMP, "setup.exe"));
     fs.copyFileSync(path.join(bundle, `DuoPulse_${NEW_VER}_x64-setup.exe.sig`), path.join(NEW_TMP, "setup.exe.sig"));
+  }
+  if (!fs.existsSync(path.join(NEW_TMP, "setup.exe")) || !fs.existsSync(path.join(NEW_TMP, "setup.exe.sig"))) {
+    throw new Error(`нет «нового» пакета ${NEW_VER}: ни релизного ${newReleaseSetup}, ни собранного (${NEW_TMP})`);
   }
   const newSig = fs.readFileSync(path.join(NEW_TMP, "setup.exe.sig"), "utf8");
   feed.package = fs.readFileSync(path.join(NEW_TMP, "setup.exe"));
@@ -314,7 +381,7 @@ try {
     check("A5 установленное приложение: контракт v11", version?.version === 11, JSON.stringify(version));
     const st = await evalIn(a.ws, `window.__duopulse.updater.status()`);
     check(
-      "A6 updater.status: версия 0.1.0, канал stable, источник github, автопроверка вкл",
+      `A6 updater.status: версия ${OLD_VER}, канал stable, источник github, автопроверка вкл`,
       st?.currentVersion === OLD_VER && st?.channel === "stable" && st?.source === "github" && st?.autoCheck === true,
       JSON.stringify(st && { v: st.currentVersion, ch: st.channel, src: st.source, auto: st.autoCheck }),
     );

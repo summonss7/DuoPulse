@@ -196,6 +196,15 @@ struct TabEntry {
     /// (новая/ленивая вкладка): падение первой загрузки показывает
     /// duopulse://error.
     has_document: bool,
+    /// Текущая навигация вкладки закоммичена — был её ContentLoading
+    /// (on_page_load Started; ERR-страница Chromium — тоже документ).
+    /// Сбрасывается на NavigationStarting основной рамки (note_nav_start).
+    /// Сбой БЕЗ ContentLoading при живом документе (duopulse-157: сброс
+    /// хвостовой навигации YouTube-mix) документ сохраняет — Chromium остаётся
+    /// на работающей странице; сбой ПОСЛЕ ContentLoading — в webview уже
+    /// ERR-страница Chromium или пустота «вход отменён», живого документа
+    /// нет, строим duopulse://error (duopulse-344).
+    nav_committed: bool,
     /// Внутренняя страница duopulse:// (см. модульный комментарий).
     internal: bool,
     /// Ленивая вкладка восстановленной сессии (задача 1.6): стоит в баре с
@@ -412,6 +421,7 @@ impl TabManager {
             title: None,
             loading: false,
             has_document: false,
+            nav_committed: false,
             internal: name.is_some(),
             lazy: true,
             sleeping: false,
@@ -482,6 +492,7 @@ impl TabManager {
                 title: tab.title.clone(),
                 loading: false,
                 has_document: false,
+                nav_committed: false,
                 internal: internal.is_some(),
                 lazy: true,
                 sleeping: false,
@@ -636,6 +647,24 @@ impl TabManager {
     /// (filedl зарегистрирован, лимбо-запись снята).
     pub(crate) fn clear_download_nav(&self, id: &str) {
         self.edit_download_nav(id, false);
+    }
+
+    /// Навигация вкладки началась (NavigationStarting основной рамки, main.rs):
+    /// документа у текущей навигации ещё нет — ContentLoading (on_page_load
+    /// Started) поднимет nav_committed. Без сброса «закоммичена» жила бы с
+    /// первого ContentLoading до конца вкладки, и страница ошибки не строилась
+    /// ни для одной навигации вкладки с историей (duopulse-344).
+    pub(crate) fn note_nav_start(&self, id: &str) {
+        if let Some(entry) = self
+            .state
+            .lock()
+            .expect("tabs: лок не отравлен")
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+        {
+            entry.nav_committed = false;
+        }
     }
 
     /// Флаг «навигация обратилась в загрузку» ещё стоит: NavigationCompleted-
@@ -1180,6 +1209,7 @@ impl TabManager {
                     title: None,
                     loading: false,
                     has_document: false,
+                    nav_committed: false,
                     internal: internal.is_some(),
                     lazy: false,
                     sleeping: false,
@@ -1581,13 +1611,26 @@ impl TabManager {
     /// (CONNECTION_RESET поверх доигранного редиректа YouTube-mix) раньше
     /// сносил работающую вкладку — вместе с видео и кэшем дорожек субтитров,
     /// панель «Скачать» видела «дорожек нет».
-    pub(crate) fn on_nav_failed(&self, app: &AppHandle, tab_id: &str, status: i32) {
+    /// failed_url — адрес упавшей навигации, когда Core знает исход сам, до
+    /// событий Chromium (отмена HTTP-авторизации: запись вкладки ещё держит
+    /// прежний адрес и «незакоммиченную» навигацию — duopulse-344); None —
+    /// адрес записи
+    /// (NavigationCompleted: подписка wry на то же событие успела его
+    /// актуализировать).
+    pub(crate) fn on_nav_failed(
+        &self,
+        app: &AppHandle,
+        tab_id: &str,
+        status: i32,
+        failed_url: Option<&str>,
+    ) {
         let url = {
             let st = self.state.lock().expect("tabs: лок не отравлен");
             let Some(entry) = st.tabs.iter().find(|t| t.id == tab_id) else {
                 return;
             };
-            let parsed = Url::parse(&entry.url).ok();
+            let url = failed_url.unwrap_or(&entry.url);
+            let parsed = Url::parse(url).ok();
             // код 17 при живом/отвеченном челлендже авторизации — не ошибка
             // сайта (duopulse-148): нога-ретрай с кредами грузится сама
             // duopulse-343: навигация обратилась в загрузку (ответ документа —
@@ -1603,10 +1646,17 @@ impl TabManager {
             if status == WEB_ERROR_AUTH_REQUIRED && crate::auth::suppress_error_page() {
                 return;
             }
-            if !should_show_error_page(entry.internal, entry.has_document, parsed.as_ref(), status) {
+            // живой документ вкладки переживёт сбой: у текущей навигации не было
+            // ContentLoading (Chromium не коммитил новую страницу), иначе в webview
+            // уже ERR-страница Chromium или пустота «вход отменён» (duopulse-344).
+            // failed_url (отмена HTTP-авторизации) — Core гасит челлендж сам, до
+            // событий Chromium: гейт не применяется, Chromium покажет пустоту
+            let kept =
+                failed_url.is_none() && document_kept(entry.has_document, entry.nav_committed);
+            if !should_show_error_page(entry.internal, kept, parsed.as_ref(), status) {
                 return;
             }
-            entry.url.clone()
+            url.to_string()
         };
         let app = app.clone();
         let tab_id = tab_id.to_string();
@@ -1896,16 +1946,30 @@ fn download_nav_hides_error(download_nav: bool, status: i32) -> bool {
     download_nav && matches!(status, WEB_ERROR_CONNECTION_ABORTED | WEB_ERROR_OPERATION_CANCELED)
 }
 
-fn should_show_error_page(internal: bool, has_document: bool, url: Option<&Url>, status: i32) -> bool {
-    // Живой документ вкладки (duopulse-157): сбой хвостовой навигации
-    // (например CONNECTION_RESET после начала отдачи YouTube-mix) не
-    // подменяет работающую страницу — браузерное поведение; до ContentLoading
-    // документа нет, падение первой загрузки строит страницу ошибки.
-    if internal || has_document || status == WEB_ERROR_OPERATION_CANCELED {
+/// Документ вкладки переживёт сбой навигации (duopulse-157): документ был И у
+/// сорвавшейся навигации не было ContentLoading — Chromium не коммитил новую
+/// страницу (сброс/обрыв хвостовой навигации YouTube-mix), вкладка остаётся на
+/// работающей странице. Был ContentLoading — Chromium закоммитил СВОЮ ERR-страницу
+/// или пустоту «вход отменён»: живого документа больше нет.
+/// duopulse-344: прежде гейтом служил сам факт «у вкладки когда-либо был
+/// документ» (has_document поднимается первым ContentLoading и не сбрасывался) —
+/// вкладка с историей не получала страницу ошибки ВООБЩЕ: при сбое до ответа
+/// (DNS, отказ, таймаут, отказ прокси, отмена HTTP-авторизации) в webview
+/// оставалась сырая ERR-страница Chromium или пустота вместо duopulse://error с
+/// «Повторить» (так молча сломались стенды 048 fail-closed и 148 «Отмена»).
+/// Код статуса не годится: отказ прокси WebView2 завершает теми же 0 и 9, что и
+/// сброс хвостовой навигации, — признак один: был ли ContentLoading у этой навигации.
+fn document_kept(has_document: bool, nav_committed: bool) -> bool {
+    has_document && !nav_committed
+}
+
+fn should_show_error_page(internal: bool, document_kept: bool, url: Option<&Url>, status: i32) -> bool {
+    if internal || document_kept || status == WEB_ERROR_OPERATION_CANCELED {
         return false;
     }
     matches!(url.map(|u| u.scheme()), Some("http" | "https"))
 }
+
 
 /// Внутренние страницы duopulse:// (задача 1.4): адрес → имя страницы.
 /// Новые страницы добавляются сюда + в роутер src/main.ts.
@@ -2190,6 +2254,7 @@ mod tests {
             title: None,
             loading: false,
             has_document: false,
+            nav_committed: false,
             internal: false,
             lazy: false,
             sleeping: false,
@@ -2300,9 +2365,31 @@ mod tests {
         // настоящий сетевой сбой внешней страницы — показываем
         assert!(should_show_error_page(false, false, Some(&site), 13));
         assert!(should_show_error_page(false, false, Some(&site), 0));
-        // duopulse-157: живой документ (ContentLoading был) — сбой хвостовой
-        // навигации страницу ошибки не строит, вкладка остаётся на странице
+        // duopulse-157: Chromium сохранил прежний документ (у сорвавшейся навигации
+        // не было ContentLoading) — сбой хвостовой навигации страницу ошибки не
+        // строит, вкладка остаётся на странице
+        assert!(document_kept(true, false));
         assert!(!should_show_error_page(false, true, Some(&site), 9));
+        assert!(!should_show_error_page(false, true, Some(&site), 10));
+        // duopulse-344: вкладка с историей, навигация закоммичена (ContentLoading
+        // был) и сорвалась — в webview ERR-страница Chromium или пустота: страница
+        // ошибки строится при любом статусе — у отказа прокси код 9 тот же, что у
+        // сброса хвостовой навигации, статусом их не отличить
+        assert!(!document_kept(true, true));
+        assert!(!document_kept(false, false), "документа не было — сохранять нечего");
+        for status in [0, 6, 7, 9, 10, 12, 13, WEB_ERROR_AUTH_REQUIRED, 18] {
+            assert!(should_show_error_page(false, false, Some(&site), status), "status {status}");
+        }
+        // отказ по-прежнему не страница: внутренняя вкладка (ошибка поверх
+        // страницы ошибки), не-внешняя схема, отменённая навигация
+        assert!(!should_show_error_page(true, false, Some(&site), 13));
+        assert!(!should_show_error_page(
+            false,
+            false,
+            Some(&Url::parse("tauri://localhost/index.html").unwrap()),
+            13
+        ));
+        assert!(!should_show_error_page(false, false, Some(&site), 14));
     }
 
     /// duopulse-343: навигация, обратившаяся в загрузку (ответ attachment),

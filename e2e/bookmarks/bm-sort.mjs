@@ -781,8 +781,10 @@ try {
   await rightClick(ui, await folderCenter(music.id));
   items = named(await waitMenu());
   check(
-    "меню папки строки: переименовать, удалить + пять «Сортировка: …» (duopulse-219)",
-    items.length === 7 && items[0]?.text === "Переименовать…" && items[1]?.text === "Удалить группу" && items.slice(2).map((i) => i.text).join("|") === SORT5.join("|"),
+    // duopulse-332: «Создать раздел…» — первый пункт меню папки строки (новая
+    // группа соседом сразу под выбранной); остальное — регресс 219
+    "меню папки строки: «Создать раздел…», переименовать, удалить + пять «Сортировка: …» (duopulse-219, 332)",
+    items.length === 8 && items[0]?.text === "Создать раздел…" && items[1]?.text === "Переименовать…" && items[2]?.text === "Удалить группу" && items.slice(3).map((i) => i.text).join("|") === SORT5.join("|"),
     labels(items),
   );
   await psMenu("close");

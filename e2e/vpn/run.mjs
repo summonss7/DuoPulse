@@ -171,7 +171,7 @@ function connect(wsUrl) {
           ws.send(JSON.stringify({ id: i, method, params }));
         }),
     );
-  return { send, close: () => ws.close() };
+  return { send, close: () => ws.close(), url: wsUrl };
 }
 
 const evalIn = async (ws, expression) => {
@@ -373,12 +373,19 @@ for (let i = 0; i < 90; i++) {
 }
 
 let app = null;
+/** Сеанс завершает сам стенд (app.kill): на Windows TerminateProcess даёт код 1 —
+ *  это не падение приложения (duopulse-344: «завершилось (код 1)» на рестарте сеанса
+ *  читалось как авария). */
+let plannedStop = false;
+/** WebSocket панели VPN текущего сеанса (openVpnPanel; null — ещё не открывалась). */
+let pWs = null;
 /** Запустить приложение (сеанс: deadMs — env порога kill-switch или null). */
 const startApp = async (deadMs) => {
   // Гигиена: прошлый сеанс (и его WebView2-дети) обязан умереть до нового
   // запуска — иначе блокируется WEBVIEW2_USER_DATA_FOLDER и окно не создаётся.
   await killOurExes();
   await pollUntil(async () => (await webViewCmdlines()) === "", 15000, "прошлый WebView2 умер", 500);
+  vpnPanelWsUrl = null; // панель прошлого сеанса умерла вместе с процессом
   const appEnv = {
     ...process.env,
     APPDATA: tmp, // профиль settings/vpn — во временном каталоге
@@ -389,6 +396,7 @@ const startApp = async (deadMs) => {
     // API): WebView2 Runtime ≥150 игнорирует WEBVIEW2_ADDITIONAL_BROWSER_
     // ARGUMENTS в elevated-процессах (GitHub Actions — админ; #5645).
     DUOPULSE_CDP_PORT: String(CDP_PORT),
+    DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1", // мьютекс общий с установленным DuoPulse (duopulse-163)
   };
   if (deadMs) appEnv.DUOPULSE_WG_DEAD_MS = String(deadMs);
   app = spawn(EXE, [], { stdio: ["ignore", "ignore", "pipe"], env: appEnv });
@@ -396,7 +404,10 @@ const startApp = async (deadMs) => {
   app.stderr?.on("data", (d) => {
     appErr = (appErr + String(d)).slice(-8000);
   });
-  app.on("exit", (code) => console.error(`приложение завершилось (код ${code})`));
+  app.on("exit", (code) => {
+    if (plannedStop) console.log(`сеанс завершён стендом (код ${code})`);
+    else console.error(`ПАДЕНИЕ: приложение завершилось само (код ${code}); stderr: ${appErr.slice(-600)}`);
+  });
   globalThis.__duopulseAppErr = () => appErr;
 
   /** Подождать CDP-цели (content — страница стенда, ui — localhost:5173).
@@ -409,9 +420,16 @@ const startApp = async (deadMs) => {
         const content = targets.find((t) => t.type === "page" && t.url.includes(`:${HTTP_PORT}`));
         // devUrl приложения — localhost:5173 (как в tauri.conf), а vite может
         // слушать и 127.0.0.1 — матчим оба написания.
-        const ui = targets.find(
-          (t) => t.type === "page" && /(?:localhost|127\.0\.0\.1):5173/.test(t.url),
-        );
+        // UI-хром — по разметке (duopulse-344): в dev внутренние страницы и панели
+        // грузят тот же бандл 5173 — цель с ?panel= и страница ошибки не годятся
+        let ui = null;
+        for (const t of targets) {
+          if (t.type !== "page" || !/(?:localhost|127\.0\.0\.1):5173/.test(t.url) || t.url.includes("panel=")) continue;
+          const ws = connect(t.webSocketDebuggerUrl);
+          if (await evalIn(ws, `!!document.getElementById("vpnBtn")`).catch(() => false)) ui = t;
+          ws.close();
+          if (ui) break;
+        }
         if (content && ui) return { content, ui };
       } catch {
         /* приложение ещё поднимается */
@@ -471,16 +489,44 @@ const startApp = async (deadMs) => {
 /** Снапшот vpn.status() через dev-хук bridge. */
 const vpnStatus = (uiWs) => evalIn(uiWs, `window.__duopulse.vpn.status()`);
 
-/** Открыть панель VPN с ретраями: модуль панели навешивает слушатели не мгновенно
- *  (клик до инициализации теряется); проверяем видимость и давим, пока не откроется. */
+/** Панель VPN — child-webview «chrome-panel» (duopulse-090): СВОЙ документ
+ *  index.html?panel=vpn со своим состоянием модуля vpn-panel. В UI-webview остаётся
+ *  скрытый статический хост #vpnPanel — его «hidden», поля и клики ничего не значат
+ *  («панель не открывается», тумблер без эффекта — гниль стенда, duopulse-344).
+ *  Открыть кнопкой-щитом хрома и дождаться цель панели, чей модуль загрузил профили
+ *  (список не пуст и не disabled — иначе тумблер молча откатится). Живая панель
+ *  возвращается как есть: кнопка — тумблер, повторный клик живую закроет. Панель
+ *  сносится созданием нового webview (страница ошибки вкладки) — открытие можно
+ *  звать перед каждым обращением. */
+const VPN_PANEL_READY = `(() => { const p = document.getElementById('vpnProfile'); return !!p && !p.disabled && p.options.length > 0; })()`;
+let vpnPanelWsUrl = null;
 const openVpnPanel = async (uiWs) => {
-  for (let i = 0; i < 40; i++) {
-    const visible = await evalIn(uiWs, `!document.getElementById('vpnPanel').hidden`).catch(() => false);
-    if (visible === true) return;
-    await evalIn(uiWs, `document.getElementById('vpnBtn').click(), true`).catch(() => {});
+  if (vpnPanelWsUrl) {
+    const alive = (await listTargets().catch(() => [])).some((t) => t.webSocketDebuggerUrl === vpnPanelWsUrl);
+    if (alive) return connect(vpnPanelWsUrl);
+    vpnPanelWsUrl = null;
+  }
+  const since = Date.now();
+  let ws = null;
+  for (let i = 0; i < 60; i++) {
+    // клик — не чаще раза в ~5 с: панель открывается не мгновенно, а щит — тумблер
+    if (i % 8 === 0) await evalIn(uiWs, `document.getElementById('vpnBtn').click(), true`).catch(() => {});
+    const t = (await listTargets().catch(() => [])).find((x) => x.type === "page" && x.url.includes("panel=vpn"));
+    if (t) {
+      const w = connect(t.webSocketDebuggerUrl);
+      const origin = await evalIn(w, `performance.timeOrigin`).catch(() => 0);
+      if (origin >= since - 5) {
+        ws = w;
+        break;
+      }
+      w.close();
+    }
     await sleep(600);
   }
-  throw new Error("панель VPN не открывается (UI-модуль не инициализирован?)");
+  if (!ws) throw new Error("панель VPN не открывается (цель ?panel=vpn не появилась)");
+  vpnPanelWsUrl = ws.url;
+  await pollUntil(async () => (await evalIn(ws, VPN_PANEL_READY).catch(() => false)) === true, 15000, "панель: модуль загрузил профили").catch(() => {});
+  return ws;
 };
 
 let failures = 0;
@@ -536,16 +582,16 @@ try {
 
   // §5.6: включение VPN «в меню браузера» — тумблер панели. Ждём, пока панель
   // доснимет профили (иначе selectedId=null и тумблер молча откатится).
-  await openVpnPanel(uiWs);
+  pWs = await openVpnPanel(uiWs);
   await pollUntil(
     async () =>
-      (await evalIn(uiWs, `!!document.getElementById('vpnProfile') && !document.getElementById('vpnProfile').disabled && document.getElementById('vpnProfile').options.length > 0`).catch(() => false)) ===
+      (await evalIn(pWs, `!!document.getElementById('vpnProfile') && !document.getElementById('vpnProfile').disabled && document.getElementById('vpnProfile').options.length > 0`).catch(() => false)) ===
       true,
     15000,
     "панель: список профилей готов",
   );
   await evalIn(
-    uiWs,
+    pWs,
     `((el) => { el.checked = true; el.dispatchEvent(new Event('change')); return true; })(document.getElementById('vpnEnabled'))`,
   );
   let lastStB;
@@ -559,7 +605,7 @@ try {
   ).catch((e) => {
     throw new Error(`${e.message}; последний статус: ${JSON.stringify(lastStB)?.slice(0, 260)}`);
   });
-  const panelState = await evalIn(uiWs, `document.getElementById('vpnPanelStatus').dataset.state`);
+  const panelState = await evalIn(pWs, `document.getElementById('vpnPanelStatus').dataset.state`);
   const shieldState = await evalIn(uiWs, `document.getElementById('vpnBtn').dataset.vpn`);
   check(
     "B2 §5.6: тумблер панели VPN поднимает туннель (статус connected)",
@@ -681,11 +727,11 @@ try {
   );
 
   // --- D. split: правило ведёт blocked.tun в туннель, остальное — напрямую --------
-  await openVpnPanel(uiWs); // переоткрытие: свежий снапшот статуса/правил
-  await evalIn(uiWs, `document.getElementById('vpnMode').querySelector("button[data-mode='split']").click(), true`);
+  pWs = await openVpnPanel(uiWs); // переоткрытие: свежий снапшот статуса/правил
+  await evalIn(pWs, `document.getElementById('vpnMode').querySelector("button[data-mode='split']").click(), true`);
   await sleep(300);
   await evalIn(
-    uiWs,
+    pWs,
     `((i) => { i.value = 'blocked.tun'; document.getElementById('vpnRuleTunnel').click(); return true; })(document.getElementById('vpnRuleDomain'))`,
   );
   await sleep(500);
@@ -723,9 +769,9 @@ try {
     `load=${JSON.stringify(rD4).slice(0, 60)}`,
   );
 
-  await openVpnPanel(uiWs);
+  pWs = await openVpnPanel(uiWs);
   await sleep(400);
-  const routesText = await evalIn(uiWs, `document.getElementById('vpnRoutesList').innerText`);
+  const routesText = await evalIn(pWs, `document.getElementById('vpnRoutesList').innerText`);
   check(
     "D5 «Маршруты сеанса»: blocked.tun помечен туннелем (vpn:route_changed)",
     /blocked\.tun/.test(routesText ?? "") && /туннел/i.test(routesText ?? ""),
@@ -829,8 +875,8 @@ try {
   // вне .tun системным DNS — NXDOMAIN, снова страница ошибки: попытка и
   // правило — проверяемы, резолва у домена нет намеренно).
   const G_HOST = "fresh-075.example";
-  await openVpnPanel(uiWs);
-  await evalIn(uiWs, `document.getElementById('vpnMode').querySelector("button[data-mode='global']").click(), true`);
+  pWs = await openVpnPanel(uiWs);
+  await evalIn(pWs, `document.getElementById('vpnMode').querySelector("button[data-mode='global']").click(), true`);
   const stG0 = await pollUntil(
     async () => (await vpnStatus(uiWs))?.routing === "global" ? await vpnStatus(uiWs) : null,
     15000,
@@ -882,10 +928,12 @@ try {
   // --- завершение сеанса 1 (профиль/режим остаются в профиле) --------------------
   contentWs.close();
   uiWs.close();
+  plannedStop = true;
   app.kill("SIGKILL");
   await killOurExes();
   await sleep(1500);
 } catch (e) {
+  plannedStop = true; // уже мёртв или сейчас будет добит — не двойной счёт
   failures++;
   console.error("E2E ERROR (сеанс 1):", e.message);
 }
@@ -1027,11 +1075,11 @@ try {
   // Панель и щит: после смерти сервера эпизоды Error рекуррентны (между ними
   // Connecting — сессия пересоздаётся по WSAECONNRESET), поэтому читаем
   // состояние опросом до error-эпизода, а не один раз.
-  await openVpnPanel(uiWs);
+  pWs = await openVpnPanel(uiWs);
   const ui = await pollUntil(
     async () => {
       const [panelErr, shieldErr] = await Promise.all([
-        evalIn(uiWs, `document.getElementById('vpnPanelStatus').dataset.state`).catch(() => ""),
+        evalIn(pWs, `document.getElementById('vpnPanelStatus').dataset.state`).catch(() => ""),
         evalIn(uiWs, `document.getElementById('vpnBtn').dataset.vpn`).catch(() => ""),
       ]);
       return panelErr === "error" && shieldErr === "error" ? { panelErr, shieldErr } : null;
@@ -1062,8 +1110,9 @@ try {
   );
 
   // Выключение тумблера гасит туннель.
+  pWs = await openVpnPanel(uiWs);
   await evalIn(
-    uiWs,
+    pWs,
     `((el) => { el.checked = false; el.dispatchEvent(new Event('change')); return true; })(document.getElementById('vpnEnabled'))`,
   );
   await sleep(1200);
@@ -1080,6 +1129,7 @@ try {
   failures++;
   console.error("E2E ERROR (сеанс 2):", e.message);
 } finally {
+  plannedStop = true;
   app?.kill("SIGKILL");
   await killOurExes();
   for (const stand of [stand1, stand2]) {

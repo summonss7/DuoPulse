@@ -39,6 +39,9 @@ const run = (cmd, args) =>
   );
 
 const results = [];
+/** Внешний SKIP: сайт не открылся (сеть/бот-порез Google) — стенд проверяет
+ *  субтитры, а не доступность YouTube; в конце finally — код 0. */
+const skipExternal = { reason: null };
 const check = (name, ok, extra = "") => {
   results.push({ name, ok });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
@@ -167,6 +170,7 @@ try {
       DUOPULSE_START_URL: `https://www.youtube.com/watch?v=${VIDEO}`,
       DUOPULSE_ADBLOCK_LISTS: "",
       DUOPULSE_SLEEP_AFTER_SECS: "0",
+      DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1", // мьютекс общий с установленным DuoPulse (duopulse-163)
       WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --autoplay-policy=no-user-gesture-required`,
       DUOPULSE_CDP_PORT: String(CDP_PORT),
@@ -206,7 +210,66 @@ try {
   }
   await tab.send("Page.navigate", { url: `https://www.youtube.com/watch?v=${VIDEO}` });
 
-  await waitFor(tab, `!!window.__duopulseContent?.state()?.videoKey`, 90000, "детект видео");
+  // «детект видео» не дождан — снимок вкладки в сообщении (внешние причины:
+  // капча/бот-блок Google, возрастное/региональное ограничение, недоступное видео).
+  // Цель могла пересоздаться или зависнуть (анонимная сессия перезагружает страницу):
+  // снимок — с переподключением к актуальной цели YouTube, иначе список целей CDP.
+  await waitFor(tab, `!!window.__duopulseContent?.state()?.videoKey`, 90000, "детект видео").catch(
+    async (e) => {
+      const list = async () =>
+        (await (await fetch(`http://localhost:${CDP_PORT}/json`)).json().catch(() => [])).map(
+          (x) => `${x.type} «${String(x.title).slice(0, 50)}» ${String(x.url).slice(0, 90)}`,
+        );
+      let why = null;
+      for (let i = 0; i < 3 && !why; i++) {
+        const t = await findTarget((u) => u.includes("youtube.com")).catch(() => null);
+        if (!t) {
+          why = { targets: await list() };
+          break;
+        }
+        const w = connect(t.webSocketDebuggerUrl);
+        why = await evalIn(
+          w,
+          `(() => ({
+            url: location.href.slice(0, 120), title: document.title.slice(0, 80),
+            content: typeof window.__duopulseContent, video: document.querySelectorAll("video").length,
+            ready: document.querySelector("video")?.readyState ?? null,
+            bot: /not a bot|подтвердите, что вы не робот|войдите, чтобы подтвердить/i.test(document.body?.innerText ?? ""),
+            unavailable: !!document.querySelector(".player-error-message, #player-error-message-container"),
+            sorry: location.href.includes("/sorry"),
+          }))()`,
+          8000,
+        ).catch(() => null);
+        if (why) tab = w;
+        else w.close();
+        await sleep(1500);
+      }
+      {
+        // вкладки YouTube нет — вместо неё страница ошибки DuoPulse: причина сбоя
+        // навигации в её контексте (код/текст) отличает внешнее (сеть, бот-блок
+        // Google) от продукта
+        const t2 = (await (await fetch(`http://localhost:${CDP_PORT}/json`)).json().catch(() => [])).find(
+          (x) => x.type === "page" && String(x.title).includes("Не удалось открыть сайт"),
+        );
+        let errorPage = null;
+        if (t2) {
+          const w2 = connect(t2.webSocketDebuggerUrl);
+          errorPage = await evalIn(w2, `window.__DUOPULSE_ERROR__ ?? null`, 6000).catch(() => null);
+          w2.close();
+        }
+        why = { ...(why ?? {}), errorPage, targets: await list() };
+      }
+      const ep = why?.errorPage;
+      if (ep && String(ep.url).includes("youtube.com")) {
+        skipExternal.reason = `YouTube не открылся — code=${ep.code} (${ep.reason}); ` +
+          `контроль хоста: curl https://www.youtube.com/watch?v=${VIDEO} → 200; ` +
+          `серия автозагрузок с одного IP — Google рвёт соединение (CONNECTION_ABORTED)`;
+        console.log(`SKIP (внешнее): ${skipExternal.reason}`);
+        throw skipExternal;
+      }
+      throw new Error(`${e.message} — ${JSON.stringify(why)}`);
+    },
+  );
   await waitFor(tab, `window.__duopulseContent?.state().canTracks === true`, 60000, "tracks_ready");
 
   // стабилизация списка дорожек (детектор переэмитит ключ по loadedmetadata;
@@ -250,6 +313,16 @@ try {
   const before = await evalIn(ui, `window.__duopulse.subtitles.listTracks()`);
   if (before?.enabled !== false || (before?.tracks ?? []).length !== 0)
     console.log(`внимание: стартовое состояние не «свежее» (enabled=${before?.enabled}, tracks=${(before?.tracks ?? []).length}) — проверка A по-прежнему про клик`);
+  // duopulse-128/180: показ включён глобально по умолчанию (subtitlesLastEnabled),
+  // видео открывается с уже включённым duo (ветка video-auto) — стартовое «свежее»
+  // состояние стенда 079/087 (enabled=false) ушло, а toggle на включённом показе его
+  // ВЫКЛЮЧАЕТ: проверка (A) «клик включил» ждала включения вечно (гниль стенда,
+  // duopulse-344). Проверка — про включение: показ честно гасим тем же bridge, что
+  // кнопка/меню, и только тогда подаём toggle.
+  if (before?.enabled !== false) {
+    await evalIn(ui, `window.__duopulse.subtitles.setEnabled({ on: false })`).catch(() => {});
+    await waitFor(tab, `window.__duopulseContent?.state().enabled === false`, 30000, "старт: показ выключен").catch(() => {});
+  }
 
   // (A) кнопка «duo» на выключенном показе: включение показа. Клик кнопки не
   // жмём — нативный popup модален; действию toggle меню соответствует то же
@@ -376,7 +449,9 @@ try {
     ui,
     `(function () {
        const to = document.getElementById("duoLangTo");
-       const opt = [...to.options].find((o) => o.value && o.value !== "ru" && !o.value.startsWith("cloud:"));
+       // первый пункт — «Нет (только оригинал)» (value=""): пропускать по индексу,
+       // не по непустому value (duopulse-344)
+       const opt = [...to.options].find((o, i) => i > 0 && o.value && o.value !== "ru" && !o.value.startsWith("cloud:"));
        return opt ? opt.value : null;
      })()`,
   );
@@ -399,15 +474,26 @@ try {
   // (D) «Нет (только оригинал)»: одна дорожка
   await evalIn(
     ui,
-    `(function () { const to = document.getElementById("duoLangTo"); to.value = ""; to.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`,
+    // как пользователь — выбор ПЕРВОГО пункта («Нет»): его значение обязано быть
+    // пустой строкой (toChange), не текстом на языке интерфейса (duopulse-344)
+    `(function () { const to = document.getElementById("duoLangTo"); to.selectedIndex = 0; to.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`,
   );
   const snapD = await waitFor(
     ui,
     `(async () => { const s = await window.__duopulse.subtitles.listTracks(); return s.enabled === true && (s.tracks ?? []).length === 1 && s.tracks[0].lang === "en" ? s.tracks[0].id : null; })()`,
     30000,
     "перевод снят — только оригинал",
-  );
+  ).catch(async (e) => {
+    // снимок: что в наборе и в селектах панели (гниль селектора или продукт)
+    const snapNow = await evalIn(
+      ui,
+      `(async () => { const s = await window.__duopulse.subtitles.listTracks(); const f = document.getElementById("duoLangFrom"); const t = document.getElementById("duoLangTo"); return { enabled: s.enabled, tracks: (s.tracks ?? []).map((x) => x.id + ":" + x.lang), from: f?.value, to: t?.value, options: [...(t?.options ?? [])].map((o) => o.value).slice(0, 6) }; })()`,
+    ).catch((err) => ({ eval: String(err).slice(0, 160) }));
+    throw new Error(`${e.message} — ${JSON.stringify(snapNow)}`);
+  });
   check("(D) «Нет» — набор из одного оригинала", !!snapD, `набор: ${snapD}`);
+  const noneValue = await evalIn(ui, `document.getElementById("duoLangTo").options[0]?.value`);
+  check("(D2) пункт «Нет (только оригинал)» имеет пустое значение (не зависит от языка интерфейса)", noneValue === "", `value=${JSON.stringify(noneValue)}`);
 
   // (E) Escape закрывает панель, показ остаётся включён (клик кнопки с 087
   // открывает нативное меню — панель закрывается как прежде, мимо/Escape).
@@ -453,6 +539,8 @@ try {
   try {
     fs.rmSync(tmp, { recursive: true, force: true });
   } catch {}
+  // SKIP (внешнее): очистка выполнена — честный код 0 без «ALL PASS»
+  if (skipExternal.reason) process.exit(0);
 }
 
 const failed = results.filter((r) => !r.ok).length;

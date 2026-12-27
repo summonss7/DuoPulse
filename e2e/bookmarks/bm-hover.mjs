@@ -458,6 +458,14 @@ try {
   await sleep(700);
   const dragHover = await panelGroup();
   check("I) во время тяги меню по наведению не открылось", dragHover === null, `panel=${dragHover}`);
+  // точка дропа — как у настоящей тяги: каждый dragover строки фиксирует
+  // координаты курсора (bm-hover.dragAt), по ним после dragend опознаётся
+  // синтетический pointerover неподвижного курсора (duopulse-332). Без dragover
+  // точка не записана, тишина снимается первым же enter и меню «вскакивает»
+  await ui.evalIn(
+    `(() => { const b = document.querySelector('#bmbar .bm-folder[data-folder="${work.id}"]'); b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer(), clientX: ${wc.x}, clientY: ${wc.y} })); return 1; })()`,
+    false,
+  );
   await ui.evalIn(
     `(() => { const b = document.querySelector('#bmbar .bm-folder[data-folder="${work.id}"]'); b.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: new DataTransfer() })); return 1; })()`,
     false,
@@ -609,7 +617,9 @@ try {
   );
   // ±1 px — округление физических пикселей при масштабе окна (тот же довесок
   // у самой панели: innerHeight на 1 больше логической высоты)
-  check("K) высота — по содержимому (2 строки закладок: 12 + 2·30 + 1)", !!flyK1 && Math.abs(flyK1.h - 73) <= 1, `h=${flyK1?.h}`);
+  // duopulse-331: в вылете с ≥2 закладками внизу разделитель (11) и строка
+  // «⇅ Сортировка» (30) — bmFolderPanelHeight: 12 + (2 + 1)·30 + 11 + 3
+  check("K) высота — по содержимому (2 строки закладок + строка сортировки: 12 + 3·30 + 11 + 3)", !!flyK1 && Math.abs(flyK1.h - 116) <= 1, `h=${flyK1?.h}`);
 
   const rh = subsK === 3 ? await rowCenter(subs["Хард"].id) : null;
   if (rh) await movePanel(rh);

@@ -6,7 +6,8 @@
 //   2) внешний http-трафик идёт WebView2 → роутер → внешний SOCKS5-стенд
 //      (лог CONNECT), DNS — на стороне маршрута (ATYP=domain);
 //   3) localhost в роутер не попадает (bypass — загружается напрямую);
-//   4) меню «Прокси»: статус, настройки, пароль не возвращается в форму;
+//   4) меню «Прокси» (панель ?panel=proxy, duopulse-344): статус, настройки, пароль
+//      не возвращается в форму;
 //   5) МИГРАЦИЯ ИНКРЕМЕНТА A: тумблер вкл/выкл переключает режим роутером
 //      БЕЗ перезапуска (выкл — страницы грузятся напрямую, вкл — через прокси);
 //   6) путь с паролем: роутер подставляет креденшалы из DPAPI (RFC 1929);
@@ -31,7 +32,11 @@ const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const EXE = process.argv[2] || path.join(ROOT, "src-tauri", "target", "debug", "duopulse.exe");
 const CDP_PORT = 9223;
 // env-переопределение: 8899 на машине автора занял сервис Aila (aila-service)
-const HTTP_PORT = Number(process.env.E2E_PROXY_A_PORT || 8899);
+// 8899 на машине автора слушает сервис Aila (0.0.0.0:8899), причём bind
+// 127.0.0.1:8899 проходит успешно — запросы WebView2 уходят СЕРВИСУ, http-стенд
+// молча не получает ни одного хита (duopulse-344). Дефолт — свободный порт ОС;
+// env E2E_PROXY_A_PORT задаёт конкретный.
+const HTTP_PORT_CFG = Number(process.env.E2E_PROXY_A_PORT || 0);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (cmd, args) =>
@@ -230,7 +235,13 @@ const httpServer = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "text/html" });
   res.end("<html><body><h1>DuoPulse local test</h1></body></html>");
 });
-await new Promise((r) => httpServer.listen(HTTP_PORT, "127.0.0.1", r));
+const listenOrFree = (server, port) =>
+  new Promise((resolve) => {
+    server.once("error", () => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+    server.listen(port, "127.0.0.1", () => resolve(server.address().port));
+  });
+const HTTP_PORT = await listenOrFree(httpServer, HTTP_PORT_CFG);
+if (HTTP_PORT !== HTTP_PORT_CFG) console.log(`порт ${HTTP_PORT_CFG} занят — http-стенд на 127.0.0.1:${HTTP_PORT}`);
 
 const socks = await startSocks5({ log: (m) => console.log(`  [socks5] ${m}`) });
 const socksAuth = await startSocks5({
@@ -277,13 +288,18 @@ for (let i = 0; i < 60; i++) {
 const appEnv = {
   ...process.env,
   APPDATA: tmp, // профиль settings.json — во временный каталог
+  DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1", // мьютекс общий с установленным DuoPulse (duopulse-163)
   DUOPULSE_START_URL: `http://127.0.0.1:${HTTP_PORT}/start`,
   DUOPULSE_ADBLOCK_LISTS: "", // без списков: стенду не нужна сеть (задача 2.1)
   WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"), // изоляция WebView2
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
   DUOPULSE_CDP_PORT: String(CDP_PORT),
 };
-const app = spawn(EXE, [], { stdio: "ignore", env: appEnv });
+// лог приложения — в %TEMP% (диагностика «страница ошибки не показана», [auth], [vpn])
+const appLogPath = path.join(os.tmpdir(), "duopulse-proxy-e2e-app.log");
+const appLog = fs.openSync(appLogPath, "w");
+const app = spawn(EXE, [], { stdio: ["ignore", appLog, appLog], env: appEnv });
+console.log("лог приложения:", appLogPath);
 
 /** Подождать CDP-цели (content — страница стенда, ui — localhost:5173). */
 const waitForTargets = async () => {
@@ -291,7 +307,16 @@ const waitForTargets = async () => {
     try {
       const targets = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
       const content = targets.find((t) => t.type === "page" && t.url.includes(`:${HTTP_PORT}`));
-      const ui = targets.find((t) => t.type === "page" && /localhost:5173/.test(t.url));
+      // UI-хром — по разметке: в dev внутренние страницы и панели грузят тот же
+      // бандл 5173 (цели с одним URL), панель отсеиваем по ?panel=
+      let ui = null;
+      for (const t of targets) {
+        if (t.type !== "page" || !/localhost:5173/.test(t.url) || t.url.includes("panel=")) continue;
+        const ws = connect(t.webSocketDebuggerUrl);
+        if (await evalIn(ws, `!!document.getElementById('omnibox')`).catch(() => false)) ui = t;
+        ws.close();
+        if (ui) break;
+      }
       if (content && ui) return { content, ui };
     } catch {
       /* приложение ещё поднимается */
@@ -300,6 +325,102 @@ const waitForTargets = async () => {
   }
   throw new Error("CDP-цели не найдены");
 };
+
+// --- панель «Прокси» — child-webview «chrome-panel» (duopulse-090) ------------------
+// Меню живёт в СВОЁМ webview: документ index.html?panel=proxy со своим состоянием
+// модуля proxy-menu. В UI-webview остаётся скрытый хост #proxyMenu со статической
+// разметкой index.html — чтение статуса/формы и клики по тумблеру/«Сохранить» там
+// попадали в пустоту («state=off», host="", «тумблер не сохранил» — гниль стенда,
+// duopulse-344). Все действия с меню — в цели панели.
+
+/** WebSocket последней найденной панели (живость — цель ещё в /json). */
+const panelWsUrl = { value: null };
+const panelAlive = async () => {
+  if (!panelWsUrl.value) return false;
+  try {
+    const targets = await (await fetch(`http://localhost:${CDP_PORT}/json`)).json();
+    return targets.some((t) => t.webSocketDebuggerUrl === panelWsUrl.value);
+  } catch {
+    return false;
+  }
+};
+
+/** Дождаться панели, открытой не раньше since (переоткрытие = свежий документ),
+ *  с заполненной формой: host пишет refresh() модуля после навески хендлеров —
+ *  статическая разметка (host="") готовностью не считается. */
+const findPanel = async (since, timeoutMs = 20000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    let targets = [];
+    try {
+      targets = (await (await fetch(`http://localhost:${CDP_PORT}/json`)).json()).filter(
+        (t) => t.type === "page" && t.url.includes("panel=proxy"),
+      );
+    } catch {
+      /* приложение поднимается */
+    }
+    for (const t of targets) {
+      if (t.webSocketDebuggerUrl === panelWsUrl.value) continue;
+      const ws = connect(t.webSocketDebuggerUrl);
+      const origin = await evalIn(ws, `performance.timeOrigin`).catch(() => 0);
+      const filled = await evalIn(ws, `document.getElementById('proxyHost')?.value !== ''`).catch(() => false);
+      if (origin >= since - 5 && filled) {
+        panelWsUrl.value = t.webSocketDebuggerUrl;
+        return ws;
+      }
+      ws.close();
+    }
+    await sleep(300);
+  }
+  throw new Error("панель «Прокси» не найдена в CDP-целях (или форма не заполнена)");
+};
+
+/** Открыть меню кнопкой хрома и дождаться его панель. */
+const openMenu = async (uiWs) => {
+  if (await panelAlive()) return connect(panelWsUrl.value);
+  const since = Date.now();
+  await evalIn(uiWs, `document.getElementById('proxyBtn').click(), true`);
+  return findPanel(since);
+};
+
+/** Статус меню — асинхронно (proxy_status проверяет SOCKS5-приветствие). */
+const waitState = async (ws, want, timeoutMs = 15000) => {
+  const deadline = Date.now() + timeoutMs;
+  let state = null;
+  while (Date.now() < deadline) {
+    state = await evalIn(ws, `document.getElementById('proxyStatus').dataset.state`).catch(() => null);
+    if (state === want) return state;
+    await sleep(300);
+  }
+  return state;
+};
+
+/** Сохранение (тумблер, «Сохранить») — async: ждать записи settings.json. */
+const waitSettings = async (pred, timeoutMs = 10000) => {
+  const deadline = Date.now() + timeoutMs;
+  let s = null;
+  while (Date.now() < deadline) {
+    try {
+      s = JSON.parse(fs.readFileSync(path.join(profile, "settings.json"), "utf8"));
+    } catch {
+      s = null;
+    }
+    if (s && pred(s)) return s;
+    await sleep(300);
+  }
+  return s;
+};
+
+/** Поля формы + «Сохранить» в панели. */
+const fillAndSave = (ws, fields) =>
+  evalIn(
+    ws,
+    `(() => { const set = (id, v) => { document.getElementById(id).value = String(v); };
+       ${Object.entries(fields)
+         .map(([id, v]) => `set('${id}', ${JSON.stringify(String(v))});`)
+         .join(" ")}
+       document.getElementById('proxySave').click(); return true; })()`,
+  );
 
 /** Ждать ГОТОВНОСТИ UI-бандла, а не статического DOM (карточка duopulse-051):
  *  proxyMenu есть в index.html ещё ДО выполнения main.ts → chrome.ts →
@@ -376,13 +497,12 @@ try {
   const menuExists = await evalIn(uiWs, `!!document.getElementById('proxyMenu')`);
   check("меню «Прокси» есть в UI", menuExists === true);
 
-  await evalIn(uiWs, `document.getElementById('proxyBtn').click(), true`);
-  await sleep(2500); // открытие меню + proxy_status (проверка SOCKS5-приветствия)
-  const state = await evalIn(uiWs, `document.getElementById('proxyStatus').dataset.state`);
+  let panelWs = await openMenu(uiWs);
+  const state = await waitState(panelWs, "on"); // открытие меню + proxy_status (приветствие SOCKS5)
   check("статус в меню — ВКЛ (прокси отвечает)", state === "on", `state=${state}`);
 
   const form = await evalIn(
-    uiWs,
+    panelWs,
     `(() => { const v = id => document.getElementById(id).value;
        return { proto: v('proxyProto'), host: v('proxyHost'), port: v('proxyPort'), login: v('proxyLogin') }; })()`,
   );
@@ -392,17 +512,16 @@ try {
     JSON.stringify(form),
   );
 
-  const passPlaceholder = await evalIn(uiWs, `document.getElementById('proxyPassword').placeholder`);
+  const passPlaceholder = await evalIn(panelWs, `document.getElementById('proxyPassword').placeholder`);
   check("пароль в форму не возвращается", passPlaceholder.includes("сохранён") === false, passPlaceholder);
-  const restartGone = await evalIn(uiWs, `!document.getElementById('proxyRestartBlock')`);
+  const restartGone = await evalIn(panelWs, `!document.getElementById('proxyRestartBlock')`);
   check("блок «применяется после перезапуска» исчез из меню", restartGone === true);
 
   // (5) миграция инкремента A: тумблер переключает режим роутером, без перезапуска
-  await evalIn(uiWs, `document.getElementById('proxyEnabled').click(), true`); // выкл
-  await sleep(1500);
-  const savedOff = JSON.parse(fs.readFileSync(path.join(profile, "settings.json"), "utf8"));
-  check("тумблер сохранил выключение в settings.json", savedOff.proxy?.enabled === false);
-  const stateOff = await evalIn(uiWs, `document.getElementById('proxyStatus').dataset.state`);
+  await evalIn(panelWs, `document.getElementById('proxyEnabled').click(), true`); // выкл
+  const savedOff = await waitSettings((s) => s.proxy?.enabled === false);
+  check("тумблер сохранил выключение в settings.json", savedOff?.proxy?.enabled === false);
+  const stateOff = await waitState(panelWs, "off");
   check("статус после выключения — ВЫКЛ", stateOff === "off", `state=${stateOff}`);
 
   // выкл: страницы грузятся напрямую (как без роутера), в прокси ничего не идёт
@@ -415,8 +534,9 @@ try {
   );
 
   // вкл — тот же процесс, тот же роутер: трафик снова через прокси
-  await evalIn(uiWs, `document.getElementById('proxyEnabled').click(), true`);
-  await sleep(1500);
+  await evalIn(panelWs, `document.getElementById('proxyEnabled').click(), true`);
+  const savedOn = await waitSettings((s) => s.proxy?.enabled === true);
+  check("тумблер сохранил включение в settings.json", savedOn?.proxy?.enabled === true);
   const r4 = await navigate(contentWs, "http://example.net/");
   check(
     "обратно вкл без перезапуска: трафик снова через прокси",
@@ -425,15 +545,13 @@ try {
   );
 
   // (6) путь с паролем: роутер подставляет креденшалы из DPAPI (RFC 1929)
-  await evalIn(
-    uiWs,
-    `(() => { document.getElementById('proxyHost').value = '127.0.0.1';
-       document.getElementById('proxyPort').value = '${socksAuth.port}';
-       document.getElementById('proxyLogin').value = 'e2e-auth';
-       document.getElementById('proxyPassword').value = 'e2e-pass';
-       document.getElementById('proxySave').click(); return true; })()`,
-  );
-  await sleep(2000);
+  await fillAndSave(panelWs, {
+    proxyHost: "127.0.0.1",
+    proxyPort: socksAuth.port,
+    proxyLogin: "e2e-auth",
+    proxyPassword: "e2e-pass",
+  });
+  await waitSettings((s) => Number(s.proxy?.port) === socksAuth.port);
   const r5 = await navigate(contentWs, "http://iana.org/");
   check(
     "прокси с паролем: подключение прошло (RFC 1929 через роутер)",
@@ -447,13 +565,8 @@ try {
   check("в settings.json нет пароля", !rawSettings.includes("password"), rawSettings.slice(0, 200));
 
   // (7) fail-closed: битый upstream — ошибка, напрямую не идёт
-  await evalIn(
-    uiWs,
-    `(() => { document.getElementById('proxyPort').value = '${DEAD_PORT}';
-       document.getElementById('proxyPassword').value = '';
-       document.getElementById('proxySave').click(); return true; })()`,
-  );
-  await sleep(2000);
+  await fillAndSave(panelWs, { proxyPort: DEAD_PORT, proxyPassword: "" });
+  await waitSettings((s) => Number(s.proxy?.port) === DEAD_PORT);
   const hitsBefore = httpHits;
   const probe = await socks5Probe(routerPort, "127.0.0.1", HTTP_PORT);
   check(
@@ -485,13 +598,11 @@ try {
   );
 
   // восстановление: рабочий прокси снова принимает трафик
-  await evalIn(
-    uiWs,
-    `(() => { document.getElementById('proxyPort').value = '${socks.port}';
-       document.getElementById('proxyLogin').value = 'e2e-user';
-       document.getElementById('proxySave').click(); return true; })()`,
-  );
-  await sleep(2000);
+  // страница ошибки — новый webview вкладки, панель меню он сносит (close_if_open):
+  // открыть заново
+  panelWs = await openMenu(uiWs);
+  await fillAndSave(panelWs, { proxyPort: socks.port, proxyLogin: "e2e-user" });
+  await waitSettings((s) => Number(s.proxy?.port) === socks.port);
   // восстановление: рабочий прокси снова принимает трафик — уходим со
   // страницы ошибки её же действием (nav.navigate активной вкладки).
   await evalIn(
@@ -503,18 +614,21 @@ try {
   check("после восстановления прокси страницы снова грузятся", r7 === true, `navigated=${r7}`);
 
   // скриншот меню для протокола
-  const shot = await uiWs.send("Page.captureScreenshot", { format: "png" });
+  // снимаем саму панель: это отдельный слой поверх UI-webview (в снимке UI её нет)
+  const shot = await panelWs.send("Page.captureScreenshot", { format: "png" });
   fs.mkdirSync(path.join(ROOT, "e2e", "proxy-a"), { recursive: true });
   fs.writeFileSync(path.join(ROOT, "e2e", "proxy-a", "menu-open.png"), Buffer.from(shot.data, "base64"));
   console.log("скриншот меню: e2e/proxy-a/menu-open.png");
   contentWs.close();
   uiWs.close();
+  panelWs.close();
+  panelWsUrl.value = null;
 
   // --- фаза 2: перезапуск — роутер и режим на месте ------------------------------
   app.kill("SIGKILL");
   await killOurExes();
   await sleep(1500);
-  spawn(EXE, [], { stdio: "ignore", env: appEnv });
+  spawn(EXE, [], { stdio: ["ignore", appLog, appLog], env: appEnv });
   const t2 = await waitForTargets();
   const cmdline2 = await webViewCmdlines();
   const routerPort2 = routerPortOf(cmdline2);
@@ -531,11 +645,10 @@ try {
   const ui2Ready = await waitForUiBundle(ui2Ws);
   check("UI-бандл после перезапуска загружен", ui2Ready === true);
 
-  await evalIn(ui2Ws, `document.getElementById('proxyBtn').click(), true`);
-  await sleep(2500);
-  const state2 = await evalIn(ui2Ws, `document.getElementById('proxyStatus').dataset.state`);
+  const panel2Ws = await openMenu(ui2Ws);
+  const state2 = await waitState(panel2Ws, "on");
   check("после перезапуска режим прокси восстановлен (статус ВКЛ)", state2 === "on", `state=${state2}`);
-  const toggle2 = await evalIn(ui2Ws, `document.getElementById('proxyEnabled').checked`);
+  const toggle2 = await evalIn(panel2Ws, `document.getElementById('proxyEnabled').checked`);
   check("тумблер после перезапуска в положении «вкл»", toggle2 === true);
 
   const socksAtRestart = socks.connects.length;
@@ -547,8 +660,8 @@ try {
   );
 
   // финальный офф-режим после перезапуска: напрямую, как без роутера
-  await evalIn(ui2Ws, `document.getElementById('proxyEnabled').click(), true`);
-  await sleep(1500);
+  await evalIn(panel2Ws, `document.getElementById('proxyEnabled').click(), true`);
+  await waitSettings((s) => s.proxy?.enabled === false);
   const socksFinal = socks.connects.length;
   const r9 = await navigate(content2Ws, "http://www.iana.org/");
   check(
@@ -558,6 +671,7 @@ try {
   );
   ui2Ws.close();
   content2Ws.close();
+  panel2Ws.close();
 } catch (e) {
   failures++;
   console.error("E2E ERROR:", e.message);

@@ -522,9 +522,11 @@ node e2e/subtitles/run.mjs    # субтитры: оверлей, .srt, пере
 node e2e/asr/run.mjs          # субтитры из речи: «голое» видео → локальный whisper (10; первый запуск сам собирает движок и качает модель — prepare.mjs, кэш e2e/asr/.cache)
 node e2e/youtube/run.mjs      # живой прогон «10 случайных видео» (52)
 node e2e/settings/run.mjs     # перенос профиля одним файлом
-node e2e/update/run.mjs       # установка/обновление/деинсталляция (нужен npm run release)
-node e2e/proxy-a/run.mjs      # локальный SOCKS5-роутер + внешний прокси: fail-closed, режимы без перезапуска (порт — env E2E_PROXY_A_PORT)
-node e2e/vpn/run.mjs          # маршрутные сценарии VPN на loopback WG-стенде: direct/tunnel/1080p/split/kill-switch (22; порт — env E2E_VPN_PORT)
+node e2e/update/run.mjs       # установка/обновление/деинсталляция: пакеты builds/duopulse_<вер>_release
+                              #   (по умолчанию два соседних новейших; --old/--new/--old-dir; --dry-run
+                              #   показать выбор; без «старого» пакета — SKIP; сносит установку машины)
+node e2e/proxy-a/run.mjs      # локальный SOCKS5-роутер + внешний прокси: fail-closed, режимы без перезапуска (29; http-стенд — свободный порт ОС или env E2E_PROXY_A_PORT: 8899 занят сервисом Aila)
+node e2e/vpn/run.mjs          # маршрутные сценарии VPN на loopback WG-стенде: direct/tunnel/1080p/split/kill-switch (31; порт — env E2E_VPN_PORT)
 ```
 
 CI (GitHub Actions, [.github/workflows/ci.yml](.github/workflows/ci.yml)) — на

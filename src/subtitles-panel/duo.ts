@@ -214,6 +214,11 @@ function renderLangs(): void {
   toSel.replaceChildren();
   const none = document.createElement("option");
   none.textContent = ebase.length ? t("Нет (только оригинал)") : "—";
+  // значение пункта — пустая строка (её ждут toChange и `toSel.value = want`):
+  // option без атрибута value в браузере отдаёт textContent, то есть текст на
+  // языке интерфейса — тогда выбор «Нет» уходил в набор как «неизвестная дорожка»,
+  // а без перевода селект стоял на пустом выборе (duopulse-344)
+  none.value = "";
   toSel.append(none);
   const opts = toOptions(
     state.translations,

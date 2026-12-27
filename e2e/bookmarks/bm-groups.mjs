@@ -10,7 +10,7 @@
 //      свой MIME с группой-источником → перенос A; чистый text/plain
 //      (фолбэк, источник-«Избранное» угадывается) → перенос C;
 //   3) правый клик по чипу B — нативное меню «Переименовать…/Удалить»,
-//      выбор «Удалить» клавиатурой (DOWN DOWN ENTER, окно на переднем
+//      выбор «Удалить» клавиатурой (4-й пункт — duopulse-268/219; окно на переднем
 //      плане ALT-трюком) — закладка удалена, чип исчез;
 //   4) правый клик по пустому месту строки — «Новая группа…» (ENTER),
 //      папка появилась + инлайн-правка; печать «Тест»+ENTER — группа
@@ -18,8 +18,9 @@
 //   5) панель папки «Медиа»: правый клик по строке — нативное меню
 //      (duopulse-189: системный popup вместо HTML .bm-ctx), состав из CDP
 //      не читается — проверяем поведением: Escape закрывает без
-//      последствий, 1-й пункт «Создать раздел…» (duopulse-173) создаёт
-//      подгруппу в «Медиа», 3-й «Удалить закладку» удаляет закладку
+//      последствий, 3-й пункт «Создать раздел…» (duopulse-173; первые два —
+//      «Открыть в новой вкладке/окне», duopulse-268) создаёт подгруппу в
+//      «Медиа», 5-й «Удалить закладку» удаляет закладку
 //      (поиск закладки — groupId:null, все группы: -1 — фильтр «без
 //      группы», сгруппированная закладка им не находится);
 //   6) внешний drop в ОТКРЫТУЮ панель (тело, не подгруппа): E из
@@ -374,7 +375,9 @@ try {
   );
 
   // --- 3. правый клик по чипу: нативное меню «Удалить» ------------------------
-  step("нативное меню чипа B: «Удалить» (DOWN DOWN ENTER)");
+  // меню чипа (duopulse-268/219): «Открыть в новой вкладке | Открыть в новом окне |
+  // Переименовать… | Удалить | Сортировать закладки ›» — «Удалить» четвёртый
+  step("нативное меню чипа B: «Удалить» (4-й пункт)");
   const chipMenu = `(() => {
     const b = [...document.querySelectorAll('#bmbar .bm-item:not(.bm-folder)')].find(x => x.dataset.url === "https://b.example/");
     if (!b) return 'no-chip';
@@ -387,7 +390,7 @@ try {
   let bGone = null;
   let bMenu = false;
   for (let attempt = 0; attempt < 3 && !bGone; attempt++) {
-    bMenu = await menuKeys(uiWs, chipMenu, "{DOWN}{DOWN}{ENTER}");
+    bMenu = await menuKeys(uiWs, chipMenu, "{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}");
     if (!bMenu) break;
     bGone = await waitFor(
       () =>
@@ -540,8 +543,11 @@ try {
 
     const groupsBefore = await uiWs.evalT(`${H}.groupList()`, 4000);
     const known = new Set((Array.isArray(groupsBefore?.groups) ? groupsBefore.groups : []).map((g) => g.id));
-    // 1-й пункт — «Создать раздел…» (duopulse-173): подгруппа в открытой папке
-    const sectionKeys = await menuKeys(panelWs, rowMenu, "{DOWN}{ENTER}");
+    // меню строки панели (duopulse-268): «Открыть в новой вкладке | Открыть в новом
+    // окне | Создать раздел… | Переименовать… | Удалить закладку» — «Создать
+    // раздел…» третий: подгруппа в открытой папке (duopulse-173), с duopulse-332
+    // сразу с инлайн-правкой имени
+    const sectionKeys = await menuKeys(panelWs, rowMenu, "{DOWN}{DOWN}{DOWN}{ENTER}");
     let section = null;
     if (sectionKeys) {
       section = await waitFor(
@@ -559,15 +565,14 @@ try {
     }
     await sendKeys("{ESC}"); // инлайн-правка имени раздела — остаётся «Новый раздел»
     check(
-      "1-й пункт — «Создать раздел…»: подгруппа внутри «Медиа» (duopulse-173)",
+      "3-й пункт — «Создать раздел…»: подгруппа внутри «Медиа» (duopulse-173, 268)",
       !!section,
       JSON.stringify(section ? { name: section.name, parent: section.parentId, depth: section.depth } : { menu: sectionKeys }),
     );
 
-    // 3-й пункт — «Удалить закладку» (разделитель после «Создать раздел…»
-    // клавиатура пропускает: два DOWN — «Переименовать…», три — удаление):
-    // M1 уходит из всех групп, строки панели нет
-    const deleteKeys = await menuKeys(panelWs, rowMenu, "{DOWN}{DOWN}{DOWN}{ENTER}");
+    // 5-й пункт — «Удалить закладку» (после «Открыть в новой вкладке/окне»,
+    // «Создать раздел…», «Переименовать…»): M1 уходит из всех групп, строки панели нет
+    const deleteKeys = await menuKeys(panelWs, rowMenu, "{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}");
     let m1Gone = null;
     if (deleteKeys) {
       m1Gone = await waitFor(async () => {
@@ -580,7 +585,7 @@ try {
       ? await panelWs.evalT(`!document.querySelector('.bm-row[data-url="https://m1.example/"]')`, 4000)
       : false;
     check(
-      "3-й пункт — «Удалить закладку»: M1 удалена из всех групп, строки панели нет",
+      "5-й пункт — «Удалить закладку»: M1 удалена из всех групп, строки панели нет",
       !!m1Gone && rowGone === true,
       JSON.stringify({ menu: deleteKeys, urls: m1Gone, row: rowGone }),
     );
@@ -758,7 +763,8 @@ if ([MP]::Found.Count -eq 0) { "no-popup origin=$origin" } else {
         await sleep(500);
         continue;
       }
-      await sendKeys("{DOWN}{DOWN}{ENTER}"); // 2-й пункт — «Удалить группу»
+      // меню папки строки (duopulse-332): «Создать раздел… | Переименовать… | Удалить группу»
+      await sendKeys("{DOWN}{DOWN}{DOWN}{ENTER}"); // 3-й пункт — «Удалить группу»
       await sleep(800);
       testGone = await waitFor(testGonePoll, 6000);
       if (!testGone) await sendKeys("{ESC}"); // фокус ушёл между гейтом и клавишами — ретрай

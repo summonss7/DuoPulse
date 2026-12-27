@@ -173,6 +173,7 @@ pub fn auth_respond(app: tauri::AppHandle, params: AuthRespondParams) -> Result<
         if let Some(p) = pending {
             let is_cancel = params.username.is_none();
             let tab_id = p.tab_id.clone();
+            let uri = p.uri.clone();
             // COM-ответ — на главном потоке (неагильные интерфейсы WebView2)
             let res = app.run_on_main_thread(move || unsafe {
                 if let (Some(u), Some(pw)) = (&params.username, &params.password) {
@@ -194,8 +195,11 @@ pub fn auth_respond(app: tauri::AppHandle, params: AuthRespondParams) -> Result<
             if is_cancel {
                 use tauri::Manager;
                 println!("[auth] отмена — страница ошибки для {tab_id}");
+                // адрес упавшей навигации — адрес челленджа: запись вкладки
+                // ещё держит адрес прежнего документа (события Chromium придут
+                // позже), по записи живой документ выглядел бы сохранным (duopulse-344)
                 app.state::<crate::tabs::TabManager>()
-                    .on_nav_failed(&app, &tab_id, crate::tabs::WEB_ERROR_AUTH_REQUIRED);
+                    .on_nav_failed(&app, &tab_id, crate::tabs::WEB_ERROR_AUTH_REQUIRED, Some(&uri));
             }
         }
     }
