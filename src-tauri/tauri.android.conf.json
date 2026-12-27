@@ -71,6 +71,9 @@
   },
   "app": {
     "withGlobalTauri": true,
+    "security": {
+      "csp": null
+    },
     "windows": [
       {
         "label": "main",

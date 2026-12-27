@@ -16,6 +16,18 @@
 //      процессов duopulse.exe+msedgewebview2 (рабочий набор, private, дескрипторы,
 //      число процессов) и JS-куча UI-webview после GC. Утечка = «после закрытия»
 //      растёт от цикла к циклу и не возвращается к базовой линии.
+//   D. CSP (duopulse-341): security.csp tauri.conf.json Tauri доставляет ЗАГОЛОВКОМ ответа
+//      tauri-протокола каждому .html app-origin — на релизной сборке (tauri build, вшитый
+//      дист) это UI-webview, внутренние страницы (page-*) и панели хрома; в dev (страницу
+//      отдаёт vite) политика не доставляется — проверки CSP тогда пропускаются. На цели
+//      стоит слушатель securitypolicyviolation на НОВЫЙ документ (addScriptToEvaluateOnNewDocument
+//      + перезагрузка: события до подписки страница не хранит), отказы читаются и из консоли
+//      (Log.entryAdded, source «security»). Разделы: + docs (просмотрщик .docx: docx-preview
+//      и режим правки mammoth) и viewsource; панели: suggest, star, меню/прокси/VPN.
+//      Проверки: «CSP применён» (инлайн-скрипт тестовой вставки и inline-обработчик не
+//      исполняются, блокировка подписана событиями script-src), «заголовок CSP доставлен
+//      документам внутренних страниц», «нет нарушений на разделах». Красная проверка —
+//      код выхода 1. A/B: exe с csp: null (2.0.28) — первые две краснеют.
 // Скриншоты — %TEMP%/duopulse-321/walk/*.png. Результат —
 // e2e/audit/user-walk-last-run.json (gitignore, рантайм-артефакт).
 import { spawn, execFileSync } from "node:child_process";
@@ -98,6 +110,72 @@ const targets = async () => {
   }
 };
 
+// --- CSP (duopulse-341) --------------------------------------------------------
+/** Слушатель событий CSP на новый документ цели (ставится ДО её загрузки). */
+const CSP_LISTENER = `(() => {
+  window.__walkCsp = [];
+  window.__walkCspBorn = Date.now();
+  document.addEventListener("securitypolicyviolation", (e) => {
+    const v = { directive: e.effectiveDirective || e.violatedDirective, blocked: String(e.blockedURI || ""), disposition: e.disposition, line: e.lineNumber, sample: String(e.sample || "").slice(0, 60) };
+    window.__walkCsp.push(v);
+    console.error("DPWALK_CSP_VIOLATION " + JSON.stringify(v));
+  });
+})()`;
+/** Проба «CSP применён»: инлайн-скрипт вставкой в DOM и inline-обработчик под script-src
+ *  без 'unsafe-inline' не исполняются (флаги остаются 0). Картинка data: грузится (img-src)
+ *  — onload сработает, только если разрешён inline-обработчик. */
+const CSP_PROBE = `(() => {
+  window.__walkInline = 0; window.__walkHandler = 0;
+  const s = document.createElement("script");
+  s.textContent = "window.__walkInline = 1";
+  document.head.appendChild(s); s.remove();
+  const img = document.createElement("img");
+  img.setAttribute("onload", "window.__walkHandler = 1");
+  img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  document.head.appendChild(img);
+  return 1;
+})()`;
+const CSP_PROBE_READ = `({ inline: window.__walkInline || 0, handler: window.__walkHandler || 0, viol: (window.__walkCsp || []).length })`;
+
+const cspViolations = []; // { where, via, directive, blocked, line, text }
+let cspTag = null; // метка проб: нарушения «пробы» не смешивать с разделами
+const noteCspViolation = (where, v) => {
+  const key = where + "|" + (v.via || "") + "|" + (v.directive || "") + "|" + (v.blocked || "") + "|" + (v.line ?? "") + "|" + (v.text || "");
+  if (cspViolations.some((x) => x.key === key)) return;
+  cspViolations.push({ where, ...v, key });
+};
+const CSP_TEXT = /Content Security Policy/i;
+const CSP_DIRECTIVE = (t) => (String(t).match(/directive ['"]([a-z]+(?:-[a-z]+)*)/) || String(t).match(/directive: ?["']?([a-z]+(?:-[a-z]+)*)/) || [])[1] || "";
+const CSP_BLOCKED = (t) => (String(t).match(/Refused to [^'"]*['"]([^'"]+)['"]/) || [])[1] || "";
+/** Нарушения CSP цели: консоль браузера (Log.entryAdded, source «security», и повтор тех же
+ *  сообщений через Runtime — Chromium так печатает отказы, в т.ч. накопленные до подписки)
+ *  и маркер слушателя DPWALK_CSP_VIOLATION. */
+function watchCsp(cdp, where) {
+  cdp.listeners.add((m) => {
+    const w = cspTag || where;
+    if (m.method === "Log.entryAdded") {
+      const e = m.params.entry;
+      if (e.source === "security" || CSP_TEXT.test(e.text || "")) {
+        noteCspViolation(w, { via: "log", directive: CSP_DIRECTIVE(e.text), blocked: CSP_BLOCKED(e.text), line: e.lineNumber, text: String(e.text || "").slice(0, 240), url: String(e.url || "").slice(0, 120) });
+      }
+    } else if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") {
+      const text = m.params.args.map((a) => a.value ?? a.description ?? "").join(" ");
+      if (text.startsWith("DPWALK_CSP_VIOLATION ")) {
+        try { noteCspViolation(w, { via: "event", ...JSON.parse(text.slice("DPWALK_CSP_VIOLATION ".length)) }); } catch { /* обрыв сообщения */ }
+      } else if (CSP_TEXT.test(text)) {
+        noteCspViolation(w, { via: "console", directive: CSP_DIRECTIVE(text), blocked: CSP_BLOCKED(text), text: text.slice(0, 240) });
+      }
+    }
+  });
+}
+/** Домены + слушатель CSP на новый документ цели (до её перезагрузки). */
+async function armCsp(cdp) {
+  await cdp.send("Runtime.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Page.enable");
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: CSP_LISTENER });
+}
+
 /** Ошибки консоли/исключения цели, пока она открыта. */
 function watchErrors(cdp) {
   const errors = [];
@@ -177,6 +255,7 @@ const FULLPAGE_PREP = `(() => {
 })()`;
 
 const PS_KEYS = path.join(OUT_DIR, "realkey.ps1");
+fs.mkdirSync(OUT_DIR, { recursive: true });
 fs.writeFileSync(PS_KEYS, `param([int]$ProcId, [string]$Keys)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
@@ -306,6 +385,7 @@ async function findUi(timeoutMs = 60000) {
           await c.send("Runtime.enable");
           await c.send("Log.enable");
           await c.send("Page.enable");
+          await c.send("Page.addScriptToEvaluateOnNewDocument", { source: CSP_LISTENER });
           known.add(t.id);
           return c;
         }
@@ -331,6 +411,8 @@ async function findInternalPage(timeoutMs = 15000) {
         if (v === "page" && (await c.eval("document.visibilityState", 3000)) === "visible") {
           await c.send("Runtime.enable");
           await c.send("Log.enable");
+          await c.send("Page.enable");
+          await c.send("Page.addScriptToEvaluateOnNewDocument", { source: CSP_LISTENER });
           known.add(t.id);
           return c;
         }
@@ -357,7 +439,7 @@ async function newPanels(timeoutMs = 6000) {
       const out = [];
       for (const t of fresh) {
         seenPanels.add(t.id);
-        try { out.push({ url: t.url, cdp: await CDP.open(t.webSocketDebuggerUrl, 2500) }); } catch { /* закрылась */ }
+        try { out.push({ url: t.url, id: t.id, cdp: await CDP.open(t.webSocketDebuggerUrl, 2500) }); } catch { /* закрылась */ }
       }
       if (out.length) return out;
     }
@@ -390,10 +472,10 @@ const shotTarget = async (cdp, file) => {
   }
 };
 
-const key = async (cdp, k, mods = 0) => {
+const key = async (cdp, k, mods = 0, timeoutMs = 20000) => {
   const base = { key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk, modifiers: mods };
-  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...base, text: k.text });
-  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...base, text: k.text }, timeoutMs);
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...base }, timeoutMs);
 };
 const clickAt = async (cdp, x, y) => {
   for (const type of ["mousePressed", "mouseReleased"]) {
@@ -446,6 +528,26 @@ try {
   });
   console.log(`exe: ${exe} pid=${app.pid} cdp=${CDP_PORT} http=${HTTP_PORT}`);
   ui = await findUi();
+  const appOrigin = String(await ui.eval("location.origin"));
+  watchCsp(ui, "ui");
+  await sleep(1500);
+  // UI-webview перезагружается с подписанным слушателем CSP (duopulse-341): нарушения
+  // загрузки хрома (шрифты, стили, иконки) иначе не видны — события до подписки
+  // страница не хранит; готовность — бандл поднялся и мост вкладок отвечается
+  const uiReady = async (timeoutMs = 30000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      try {
+        if ((await ui.eval(`document.readyState === "complete" && typeof window.__duopulse?.tabs?.list === "function"`, 3000)) === true) return true;
+      } catch { /* документ сменяется */ }
+      await sleep(300);
+    }
+    return false;
+  };
+  const bornUi = await ui.eval("window.__walkCspBorn || 0").catch(() => 0);
+  await ui.send("Page.reload");
+  if (!(await uiReady())) report.notes.push("UI-webview после перезагрузки не ответил за 30 с");
+  if ((await ui.eval("window.__walkCspBorn || 0").catch(() => 0)) <= bornUi) report.notes.push("UI-webview: новый документ с слушателем CSP не подтверждён");
   const uiErrors = watchErrors(ui);
   await sleep(2500);
 
@@ -465,13 +567,55 @@ try {
   });
 
   // --- A2. внутренние страницы -------------------------------------------------
-  for (const page of ["start", "newtab", "history", "settings", "passwords", "apps", "diagnostics", "incognito"]) {
-    await phase("page:" + page, async () => {
+  // duopulse-341: набор расширен просмотрщиком .docx (docx-preview + режим правки mammoth)
+  // и view-source — тоже внутренние страницы app-origin
+  const pageList = ["start", "newtab", "history", "settings", "passwords", "apps", "diagnostics", "incognito"].map((name) => ({ name, url: `duopulse://${name}` }));
+  try {
+    const { Document, Packer, Paragraph, TextRun, HeadingLevel } = await import("docx");
+    const docxPath = path.join(tmp, "walk-csp.docx");
+    fs.writeFileSync(docxPath, await Packer.toBuffer(new Document({ sections: [{ children: [
+      new Paragraph({ text: "DuoPulse CSP walk", heading: HeadingLevel.HEADING_1 }),
+      new Paragraph({ children: [new TextRun("Абзац для прохода CSP: docx-preview под политикой.")] }),
+    ] }] })));
+    pageList.push({ name: "docs", url: "duopulse://docs?src=" + encodeURIComponent(docxPath) });
+  } catch (e) {
+    report.notes.push("docx для страницы docs не собран: " + String(e.message).slice(0, 160));
+  }
+  // view-source нужен id вкладки-источника (duopulse://viewsource?id=<N>): страница стенда
+  await uiTabs(`open({ url: ${JSON.stringify(`${base}/page.html`)} }).then(() => 1, (e) => "err:" + e)`);
+  await sleep(1500);
+  const vsTab = (await tabList()).find((t) => String(t.url || "").startsWith(`${base}/page.html`)) || null;
+  if (vsTab) pageList.push({ name: "viewsource", url: `duopulse://viewsource?id=${vsTab.id}` });
+  else report.notes.push("view-source: вкладка-источник не найдена — страница пропущена");
+  for (const page of pageList) {
+    await phase("page:" + page.name, async () => {
       const before = new Set((await tabList()).map((t) => t.id));
-      const r = await uiTabs(`open({ url: "duopulse://${page}" }).then(() => "ok", (e) => "err:" + e)`);
-      if (r !== "ok") { report.sections.push({ page, open: String(r).slice(0, 300) }); console.log(`  ${page}: open → ${String(r).slice(0, 160)}`); return; }
+      const r = await uiTabs(`open({ url: ${JSON.stringify(page.url)} }).then(() => "ok", (e) => "err:" + e)`);
+      if (r !== "ok") { report.sections.push({ page: page.name, open: String(r).slice(0, 300) }); console.log(`  ${page.name}: open → ${String(r).slice(0, 160)}`); return; }
       const c = await findInternalPage();
-      if (!c) { report.sections.push({ page, open: "цель страницы не найдена" }); console.log(`  ${page}: цель не найдена`); return; }
+      if (!c) { report.sections.push({ page: page.name, open: "цель страницы не найдена" }); console.log(`  ${page.name}: цель не найдена`); return; }
+      watchCsp(c, "page:" + page.name);
+      await sleep(1500);
+      // перезагрузка с подписанным слушателем CSP (страницы бессостоятельны): нарушения
+      // загрузки видны событиями; заодно снимаем заголовок CSP ответа документа
+      const docCsp = { header: undefined };
+      c.listeners.add((m) => {
+        if (m.method === "Network.responseReceived" && m.params.type === "Document" && docCsp.header === undefined) {
+          const h = Object.keys(m.params.response.headers).reduce((a, k) => (a[k.toLowerCase()] = m.params.response.headers[k], a), {});
+          if (String(m.params.response.url).startsWith(appOrigin + "/")) docCsp.header = h["content-security-policy"] || null;
+        }
+      });
+      await c.send("Network.enable");
+      const born = await c.eval("window.__walkCspBorn || 0").catch(() => 0);
+      await c.send("Page.reload");
+      const t0 = Date.now();
+      let fresh = false;
+      while (Date.now() - t0 < 15000) {
+        try { fresh = (await c.eval(`document.readyState === "complete" && (window.__walkCspBorn || 0) > ${born}`, 3000)) === true; } catch { /* документ сменяется */ }
+        if (fresh) break;
+        await sleep(250);
+      }
+      if (!fresh) report.notes.push(`страница ${page.name}: перезагрузка с слушателем CSP не подтверждена`);
       await sleep(1500);
       const errors = watchErrors(c);
       const info = await c.eval(`({ title: document.title, h1: (document.querySelector("h1,h2")?.textContent || "").trim().slice(0, 80), href: location.href, body: document.body.className, text: document.body.innerText.replace(/\\s+/g, " ").length, controls: document.querySelectorAll("button,input,select,textarea,a[href]").length, sections: document.querySelectorAll("section,.set-section,.set-field,fieldset").length })`);
@@ -490,12 +634,22 @@ try {
       } catch (e) {
         full = "full failed: " + String(e.message).slice(0, 100);
       }
-      report.sections.push({ page, ...info, lint, errors, shot, full });
-      console.log(`  ${page}: «${info.title}» h1=«${info.h1}» controls=${info.controls} | lint: unnamed=${lint.unnamed.length} small=${lint.smallN} clipped=${lint.clippedN} overflowX=${lint.docOverflowX} | errors=${errors.length}`);
+      const extra = {};
+      if (page.name === "docs") {
+        // режим правки (mammoth → HTML в contentEditable): второй рендер просмотрщика
+        const click = await c.eval(`(() => { const b = [...document.querySelectorAll("button")].find((x) => /✎/.test(x.textContent || "")); if (!b) return "нет кнопки ✎"; b.click(); return "ok"; })()`);
+        await sleep(1500);
+        extra.docsEdit = { click, editing: await c.eval(`document.querySelector("[contenteditable=true]") !== null`) };
+      }
+      extra.cspEvents = await c.eval("(window.__walkCsp || []).length");
+      report.sections.push({ page: page.name, ...info, lint, errors, shot, full, cspHeader: docCsp.header, cspReloaded: fresh, ...extra });
+      console.log(`  ${page.name}: «${info.title}» h1=«${info.h1}» controls=${info.controls} | lint: unnamed=${lint.unnamed.length} small=${lint.smallN} clipped=${lint.clippedN} overflowX=${lint.docOverflowX} | errors=${errors.length} | csp: заголовок ${docCsp.header ? "есть" : "НЕТ"}, событий ${extra.cspEvents}`);
       c.close();
       await closeTabsNotIn(before);
     });
   }
+
+  await closeTabByUrl(`${base}/page.html`);
 
   // --- B. хром как пользователь ------------------------------------------------
   await phase("omnibox", async () => {
@@ -507,6 +661,7 @@ try {
     await sleep(900);
     const sugPanels = await newPanels(2500);
     const sug = sugPanels[0]?.cdp || null;
+    if (sug) { watchCsp(sug, "panel:suggest"); await armCsp(sug); await sleep(600); }
     report.chrome.omnibox = { box, suggest: sug ? sugPanels[0].url : "нет панели", shot: null };
     if (sug) {
       report.chrome.suggest = await sug.eval(`({ items: document.querySelectorAll("li, [role=option], .suggest-item").length, text: document.body.innerText.replace(/\\s+/g, " ").slice(0, 300), html: document.body.innerHTML.replace(/\\s+/g, " ").slice(0, 900), vw: innerWidth, vh: innerHeight })`);
@@ -540,6 +695,7 @@ try {
     await sleep(900);
     const starPanels = await newPanels(2500);
     const panel = starPanels[0]?.cdp || null;
+    if (panel) { watchCsp(panel, "panel:star"); await armCsp(panel); await sleep(600); }
     report.chrome.star = { star, panel: panel ? starPanels[0].url : "нет панели", shot: null };
     if (panel) {
       report.chrome.starPanel = await panel.eval(`({ text: document.body.innerText.replace(/\\s+/g, " ").slice(0, 240), vw: innerWidth, vh: innerHeight, lint: null })`);
@@ -557,6 +713,7 @@ try {
     const ctrlT = { key: "t", code: "KeyT", vk: 84 };
     const ctrlW = { key: "w", code: "KeyW", vk: 87 };
     const before = await count();
+    console.log("  клавиши: UI Ctrl+T");
     await key(ui, ctrlT, 2);
     await sleep(1200);
     const afterNew = await count();
@@ -565,10 +722,12 @@ try {
     let pageKeys = null;
     const pc = await findInternalPage(6000);
     if (pc) {
+      console.log("  клавиши: страница Ctrl+T");
       await key(pc, ctrlT, 2);
       await sleep(1200);
       const afterPageT = await count();
       const fresh = (await findInternalPage(4000)) || pc;
+      console.log("  клавиши: страница Ctrl+W");
       await key(fresh, ctrlW, 2);
       await sleep(1200);
       const afterPageW = await count();
@@ -579,6 +738,7 @@ try {
     } else {
       report.notes.push("внутренняя страница новой вкладки для пробы клавиш не найдена");
     }
+    console.log("  клавиши: UI Ctrl+W");
     await key(ui, ctrlW, 2);
     await sleep(1000);
     const afterClose = await count();
@@ -609,6 +769,48 @@ try {
       await sleep(400);
       (report.chrome.viewports ||= []).push({ w, h, lint, shot });
       console.log(`  окно ${w}x${h}: controls=${lint.controls} unnamed=${lint.unnamed.length} small=${lint.smallN} clipped=${lint.clippedN} overflowX=${lint.docOverflowX}`);
+    });
+  }
+
+  // прочие панели хрома (child-webview ?panel=<kind>) — консоль и слушатель CSP (duopulse-341).
+  // Фаза стоит ПОСЛЕ клавиатурной: оставшаяся открытой панель мешает вводу во вкладки
+  // (первый прогон — таймаут Input.dispatchKeyEvent в keyboard-tabs); закрытие каждой
+  // панели контролируется по уходу её цели из /json.
+  const panelGone = async (id, ms = 4000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (!(await targets()).some((x) => x.id === id)) return true;
+      await sleep(250);
+    }
+    return false;
+  };
+  for (const btn of ["#mainBtn", "#proxyBtn", "#vpnBtn"]) {
+    await phase("panel:" + btn, async () => {
+      let panels = [];
+      let rect = null;
+      for (let attempt = 0; attempt < 2 && !panels.length; attempt++) {
+        rect = await ui.eval(`(() => { const el = document.querySelector(${JSON.stringify(btn)}); if (!el || el.hidden || el.offsetParent === null) return null; const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+        if (!rect) throw new Error(`кнопка ${btn} скрыта`);
+        await clickAt(ui, rect.x, rect.y);
+        panels = await newPanels(3500);
+      }
+      if (!panels.length) throw new Error("цель панели не найдена");
+      const p = panels[0];
+      const kind = (p.url.match(/[?&]panel=([^&]+)/) || [])[1] || "?";
+      watchCsp(p.cdp, "panel:" + kind);
+      await armCsp(p.cdp);
+      await sleep(1200);
+      const rec = { url: p.url.slice(0, 120), shot: await shotTarget(p.cdp, `06-panel-${kind}.png`) };
+      (report.chrome.panelsCsp ||= {})[kind] = rec;
+      try { await key(p.cdp, { key: "Escape", code: "Escape", vk: 27 }, 0, 5000); } catch { /* панель не принимает ввод или уже закрылась */ }
+      p.cdp.close();
+      let gone = await panelGone(p.id);
+      if (!gone) { await key(ui, { key: "Escape", code: "Escape", vk: 27 }, 0, 5000).catch(() => {}); gone = await panelGone(p.id); }
+      if (!gone) { await clickAt(ui, rect.x, rect.y); gone = await panelGone(p.id); }
+      rec.closed = gone;
+      if (!gone) report.notes.push(`панель ${kind} не закрылась (Escape в панели, Escape в UI, повторный клик) — остаётся открытой`);
+      await sleep(500);
+      console.log(`  панель ${kind}: ${p.url.slice(0, 90)} | закрыта: ${gone}`);
     });
   }
 
@@ -643,9 +845,53 @@ try {
     report.memory = { baseline, cycles, final };
   });
 
+  // --- D. CSP: проба «применён» и вердикт (duopulse-341) ------------------------
+  await phase("csp", async () => {
+    const origin = String(await ui.eval("location.origin"));
+    const checks = [];
+    const check = (name, ok, detail = "") => {
+      checks.push({ name, ok: !!ok, detail: String(detail).slice(0, 500) });
+      console.log(`  ${ok ? "✓" : "✗"} CSP: ${name}${detail ? " — " + String(detail).slice(0, 220) : ""}`);
+    };
+    // политика доставляется заголовком tauri-протокола — только на релизной сборке;
+    // dev (vite отдаёт страницу сам) CSP не имеет по построению
+    const dev = !/^https?:\/\/tauri\.localhost$/.test(origin);
+    const seen = report.sections.filter((x) => x.cspHeader !== undefined);
+    const withHeader = seen.filter((x) => x.cspHeader);
+    const headers = [...new Set(withHeader.map((x) => x.cspHeader))];
+    const n0 = cspViolations.length;
+    let probe = null;
+    if (dev) {
+      report.notes.push(`CSP: UI-webview в dev-режиме (${origin}) — страницу отдаёт vite, политика не доставляется; проверки пропущены`);
+    } else {
+      cspTag = "probe";
+      try {
+        await ui.eval(CSP_PROBE);
+        await sleep(800);
+        probe = await ui.eval(CSP_PROBE_READ);
+      } finally { cspTag = null; }
+      await sleep(400);
+      const probeViol = cspViolations.slice(n0).filter((v) => /script/.test(v.directive || "") || /script/.test(v.text || ""));
+      check("CSP применён: инлайн-скрипт тестовой вставки и inline-обработчик не исполняются", probe && probe.inline === 0 && probe.handler === 0, probe ? `inline=${probe.inline} handler=${probe.handler}` : "проба не выполнена");
+      check("блокировка подписана CSP (события script-src по пробе)", probeViol.length >= 2, `событий ${probeViol.length}: ` + probeViol.map((v) => v.directive || v.text.slice(0, 40)).join(", "));
+      const header = String(headers[0] || "");
+      check("заголовок CSP доставлен документам внутренних страниц (script-src без unsafe-inline)", seen.length > 0 && withHeader.length === seen.length && /script-src 'self'/.test(header) && !/script-src[^;]*unsafe-inline/.test(header), `${withHeader.length}/${seen.length}` + (seen.length > withHeader.length ? ` — без заголовка: ${seen.filter((x) => !x.cspHeader).map((x) => x.page).join(", ")}` : ""));
+    }
+    const real = cspViolations.filter((v) => v.where !== "probe");
+    const uniq = [...new Map(real.map((v) => [v.where + "|" + (v.directive || "") + "|" + (v.blocked || "") + "|" + (v.line ?? ""), v])).values()];
+    check("нет нарушений CSP на разделах (UI, внутренние страницы, панели)", uniq.length === 0, uniq.length ? uniq.slice(0, 8).map((v) => `${v.where}: ${v.directive} ${v.blocked} ${String(v.text || v.sample || "").slice(0, 100)}`).join(" | ") : `целей: ui + ${seen.length} страниц + панели ${["suggest", "star", ...Object.keys(report.chrome.panelsCsp || {})].join(",")}`);
+    report.csp = { origin, mode: dev ? "dev" : "release", policy: headers[0] || null, checks, ok: checks.every((c) => c.ok), probe, violations: { all: cspViolations.length, sections: uniq } };
+    if (!report.csp.ok) process.exitCode = 1;
+  });
+
   await phase("console", async () => {
-    report.chrome.consoleErrors = [...new Set(uiErrors)];
-    console.log(`  консоль UI: ошибок ${uiErrors.length}`);
+    // шум пробы CSP (её собственные отказы инлайн-скрипта/обработчика) — не ошибки раздела;
+    // настоящие нарушения CSP читает фаза «csp»
+    const probeNoise = (t) => /DPWALK_CSP_VIOLATION|Content Security Policy/.test(t);
+    report.chrome.consoleErrors = [...new Set(uiErrors.filter((t) => !probeNoise(t)))];
+    report.chrome.consoleCsp = [...new Set(uiErrors.filter(probeNoise))].length;
+    console.log(`  консоль UI: ошибок ${report.chrome.consoleErrors.length} (сообщений CSP — ${report.chrome.consoleCsp}: отказы пробы)`);
+    if (report.chrome.consoleErrors.length) console.log("    " + report.chrome.consoleErrors.slice(0, 4).map((t) => t.slice(0, 160)).join("\n    "));
   });
 } catch (e) {
   report.errors.push("fatal: " + String(e.message).slice(0, 500));
@@ -666,4 +912,5 @@ try {
   await sleep(3000);
   if (tmp) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* профиль занят — вебвизы выходят с задержкой */ } }
   console.log(`отчёт: ${RESULT} | скриншоты: ${OUT_DIR}`);
+  if (report.csp) console.log(`CSP: ${report.csp.ok ? "OK" : "FAIL"} — проверок ${report.csp.checks.filter((c) => c.ok).length}/${report.csp.checks.length}, режим ${report.csp.mode}`);
 }

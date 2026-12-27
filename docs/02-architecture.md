@@ -270,7 +270,26 @@ Node-модуль через `napi-rs`). Триггеры перехода — �
 
 ## 9. Безопасность
 
-- CSP для собственных страниц UI; инжектируемый код подписан сборкой.
+- Content-Security-Policy для собственных страниц app-origin — хром UI, внутренние страницы
+  `duopulse://*` (newtab/history/settings/passwords/apps/diagnostics/docs/viewsource…) и панели
+  (`?panel=<kind>`) — `app.security.csp` в `src-tauri/tauri.conf.json` (duopulse-341). Tauri
+  доставляет политику заголовком ответа tauri-протокола каждому `.html` приложения — действует
+  на релизной сборке; в dev страницу отдаёт vite, политики там нет. Политика десктопа:
+  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:
+  blob: https: http:; font-src 'self' data: blob:; media-src 'self' data: blob:; worker-src 'self'
+  blob:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri
+  'self'; form-action 'self'; frame-ancestors 'none'`.
+  Инлайн-скрипты, inline-обработчики, eval, фреймы и плагины не исполняются/не грузятся; сеть —
+  только IPC (`http://ipc.localhost`): случайная интерполяция заголовка страницы или имени
+  закладки в разметку не превращается в код с доступом к командам приложения (capabilities
+  default/pages — страховка в глубину). Сторонние сайты в webview вкладок политика не касается
+  (их документы идут мимо tauri-протокола). Контроль — стенд e2e/audit/user-walk.mjs (фаза
+  `csp`: «применён», заголовок доставлен, 0 нарушений на разделах и панелях; A/B — exe с
+  `csp: null`). Мобильная ветка — пока без CSP (`tauri.android.conf.json`: явный `csp: null`,
+  платформенный конфиг мержится по RFC 7396 — `null` снимает политику базового): на Android
+  UI-webview один и в нём живут iframe-вкладки сайтов, проба IPC из iframe не закрыта —
+  карточка duopulse-351.
+- Инжектируемый код подписан сборкой.
 - Remote-контент исполняется в песочнице webview (как в обычном браузере).
 - Провайдеру перевода отправляется только текст субтитров, не содержимое страниц;
   ключи хранятся в DPAPI/credential store, не в settings.json.

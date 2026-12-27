@@ -360,7 +360,21 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   куча UI после GC. ГРАБЛИ: скрытая внутренняя страница (вкладка в фоне) глотает
   Input.dispatchKeyEvent без ответа — цель для клавиш брать только visibilityState=visible;
   exe без соседних DLL падает 0xC0000135. Скриншоты — %TEMP%/duopulse-321/walk/*.png.
-  Результат — e2e/audit/user-walk-last-run.json (gitignore).
+  Результат — e2e/audit/user-walk-last-run.json (gitignore). duopulse-341 —
+  фаза «csp» (4 проверки): `security.csp` (tauri.conf.json) доставляется ЗАГОЛОВКОМ ответа
+  tauri-протокола каждому `.html` app-origin (UI-webview, страницы `page-*`, панели) и только
+  на РЕЛИЗНОЙ сборке (custom-protocol); в dev страницу отдаёт vite — проверки пропущены,
+  `csp.mode = dev`. Слушатель securitypolicyviolation ставится на НОВЫЙ документ
+  (addScriptToEvaluateOnNewDocument + перезагрузка UI-webview и каждой страницы — события до
+  подписки не хранятся), отказы читаются и из Log.entryAdded (source «security»), и из
+  повтора консоли через Runtime. Набор расширен страницами docs (docx-preview + правка
+  mammoth) и viewsource (источник — вкладка page.html стенда), панелями меню/прокси/VPN.
+  Проверки: «применён» (инлайн-скрипт вставкой и inline-обработчик не исполняются, блокировка
+  подписана событиями script-src), «заголовок доставлен документам страниц», «нет нарушений на
+  разделах»; красная — код выхода 1. A/B: exe 2.0.28 (csp: null) — первые две краснеют.
+  Мобильная ветка — без CSP (tauri.android.conf.json: явный `csp: null`, мерж RFC 7396;
+  iframe-вкладки в UI-webview, проба IPC из iframe не закрыта — duopulse-351). ГРАБЛЯ:
+  android-конфиг CRLF — `file` и grep через MSYS это скрывают, EOL определять байтами.
 - `e2e/audit/user-walk-mobile.mjs` — то же для мобильной ветки (этап 3/4 duopulse-321):
   debug-APK (новейший по времени) + CDP 9223 + сервер хоста 10.0.2.2:8986; листы старта
   (крюки __duopulseShow* и DOM-кнопки #mMenu/#mSettingsOpen/#mTabsBtn), инкогнито, web-оверлей
