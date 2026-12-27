@@ -2125,12 +2125,22 @@ unsafe fn install_download_safety_watcher(core: &ICoreWebView2, app: &AppHandle,
     // ветка, где операция добирается до встраивающего: тело уже текло)
     if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
         let app_dl = app.clone();
+        let tab_dl = tab_id.to_string();
+
         let res = core4.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
                 let op = args.DownloadOperation()?;
+                // duopulse-343: навигация вкладки обратилась в загрузку и
+                // дошла до старта — лимбо-запись и флаг записи сняты: чекер
+                // лимбо (287) молчит, следующий NavigationCompleted — как прежде
+                limbo_resolve_tab(&app_dl, &tab_dl);
+                app_dl
+                    .state::<tabs::TabManager>()
+                    .clear_download_nav(&tab_dl);
+
                 let app_dl = app_dl.clone();
                 op.add_StateChanged(
                     &StateChangedEventHandler::create(Box::new(move |op, _| {
@@ -2190,6 +2200,11 @@ unsafe fn install_download_safety_watcher(core: &ICoreWebView2, app: &AppHandle,
             let mut uri_pw = PWSTR::null();
             args.Uri(&mut uri_pw)?;
             let uri = CoTaskMemPWSTR::from(uri_pw).to_string();
+            // duopulse-343: новая навигация вкладки — метка «ответ-загрузка»
+            // прошлой снята (эта решает по своему ответу)
+            app_nav
+                .state::<tabs::TabManager>()
+                .clear_download_nav(&tab_nav);
             if !(uri.starts_with("http://") || uri.starts_with("https://")) {
                 return Ok(());
             }
@@ -2249,6 +2264,65 @@ unsafe fn install_download_safety_watcher(core: &ICoreWebView2, app: &AppHandle,
     );
     if let Err(e) = res {
         eprintln!("[filedl] подписка NavigationStarting (лимбо) не установлена: {e}");
+    }
+
+    // (c) duopulse-343 — навигация обратилась в загрузку: ответ документа с
+    // Content-Disposition: attachment или «бинарным» типом. WebView2
+    // завершает такую навигацию NavigationCompleted'ом со сбоем
+    // CONNECTION_ABORTED (пробник: тот же статус у загрузки прямым якорем),
+    // а DownloadStarting поднимается позже — только когда тело пошло. Для
+    // вкладки без документа (отложенный старт duopulse-337: target=_blank /
+    // window.open → фоновая вкладка, чей ПЕРВЫЙ переход — кнопка «Скачать»
+    // письма) сбой выглядел как падение сайта: страница ошибки закрывала
+    // webview до старта загрузки — файл гиб или уходил путём WebView2 по
+    // умолчанию в системный «Загрузки», без панели «Скачать» и проверок.
+    // Ответ приходит ДО NavigationCompleted — по нему помечаем навигацию
+    // вкладки (tabs::note_download_response): on_nav_failed страницу ошибки
+    // не строит, лимбо-запись держится до старта загрузки.
+    use webview2_com::WebResourceResponseReceivedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows_core::HSTRING;
+    if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
+        let app_resp = app.clone();
+        let tab_resp = tab_id.to_string();
+        let res = core2.add_WebResourceResponseReceived(
+            &WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let (Ok(req), Ok(resp)) = (args.Request(), args.Response()) else {
+                    return Ok(());
+                };
+                // контекст запроса у ответа не узнать (ResourceContext — только у
+                // WebResourceRequested); ответ подресурса с attachment не мешает:
+                // каждый NavigationStarting рамки снимает метку, решает только
+                // ответ, пришедший в пределах текущей навигации
+                let _ = req;
+                let Ok(headers) = resp.Headers() else {
+                    return Ok(());
+                };
+                let header = |name: &str| -> String {
+                    let mut value = PWSTR::null();
+                    headers
+                        .GetHeader(&HSTRING::from(name), &mut value)
+                        .map(|_| CoTaskMemPWSTR::from(value).to_string())
+                        .unwrap_or_default()
+                };
+                if download::filedl::response_is_download(
+                    &header("Content-Disposition"),
+                    &header("Content-Type"),
+                ) {
+                    app_resp
+                        .state::<tabs::TabManager>()
+                        .note_download_response(&tab_resp);
+                }
+                Ok(())
+            })),
+            std::ptr::null_mut(),
+        );
+        if let Err(e) = res {
+            eprintln!("[filedl] подписка ответов ресурсов (загрузка навигацией) не установлена: {e}");
+        }
     }
 
     // (b) пермишен авто-загрузок: спрашиваем пользователя, как Chrome
@@ -2345,7 +2419,14 @@ unsafe fn install_nav_failure_watcher(core: &ICoreWebView2, app: &AppHandle, tab
             // ошибка/отмена — включая отмену в загрузку настоящим
             // DownloadStarting) снимает «подвисшую» запись лимбо и её
             // ложный blocked-дубль (медленный сервер опоздал настоящей)
-            limbo_resolve_tab(&app, &tab_id);
+            // duopulse-343: навигация обратилась в загрузку (ответ attachment
+            // был) — лимбо-запись держим до старта загрузки: DownloadStarting
+            // приходит позже (когда тело пошло), а «подвисшая» без старта
+            // загрузка — дело чекера лимбо (287)
+            if !app.state::<tabs::TabManager>().has_download_nav(&tab_id) {
+                limbo_resolve_tab(&app, &tab_id);
+            }
+
             let mut ok = BOOL::default();
             if args.IsSuccess(&mut ok).is_err() {
                 return Ok(());

@@ -333,6 +333,43 @@ fn trim(files: &mut HashMap<u64, FileDlInfo>) {
 
 // --- hook вкладок ---------------------------------------------------------------
 
+/// Ответ документа — загрузка (duopulse-343): критерий сырого подписчика
+/// WebResourceResponseReceived (main.rs): навигация с таким ответом обратится
+/// в загрузку, и её NavigationCompleted со сбоем — не ошибка сайта.
+/// Content-Disposition: attachment; тип application/*, который Chromium не
+/// отображает (PDF, JSON/XML-производные и скрипты открывает как текст;
+/// остальное — zip, exe, docx, octet-stream — скачивает).
+pub(crate) fn response_is_download(content_disposition: &str, content_type: &str) -> bool {
+    let disposition = content_disposition.trim().to_ascii_lowercase();
+    if disposition.starts_with("attachment") {
+        return true;
+    }
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let Some((kind, subtype)) = mime.split_once('/') else {
+        return false;
+    };
+    if kind != "application" {
+        return false;
+    }
+    // Chromium открывает как документ/текст
+    const SHOWN: [&str; 8] = [
+        "pdf",
+        "json",
+        "xml",
+        "xhtml+xml",
+        "javascript",
+        "x-javascript",
+        "ecmascript",
+        "x-www-form-urlencoded",
+    ];
+    !(SHOWN.contains(&subtype) || subtype.ends_with("+json") || subtype.ends_with("+xml"))
+}
+
 /// Обработчик on_download контентных вкладок (build_tab_webview): старт —
 /// перенос в каталог «Загрузки» + регистрация + события; итог — снятие.
 /// Всегда true (разрешить) — запрет файловых загрузок не предусмотрен.
@@ -961,6 +998,43 @@ pub fn filedl_permission_resolve(app: tauri::AppHandle, params: DlPermResolvePar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// duopulse-343: ответ документа — загрузка (attachment / «бинарный»
+    /// application/*); отображаемые Chromium типы (PDF, JSON, XML, скрипты,
+    /// текст, картинки) загрузкой не считаются.
+    #[test]
+    fn response_is_download_matches_chromium() {
+        assert!(response_is_download(
+            "attachment; filename=\"a.bin\"",
+            "application/octet-stream"
+        ));
+        assert!(
+            response_is_download("ATTACHMENT; filename*=UTF-8''%D0%B2.bin", "application/pdf"),
+            "attachment приоритетен над отображаемым типом"
+        );
+        assert!(response_is_download("", "application/octet-stream"));
+        assert!(
+            response_is_download("", "Application/ZIP; charset=binary"),
+            "регистр и параметры типа не мешают"
+        );
+        assert!(response_is_download(
+            "",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ));
+        assert!(response_is_download("", "application/wasm"));
+        assert!(!response_is_download("inline; filename=a.pdf", "application/pdf"));
+        assert!(
+            !response_is_download("inline; filename=\"attachment.pdf\"", "application/pdf"),
+            "attachment в параметре inline — не признак"
+        );
+        assert!(!response_is_download("", "application/json"));
+        assert!(!response_is_download("", "application/manifest+json; charset=utf-8"));
+        assert!(!response_is_download("", "application/rss+xml"));
+        assert!(!response_is_download("", "application/javascript"));
+        assert!(!response_is_download("", "text/html; charset=utf-8"));
+        assert!(!response_is_download("", "image/png"));
+        assert!(!response_is_download("", ""), "без типа решает движок (сниффинг) — не мешаем");
+    }
 
     #[test]
     fn file_name_of_sanitizes_and_defaults() {

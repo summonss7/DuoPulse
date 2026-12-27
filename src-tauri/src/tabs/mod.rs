@@ -228,6 +228,16 @@ struct TabEntry {
     /// about:blank не трогает запись (адрес, документ, история); снимает
     /// первый настоящий документ (skip_birth_blank).
     start_pending: bool,
+    /// Навигация вкладки обратилась в загрузку (duopulse-343): ответ
+    /// документа — attachment или «бинарный» тип (сырой подписчик
+    /// WebResourceResponseReceived в main.rs → note_download_response).
+    /// WebView2 завершает такую навигацию как сбой CONNECTION_ABORTED — это
+    /// не ошибка сайта: страница ошибки не строится, webview живёт до старта
+    /// загрузки (DownloadStarting приходит позже, когда тело пошло;
+    /// закрытый webview терял загрузку — она уходила путём WebView2 по
+    /// умолчанию в системный «Загрузки» либо гибла). Снимают: следующий
+    /// NavigationStarting (clear_download_nav) и старт загрузки.
+    download_nav: bool,
 }
 
 impl TabEntry {
@@ -410,6 +420,7 @@ impl TabManager {
             incognito: false,
             popup: false,
             start_pending: false,
+            download_nav: false,
         });
         // push_lazy_entry вызывается и поверх восстановленной сессии —
         // активна всегда новая (последняя) запись
@@ -479,6 +490,7 @@ impl TabManager {
                 incognito: false, // сессия инкогнито-вкладок не сохраняется
                 popup: false, // попапы в session.json не попадают (дуо-088: фон)
                 start_pending: false, // webview ещё нет — ставит spawn_webview
+                download_nav: false,
             });
         }
         // session::load зажимает active в границы; None там не бывает
@@ -608,6 +620,47 @@ impl TabManager {
         incognito: bool,
     ) -> Result<TabsListResult, String> {
         self.spawn_tab(app, url, None, false, incognito, true)
+    }
+
+    /// Ответ документа навигации вкладки — загрузка (duopulse-343): сырой
+    /// подписчик WebResourceResponseReceived (main.rs) увидел Content-
+    /// Disposition: attachment или «бинарный» тип. Ставит флаг записи: ближайший
+    /// NavigationCompleted вкладки — не ошибка сайта (on_nav_failed), лимбо-
+    /// запись main.rs держится до старта загрузки (has_download_nav).
+    pub(crate) fn note_download_response(&self, id: &str) {
+        self.edit_download_nav(id, true);
+    }
+
+    /// Снять флаг «навигация обратилась в загрузку»: новый NavigationStarting
+    /// вкладки (ответ прошлой навигации больше ни при чём) либо старт загрузки
+    /// (filedl зарегистрирован, лимбо-запись снята).
+    pub(crate) fn clear_download_nav(&self, id: &str) {
+        self.edit_download_nav(id, false);
+    }
+
+    /// Флаг «навигация обратилась в загрузку» ещё стоит: NavigationCompleted-
+    /// watcher main.rs решает по нему, держать ли лимбо-запись до старта
+    /// загрузки.
+    pub(crate) fn has_download_nav(&self, id: &str) -> bool {
+        self.state
+            .lock()
+            .expect("tabs: лок не отравлен")
+            .tabs
+            .iter()
+            .any(|t| t.id == id && t.download_nav)
+    }
+
+    fn edit_download_nav(&self, id: &str, download_nav: bool) {
+        if let Some(entry) = self
+            .state
+            .lock()
+            .expect("tabs: лок не отравлен")
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+        {
+            entry.download_nav = download_nav;
+        }
     }
 
     /// Загрузка файла стартовала во вкладке (duopulse-284): попап, чья
@@ -1135,6 +1188,7 @@ impl TabManager {
                     incognito,
                     popup,
                     start_pending: false, // ставит spawn_webview (отложенный старт)
+                    download_nav: false,
                 },
             );
             // Фоновое открытие (карточка duopulse-088): активной остаётся
@@ -1536,6 +1590,16 @@ impl TabManager {
             let parsed = Url::parse(&entry.url).ok();
             // код 17 при живом/отвеченном челлендже авторизации — не ошибка
             // сайта (duopulse-148): нога-ретрай с кредами грузится сама
+            // duopulse-343: навигация обратилась в загрузку (ответ документа —
+            // attachment): WebView2 завершает её со сбоем CONNECTION_ABORTED,
+            // это не ошибка сайта. Страница ошибки закрывала webview до старта
+            // загрузки (DownloadStarting приходит позже) — загрузка гибла или
+            // уходила путём WebView2 по умолчанию в системный «Загрузки».
+            // Флаг снимут старт загрузки (filedl) либо новый NavigationStarting;
+            // загрузка без старта — дело лимбо-чекера main.rs.
+            if download_nav_hides_error(entry.download_nav, status) {
+                return;
+            }
             if status == WEB_ERROR_AUTH_REQUIRED && crate::auth::suppress_error_page() {
                 return;
             }
@@ -1788,6 +1852,12 @@ fn session_projection(
 /// ошибки не показываем.
 const WEB_ERROR_OPERATION_CANCELED: i32 = 14;
 
+/// Соединение оборвано. Им WebView2 завершает навигацию, обратившуюся в
+/// загрузку (duopulse-343: пробник показал тот же статус у загрузки прямым
+/// якорем) — DownloadStarting при этом приходит позже, когда тело пошло.
+const WEB_ERROR_CONNECTION_ABORTED: i32 = 9;
+
+
 /// Сервер требует HTTP-авторизацию: решает диалог auth (duopulse-148), а не
 /// страница ошибки — ошибка показывается только если диалог отменён.
 pub(crate) const WEB_ERROR_AUTH_REQUIRED: i32 = 17;
@@ -1817,6 +1887,15 @@ pub(crate) fn describe_web_error(status: i32) -> &'static str {
 /// http/https-страницы (внутренние duopulse:// и app-origin бандл не считаются)
 /// и только настоящие сбои — отменённая навигация (Esc, перебитая новой) не
 /// ошибка сайта.
+/// duopulse-343: NavigationCompleted со сбоем после ответа-загрузки — не
+/// ошибка сайта (флаг download_nav записи; WebView2 завершает такую навигацию
+/// CONNECTION_ABORTED, DownloadStarting приходит позже). Статусы — как у
+/// загрузки и отмены; прочий код при живом флаге (например, DNS) — настоящий
+/// сбой, страница ошибки как прежде.
+fn download_nav_hides_error(download_nav: bool, status: i32) -> bool {
+    download_nav && matches!(status, WEB_ERROR_CONNECTION_ABORTED | WEB_ERROR_OPERATION_CANCELED)
+}
+
 fn should_show_error_page(internal: bool, has_document: bool, url: Option<&Url>, status: i32) -> bool {
     // Живой документ вкладки (duopulse-157): сбой хвостовой навигации
     // (например CONNECTION_RESET после начала отдачи YouTube-mix) не
@@ -2119,6 +2198,7 @@ mod tests {
             incognito,
             popup: false,
             start_pending: false,
+            download_nav: false,
         }
     }
 
@@ -2223,6 +2303,28 @@ mod tests {
         // duopulse-157: живой документ (ContentLoading был) — сбой хвостовой
         // навигации страницу ошибки не строит, вкладка остаётся на странице
         assert!(!should_show_error_page(false, true, Some(&site), 9));
+    }
+
+    /// duopulse-343: навигация, обратившаяся в загрузку (ответ attachment),
+    /// не строит страницу ошибки — WebView2 завершает её CONNECTION_ABORTED,
+    /// а DownloadStarting приходит позже: закрытый webview терял загрузку.
+    #[test]
+    fn download_navigation_hides_error_page() {
+        assert!(download_nav_hides_error(true, WEB_ERROR_CONNECTION_ABORTED));
+        // ответа-загрузки не было — обрыв соединения остаётся ошибкой сайта
+        assert!(!download_nav_hides_error(false, WEB_ERROR_CONNECTION_ABORTED));
+        // прочий сбой при живом флаге (DNS, неизвестный) — настоящая ошибка
+        assert!(!download_nav_hides_error(true, 13));
+        assert!(!download_nav_hides_error(true, 0));
+        // флаг записи: свежая вкладка без ответа-загрузки; после ответа и
+        // нового NavigationStarting / старта загрузки (clear_download_nav)
+        // — как прежде
+        let mut tab = entry("https://dl.example/file.bin", false);
+        assert!(!tab.download_nav);
+        tab.download_nav = true;
+        assert!(download_nav_hides_error(tab.download_nav, WEB_ERROR_CONNECTION_ABORTED));
+        tab.download_nav = false;
+        assert!(!download_nav_hides_error(tab.download_nav, WEB_ERROR_CONNECTION_ABORTED));
     }
 
     /// Словарь причин: ключевые статусы дают осмысленный текст, неизвестный

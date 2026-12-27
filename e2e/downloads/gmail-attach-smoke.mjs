@@ -12,7 +12,7 @@
 //
 // Запуск: node e2e/downloads/gmail-attach-smoke.mjs [путь-к-duopulse.exe]
 // (до запуска: cargo build — правки Core в тесте; UI debug-exe — vite 5173).
-// Проверки (13): контрольный прямой якорь (duopulse-158 регресс); якорь
+// Проверки (15): контрольный прямой якорь (duopulse-158 регресс); якорь
 // target="_blank" (кнопка Gmail) — файл доезжает в каталог загрузок;
 // window.open — тот же вопрос; интерстишл вируса в _blank-окне и window.open
 // интерстишл — скачивание срабатывает после JS-редиректа; «опасный» .exe;
@@ -24,6 +24,15 @@
 // ДИНАМИЧЕСКАЯ вставка кадра — механика предпросмотра Gmail (проектор
 // добавляется по клику, перезапуск отменяет ещё не начатую навигацию).
 //
+// duopulse-343: загрузка ПЕРВЫМ переходом новой вкладки (target=_blank /
+// window.open при отложенном старте duopulse-337) — WebView2 завершает такую
+// навигацию CONNECTION_ABORTED, а DownloadStarting приходит позже (когда
+// тело пошло); страница ошибки закрывала webview до старта загрузки: файл
+// гиб или уходил путём WebView2 по умолчанию в системный «Загрузки». Фикс
+// Core: ответ документа attachment помечает навигацию (страницы ошибки нет,
+// попап без документа закрывается по старту загрузки). Проверки 14–15 —
+// системный «Загрузки» чист (файлы с суффиксом прогона) и таблица загрузок
+// WebView2 профиля стенда — только каталог DuoPulse.
 // Результат — e2e/downloads/gmail-attach-last-run.json (gitignore,
 // рантайм-артефакт). Каталог загрузок — песочница (settings.json в
 // подменённом APPDATA), в системный Downloads ничего не пишем.
@@ -490,13 +499,25 @@ try {
     dynSize === BODY.length,
     dynSize ?? `не появился; sandbox: ${dynSandbox}`,
   );
+
+  // --- 14. системный «Загрузки» чист (duopulse-343) -------------------------------
+  // До правки: первый переход фоновой вкладки (target=_blank/window.open при
+  // отложенном старте duopulse-337) завершался CONNECTION_ABORTED, страница
+  // ошибки закрывала webview до DownloadStarting — загрузка уходила путём
+  // WebView2 по умолчанию в системный каталог, мимо менеджера.
+  const sysDl = path.join(process.env.USERPROFILE || process.env.HOME, "Downloads");
+  let sysStray = [];
+  try {
+    sysStray = fs.readdirSync(sysDl).filter((f) => f.includes(RUN));
+  } catch {
+    /* системного каталога нет — чисто */
+  }
+  raw.sysStray = sysStray;
+  check("системный «Загрузки» чист: файлы прогона не пишутся мимо каталога DuoPulse", sysStray.length === 0, sysStray.join(", "));
 } catch (e) {
   results.push({ name: "стенд упал", ok: false, extra: String(e?.stack || e) });
   console.error("СТЕНД УПАЛ:", e);
 } finally {
-  raw.results = results;
-  fs.writeFileSync(LAST_RUN, JSON.stringify(raw, null, 2));
-  console.log("результат:", LAST_RUN);
   server.close();
   const killTree = (target) =>
     run("powershell", [
@@ -525,12 +546,24 @@ con=sqlite3.connect(tmp)
 rows=con.execute("select target_path,received_bytes,total_bytes,state,interrupt_reason,danger_type,original_mime_type from downloads order by start_time").fetchall()
 urls=con.execute("select url from urls order by id").fetchall()
 vis=con.execute("select u.url,v.visit_time from visits v join urls u on u.id=v.url order by v.id").fetchall()
-print(json.dumps({'downloads':[{'path':(r[0] or '')[-50:],'recv':r[1],'total':r[2],'state':r[3],'interrupt':r[4],'danger':r[5],'mime':r[6]} for r in rows],'urls':[u[0] for u in urls],'visits':[u[0] for u in vis]},ensure_ascii=False))`,
+print(json.dumps({'downloads':[{'path':(r[0] or ''),'recv':r[1],'total':r[2],'state':r[3],'interrupt':r[4],'danger':r[5],'mime':r[6]} for r in rows],'urls':[u[0] for u in urls],'visits':[u[0] for u in vis]},ensure_ascii=False))`,
         hist,
       ],
       { encoding: "utf8" },
     );
     raw.webview2Downloads = JSON.parse(out);
+
+    // duopulse-343: каждая загрузка профиля стенда — в песочнице (каталог
+    // DuoPulse); системный «Загрузки» — путь WebView2 по умолчанию, мимо
+    // менеджера (до правки туда уходили blank-/opened-файлы прогона)
+    const inSandbox = (p) =>
+      path.resolve(p).toLowerCase().startsWith(path.resolve(dlDir).toLowerCase() + path.sep);
+    const stray = (raw.webview2Downloads.downloads || []).filter((d) => !inSandbox(d.path));
+    check(
+      "таблица загрузок WebView2: ни одна не ушла путём по умолчанию (все файлы — каталог DuoPulse)",
+      stray.length === 0,
+      stray.map((d) => d.path).join(", "),
+    );
     console.log("WebView2 downloads:", out.trim());
   } catch (e) {
     raw.webview2DownloadsError = String(e);
@@ -541,6 +574,12 @@ print(json.dumps({'downloads':[{'path':(r[0] or '')[-50:],'recv':r[1],'total':r[
     /* webview2 может держать файлы — оставим %TEMP%-хвост, чистка старых */
   }
 }
+
+  // итог — в конце: журнал WebView2 ниже добавляет проверку 15 (duopulse-343)
+  raw.results = results;
+  fs.writeFileSync(LAST_RUN, JSON.stringify(raw, null, 2));
+  console.log("результат:", LAST_RUN);
+
 
 const failed = results.filter((r) => !r.ok).length;
 console.log(failed ? `FAIL: ${failed}` : "ALL OK");

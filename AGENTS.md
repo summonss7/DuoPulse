@@ -1403,6 +1403,21 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   не пишем. Чистка — деревом: taskkill /T (грабли 239); чужой (Артёмов) exe
   не трогаем — фильтр по ExecutablePath.
 
+  duopulse-343 (15/15): загрузка ПЕРВЫМ переходом новой вкладки (target=_blank /
+  window.open при отложенном старте duopulse-337) — WebView2 завершает навигацию
+  в attachment CONNECTION_ABORTED (тот же статус, что у загрузки якорем), а
+  DownloadStarting приходит позже (когда тело пошло); страница ошибки закрывала
+  webview до старта — файл гиб или уходил путём WebView2 по умолчанию в
+  системный «Загрузки», мимо менеджера (A/B: код до правки — 8/13). Фикс Core:
+  сырой подписчик WebResourceResponseReceived (main.rs,
+  install_download_safety_watcher) — ответ с Content-Disposition: attachment /
+  «бинарным» application/* помечает навигацию вкладки (TabEntry::download_nav):
+  on_nav_failed страницу ошибки не строит, лимбо-запись держится до старта
+  загрузки, попап без документа закрывается как прежде (note_popup_download).
+  Проверки 14–15 стенда: системный «Загрузки» чист (файлы с суффиксом прогона
+  отсутствуют в %USERPROFILE%\Downloads) и таблица загрузок WebView2 профиля
+  стенда — только каталог DuoPulse.
+
 - `e2e/downloads/danger-download-smoke.mjs` — стенд «ОПАСНЫХ» ЗАГРУЗОК И
   ТИШИНГА АВТО-ЗАГРУЗОК (карточка duopulse-287, побочная ветка 284; живой
   кейс — .exe с GitHub гасился молча: state=INTERRUPTED, reason=
