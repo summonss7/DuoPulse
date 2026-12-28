@@ -171,7 +171,9 @@ export class MobileVpn {
           <div class="m-vpn-status" data-state="off">
             <span class="m-vpn-state"></span>
             <span class="m-vpn-detail"></span>
-            <input type="checkbox" class="m-vpn-switch" aria-label="${t("Туннель")}" />
+            <!-- duopulse-348: обёртка-label 44×44 — зона касания тумблера (рисунок
+                 26 px высотой), стиль .m-vpn-switch-hit в mobile.css -->
+            <label class="m-vpn-switch-hit"><input type="checkbox" class="m-vpn-switch" aria-label="${t("Туннель")}" /></label>
           </div>
           <div class="m-vpn-stats" hidden>
             <span data-stat="rx"></span><span data-stat="tx"></span>

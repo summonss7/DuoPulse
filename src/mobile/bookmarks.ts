@@ -850,7 +850,9 @@ export class MobileBookmarks {
     main.type = "button";
     main.className = "m-bm-main";
     main.title = groupPath(this.groups, f.id);
-    main.style.paddingLeft = `${10 + (f.depth - baseDepth) * 16}px`;
+    // duopulse-348: боковые отступы папки — в кнопке (она накрывает всю строку
+    // с кромкой пунктира), потому база отступа 16 = 6 (отступ папки) + 10
+    main.style.paddingLeft = `${16 + (f.depth - baseDepth) * 16}px`;
     main.innerHTML =
       '<svg class="m-bm-folder-ico" viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.6h5.8c.6 0 1.1.5 1.1 1.1v6.9c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg>';
     const texts = document.createElement("span");

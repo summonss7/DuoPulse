@@ -2072,7 +2072,7 @@ body.m-bm-dragging {
 /* тумблер-свитч: без appearance, ручка скользит по :checked */
 .m-vpn-switch {
   appearance: none;
-  margin: 0 0 0 auto;
+  margin: 0; /* прижат вправо обёрткой .m-vpn-switch-hit (duopulse-348) */
   width: 44px;
   height: 26px;
   border-radius: 13px;
@@ -2469,4 +2469,275 @@ body.m-bm-dragging {
 .m-docs-editor td {
   border: 1px solid rgba(255, 255, 255, 0.25);
   padding: 4px 8px;
+}
+
+/* ── Цели касания ≥ 44×44 CSS px (duopulse-348, находка этапа 3/4 duopulse-321):
+   рекомендация для сенсора (WCAG 2.5.5 / Material 48 dp; минимум WCAG 2.5.8 —
+   24 px). Рисунок не меняется: у кнопок меньше 44 px невидимый прямоугольник
+   псевдоэлемента ::after расширяет зону попадания — elementFromPoint/тап в нём
+   даёт кнопку (её :active и клик). Правила зоны:
+   • ::after позиционируется от PADDING-BOX кнопки — у рамки 1 px каждый отступ
+     на 1 больше видимого расширения (inset-block: -3px у чипа с рамкой = −2 px
+     от его рамки);
+   • обе границы по каждой оси заданы явно (одна граница → высота/ширина 0);
+   • зоны соседей не перекрываются: расширение уходит в свободные отступы, у
+     соседних кнопок с зазором 8 px — по 4 px на каждого (стык в середине
+     зазора); где места меньше, зона несимметрична (чипы фильтров: +2 вверх,
+     +8 вниз — зазор вверху делят «Закрыть» и «Сортировка»);
+   • ::after, не ::before: у строк дерева выбора раздела ::before занят иконкой;
+   • логические свойства (inset-inline) — RTL-аудит duopulse-138;
+   • инпуты псевдоэлементов не имеют: омнибокс и тумблер VPN — обёртка <label>
+     больше рисунка с полями наружу (сетка ряда без изменений), текстовые
+     поля — честная min-height 44 px; сегмент правил VPN (overflow:hidden
+     контейнера обрезал бы зону) — честный размер.
+   Проверяет стенд e2e/audit/user-walk-mobile.mjs: lint по ФАКТИЧЕСКИМ зонам
+   (elementFromPoint от центра кнопки в четыре стороны) с порогом 44 px. ── */
+.m-icon,
+.m-go,
+.m-private-btn,
+.m-duo-btn,
+.m-music-btn,
+.m-menu-close,
+.m-bm-back,
+.m-bm-sort,
+.m-bm-chip,
+.m-bm-act,
+.m-bmbar-chip,
+.m-quick,
+.m-menu-item,
+.m-check-update,
+.m-sheet-item,
+.m-acc-row button,
+.m-vpn-modes button,
+.m-vpn-rule-btn,
+.m-vpn-rule-del,
+.m-tr-close,
+.m-tr-go {
+  position: relative;
+}
+
+/* строка адреса: поле рисунком 36 px, зона касания 44 — обёртка-label с
+   padding наружу и отрицательными полями (ряд той же высоты); тап по кромке
+   фокусирует поле. Разметка обёртки — в mobile.ts */
+.m-omni-hit {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding-block: 4px;
+  margin-block: -4px;
+}
+
+/* шапка: иконки 36×36 → ±4; «duo» 51×30 и «⬇»/«⛶» 34×30 (видео-страницы) — по
+   высоте ±8, по ширине в зазоры ряда (8 px между соседями): «duo» уже 44,
+   «⬇» — 9 влево / 3 вправо от padding-box, «⛶» — 7 / 5 */
+.m-icon::after,
+.m-go::after,
+.m-private-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.m-duo-btn::after {
+  content: "";
+  position: absolute;
+  inset-block: -8px;
+  inset-inline: 0;
+}
+.m-music-btn::after {
+  content: "";
+  position: absolute;
+  inset-block: -8px;
+  inset-inline: -9px -3px;
+}
+.m-music-btn + .m-music-btn::after {
+  inset-inline: -7px -5px;
+}
+
+/* лист настроек: «Закрыть» 26×26 → ±9; «Проверить обновления» 36 (рамка 1 px)
+   → −5; «Войти в Aila» 40 (рамка 1 px) → −3 */
+.m-menu-close::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+}
+.m-check-update::after,
+.m-acc-row button::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+}
+.m-check-update::after {
+  inset-block: -5px;
+}
+.m-acc-row button::after {
+  inset-block: -3px;
+}
+
+/* меню «⋮»: пункты 42 → ±1; старт-экран: кнопки-примеры 42 (рамка 1 px) → −2 */
+.m-menu-item::after {
+  content: "";
+  position: absolute;
+  inset-block: -1px;
+  inset-inline: 0;
+}
+.m-quick::after {
+  content: "";
+  position: absolute;
+  inset-block: -2px;
+  inset-inline: 0;
+}
+
+/* лист закладок: «Закрыть» 113×34 → по высоте ±5; «Сортировка» 32×32 → ±6;
+   чипы фильтров 34 px высотой → +2 вверх / +8 вниз, «+ Новая группа» 34×34
+   ширину добирает вправо (влево — соседний чип через 6 px) */
+.m-bm-back::after {
+  content: "";
+  position: absolute;
+  inset-block: -5px;
+  inset-inline: 0;
+}
+.m-bm-sort::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.m-bm-chip::after {
+  content: "";
+  position: absolute;
+  inset-block: -3px -9px; /* рамка 1 px: видимое расширение −2 / −8 */
+  inset-inline: -2px;
+}
+.m-bm-chip-add::after {
+  inset-inline: -1px -11px;
+}
+
+/* ✎/✕ строки закладки 34×34 → ±5; зазор между ними 4 + 6 = 10 px — зоны
+   стыкуются, не перекрываясь; поля 2 px держат ряд прежней высоты (56 px) —
+   кнопку открытия растягивает поле (ниже) */
+.m-bm-act {
+  margin-block: 2px;
+}
+.m-bm-act::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.m-bm-act + .m-bm-act {
+  margin-inline-start: 6px;
+}
+
+/* кнопка открытия — вся строка закладки (прежде только полоса контента 38 px
+   в ряду с отступами 8 px и рамкой): align-self:stretch + отрицательные поля
+   на поле+рамку ряда. У папки-группы строка 44 px высотой (была ~31 — порог
+   касания не проходила), кнопка накрывает её целиком ВМЕСТЕ С КРОМКОЙ
+   ПУНКТИРА (margin −5 = рамка + отступ строки); боковые отступы папки
+   переехали в кнопку — отступ по глубине задаёт folderRow (16 вместо 10) */
+.m-bm-main {
+  align-self: stretch;
+  margin-block: -9px;
+}
+.m-bm-folder {
+  padding-inline: 0;
+}
+.m-bm-folder .m-bm-main {
+  margin: -5px -1px;
+  padding: 12px 6px;
+}
+
+/* строка закладок под адресом: чипы 28 px высотой → ряд с запасом (5 px сверху
+   / 13 px снизу вместо 0 / 8) и зона чипа — весь ряд по высоте; чип-иконка без
+   подписи — min-width 44 */
+.m-bmbar {
+  padding: 5px 10px 13px;
+}
+.m-bmbar-chip {
+  min-width: 44px;
+  justify-content: center;
+}
+.m-bmbar-chip::after {
+  content: "";
+  position: absolute;
+  inset-block: -6px -14px; /* рамка 1 px: видимое расширение −5 / −13 = до краёв ряда */
+  inset-inline: 0;
+}
+
+/* пункты нижних листов (сортировка, «Импортировать .conf…», «Скопировать
+   отчёт», «Очистить историю», «+ Новая вкладка», «Закрыть все», строки дерева
+   выбора раздела) 43 px → +1 вверх (пункты идут встык через 1–2 px) */
+.m-sheet-item::after {
+  content: "";
+  position: absolute;
+  inset-block: -1px 0;
+  inset-inline: 0;
+}
+/* строки листа вкладок — честный размер: кнопка строки держит обрезку заголовка
+   (overflow:hidden — clips и её ::after), ✕ упирается в край прокрутки списка */
+.m-tabs-main {
+  min-height: 44px;
+}
+.m-tabs-del {
+  min-width: 44px;
+}
+
+/* лист VPN: тумблер 44×26 — обёртка-label 44×44 полями наружу (ряд той же
+   высоты; position:relative — зона поверх строк статуса и заголовка секции,
+   которые перекрывали бы её кромки); режимы 38 (рамка 1 px) → −4; сегмент
+   правила — честный размер (overflow:hidden контейнера); «Туннель»/«Напрямую»
+   37 (рамка 1 px) → −4,5; ✕ правила 27×31 → по высоте ±7, ширину добирает
+   вправо (справа — кромка прокрутки тела листа, она же режет лишнее) */
+.m-vpn-switch-hit {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: -9px 0 -9px auto;
+}
+.m-vpn-modes button::after,
+.m-vpn-rule-btn::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+}
+.m-vpn-modes button::after {
+  inset-block: -4px;
+}
+.m-vpn-seg button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.m-vpn-rule-btn::after {
+  inset-block: -4.5px;
+}
+.m-vpn-rule-del::after {
+  content: "";
+  position: absolute;
+  inset-block: -7px;
+  inset-inline: -2px -19px;
+}
+
+/* поля ввода (псевдоэлементов нет): домен правила split, аккаунт, листы
+   ввода — честная min-height 44 px */
+.m-vpn-rule-domain,
+.m-acc-input,
+.m-sheet-input {
+  min-height: 44px;
+}
+
+/* листы перевода текста и аккаунта: «Закрыть» 24×28 / 27×27 → ±10 / ±9;
+   «Перевести» 38 (рамка 1 px) → −4 */
+.m-tr-close::after,
+.m-tr-go::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+}
+.m-tr-close::after {
+  inset-block: -9px;
+  inset-inline: -10px;
+}
+.m-tr-go::after {
+  inset-block: -4px;
 }

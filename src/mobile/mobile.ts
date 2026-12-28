@@ -89,8 +89,14 @@ root.innerHTML = `
          адрес, выделяется/копируется долгим тапом, звёздочка закладки —
          рядом с адресом, а не среди кнопок первой строки -->
     <div class="m-urlrow" id="mUrlrow">
-      <input id="mOmnibox" type="text" placeholder="Адрес или поиск" data-i18n-placeholder="Адрес или поиск" spellcheck="false"
-        autocomplete="off" enterkeyhint="go" dir="auto" /><!-- dir=auto: адрес — LTR и в арабском UI (RTL-аудит duopulse-138) -->
+      <!-- duopulse-348: обёртка-label — зона касания поля 44 px высотой (само
+           поле рисунком 36 px, padding обёртки наружу отрицательными полями —
+           сетка ряда без изменений): инпут псевдоэлементов не имеет, тап по
+           кромке фокусирует поле. Стиль — .m-omni-hit в mobile.css -->
+      <label class="m-omni-hit">
+        <input id="mOmnibox" type="text" placeholder="Адрес или поиск" data-i18n-placeholder="Адрес или поиск" spellcheck="false"
+          autocomplete="off" enterkeyhint="go" dir="auto" /><!-- dir=auto: адрес — LTR и в арабском UI (RTL-аудит duopulse-138) -->
+      </label>
       <button id="mGo" class="m-go" title="Перейти" data-i18n-title="Перейти" aria-label="Перейти" data-i18n-aria-label="Перейти">
         <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9M9 4.5 12.5 8 9 11.5"/></svg>
       </button>
