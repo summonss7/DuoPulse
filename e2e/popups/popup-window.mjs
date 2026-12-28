@@ -221,7 +221,10 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   // заголовки идентичности запроса (UA-строка и client hints) — диагностика
   // «Chrome снаружи, Edge WebView2 в sec-ch-ua»
-  httpLog.push({ url: u.pathname + u.search, ua: req.headers["user-agent"] ?? null, ch: req.headers["sec-ch-ua"] ?? null });
+  // wv — запрос из webview: Chromium шлёт «Accept-Encoding: gzip, deflate, br,
+  // zstd», ureq самофетча Core — «gzip» (с duopulse-339 client hints у Core те
+  // же, что у вкладки — по ним не отличить)
+  httpLog.push({ url: u.pathname + u.search, ua: req.headers["user-agent"] ?? null, ch: req.headers["sec-ch-ua"] ?? null, wv: /\bbr\b/.test(req.headers["accept-encoding"] ?? "") });
   // duopulse-337: «медленный» документ — новая вкладка полторы секунды стоит
   // без ContentLoading: родовой about:blank отложенного старта успел бы
   // попасть в снимки tabs:updated (проверка 19a)
@@ -886,11 +889,12 @@ try {
     if (slowId) {
       await ui.evalIn(`window.__duopulse.tabs.close({ id: ${JSON.stringify(slowId)} }).then(() => 'ok', () => 'err')`);
     }
-    // Все документы стенда из webview (отличаем от самофетча Core: проба
-    // фавикона favicon.rs ходит ureq с UA Chrome/134 и без client hints —
-    // запросы webview несут sec-ch-ua): стартовая, инкогнито, фоновые вкладки
-    // (target=_blank, window.open без фич), новая вкладка; popup-окна — те же
-    const docs = httpLog.filter((h) => /^\/(opener|popup|slow)\.html/.test(h.url) && h.ch);
+    // Все документы стенда из webview (отличаем от самофетча Core по
+    // Accept-Encoding: с duopulse-339 клиентские подсказки у Core те же, что у
+    // вкладки, а при живой вкладке Core документ не запрашивает вовсе):
+    // стартовая, инкогнито, фоновые вкладки (target=_blank, window.open без
+    // фич), новая вкладка; popup-окна — те же
+    const docs = httpLog.filter((h) => /^\/(opener|popup|slow)\.html/.test(h.url) && h.wv);
     const bad = docs.filter((h) => !chrome(h));
     check(
       `19d. duopulse-337: все запросы документов стенда из webview (${docs.length}) — Chrome-идентичность (UA без Edg/, бренды Google Chrome)`,

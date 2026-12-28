@@ -374,6 +374,33 @@ impl TabManager {
         st.tabs.iter().find(|t| t.id == id).map(|t| t.url.clone())
     }
 
+    /// Живая вкладка хоста (duopulse-339): не инкогнито (хосты инкогнито в
+    /// профиль не попадают), не ленивая и не спящая (документ есть и отвечает
+    /// на ExecuteScript), адрес — того же ключа кэша фавиконов, что `host`
+    /// (хост с портом — favicon::cache_key). None — сайт не открыт: самофетч
+    /// Core ходит как прежде.
+    pub fn live_tab_for_host(&self, host: &str) -> Option<(String, String)> {
+        let st = self.state.lock().ok()?;
+        st.tabs
+            .iter()
+            .find(|t| {
+                !t.incognito
+                    && !t.lazy
+                    && !t.sleeping
+                    && crate::favicon::cache_key(&t.url).as_deref() == Some(host)
+            })
+            .map(|t| (t.id.clone(), t.url.clone()))
+    }
+
+    /// Документ вкладки ещё грузится (duopulse-339: проба по требованию ждёт
+    /// загрузки — у загрузки будет своя).
+    pub fn is_loading(&self, id: &str) -> bool {
+        self.state
+            .lock()
+            .map(|st| st.tabs.iter().any(|t| t.id == id && t.loading))
+            .unwrap_or(false)
+    }
+
     /// Инкогнито-вкладка ли (карточка duopulse-096) — наследование приватности
     /// ссылками «в новом окне» (NewWindowRequested из вкладки-источника).
     pub fn is_incognito(&self, id: &str) -> bool {
@@ -1778,16 +1805,40 @@ impl TabManager {
 /// ERP Ai-Business сменил иконку 16.12, в строке закладок до января стояла
 /// старая — кэш по хосту жил 30 дней, не глядя на страницу. Инкогнито —
 /// без пробы (хосты не попадают в профиль). Решение и сеть — вне UI-нити.
+/// duopulse-339: при живой вкладке сайт видит одного клиента — иконку
+/// качает сама страница, см. [`favicon_probed`].
 fn probe_favicon(app: &AppHandle, tab_id: &str, url: &Url, incognito: bool) {
     if incognito || !matches!(url.scheme(), "http" | "https") || !crate::favicon::probe_due(tab_id)
     {
         return;
     }
+    run_favicon_probe(app, tab_id, url);
+}
+
+/// Проба без троттлинга — по требованию history.favicon при живой вкладке
+/// (duopulse-339): значок ждёт строка закладок, а повода для очередной пробы
+/// (загрузка, смена заголовка) нет. Вызов — из любой нити.
+pub(crate) fn probe_favicon_now(app: &AppHandle, tab_id: &str, url: &Url) {
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    let tab_id = tab_id.to_string();
+    let url = url.clone();
+    let app = app.clone();
+    // with_webview требует главной нити
+    let ui_app = app.clone();
+    let _ = app.run_on_main_thread(move || run_favicon_probe(&ui_app, &tab_id, &url));
+}
+
+/// ExecuteScript PROBE_JS в webview вкладки (из UI-нити); ответ документа —
+/// в [`favicon_probed`].
+fn run_favicon_probe(app: &AppHandle, tab_id: &str, url: &Url) {
     let page_url = url.to_string();
     let Some(wv) = app.get_webview(tab_id) else {
         return;
     };
     let app = app.clone();
+    let probed_tab = tab_id.to_string();
     let _ = wv.with_webview(move |pw| unsafe {
         use webview2_com::ExecuteScriptCompletedHandler;
         let Ok(core) = pw.controller().CoreWebView2() else {
@@ -1797,20 +1848,34 @@ fn probe_favicon(app: &AppHandle, tab_id: &str, url: &Url, incognito: bool) {
         let _ = core.ExecuteScript(
             &windows_core::HSTRING::from(crate::favicon::PROBE_JS),
             &ExecuteScriptCompletedHandler::create(Box::new(move |_hr, res| {
-                // результат — JSON: строка адреса либо null (иконок не объявляет)
-                if let Ok(Some(hint)) = serde_json::from_str::<Option<String>>(&res.to_string()) {
-                    spawn_favicon_hint(&app, &page_url, &hint);
-                }
+                // результат — JSON: строка адреса, null (иконок не объявляет)
+                // либо не JSON (документ умер) — как «подсказки нет»
+                let hint = serde_json::from_str::<Option<String>>(&res.to_string()).ok().flatten();
+                favicon_probed(&app, &probed_tab, &page_url, hint.as_deref());
                 Ok(())
             })),
         );
     });
 }
 
-/// Фоновая часть подсказки фавикона (duopulse-310): сверка источника кэша с
-/// адресом страницы и сеть — вне UI-нити; иконка сменилась — событием в UI.
-fn spawn_favicon_hint(app: &AppHandle, page_url: &str, hint: &str) {
+/// Ответ живой страницы на пробу иконки (duopulse-310/339): `hint` — адрес
+/// `<link rel=icon>` либо None (страница иконок не объявляет). Решение и сеть
+/// — вне UI-нити; иконка сменилась — событием в UI.
+///
+/// duopulse-339 — пока вкладка жива, сайт видит одного клиента: однодоменную
+/// иконку качает САМА страница (fetch с куками профиля и настоящим отпечатком
+/// движка — анти-бот-защите нечего отличить), Core с идентичностью вкладки
+/// (favicon::request_headers) — запасной путь для чужих доменов (CORS не
+/// пускает fetch страницы) и когда страница не смогла (CSP, сеть). Документ
+/// страницы из Core при живой вкладке не запрашивается вовсе. Без подсказки
+/// корневые фолбэки — руками страницы, но только когда значок уже ждут
+/// (`history.favicon`: favicon::want_icon) — иначе каждый сайт без иконки
+/// получал бы по два лишних запроса на каждой загрузке.
+fn favicon_probed(app: &AppHandle, tab_id: &str, page_url: &str, hint: Option<&str>) {
     let Some(host) = crate::favicon::cache_key(page_url) else {
+        return;
+    };
+    let Ok(page) = url::Url::parse(page_url) else {
         return;
     };
     let history = app
@@ -1820,48 +1885,50 @@ fn spawn_favicon_hint(app: &AppHandle, page_url: &str, hint: &str) {
     let cached = history.favicon_entry(&host);
     let view = cached.as_ref().map(|c| (c.data.as_str(), c.src.as_str(), c.age_ms()));
     use crate::favicon::HintAction;
-    if matches!(
-        crate::favicon::hint_action(hint, view),
-        HintAction::Ignore | HintAction::Keep
-    ) {
-        return; // без сети — и без паузы
-    }
-    if !crate::favicon::hint_claim(&host, hint) {
-        return;
+    // фрагмент (#…) адресу иконки не нужен — как в favicon::reconcile
+    let hint = hint
+        .and_then(|h| h.split('#').next())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_string);
+    let action = match hint.as_deref() {
+        Some(h) => match crate::favicon::hint_action(h, view) {
+            HintAction::Ignore | HintAction::Keep => return, // без сети — и без паузы
+            action => action,
+        },
+        None => {
+            // иконок не объявляет: корневые фолбэки — только если значок ждут и в кэше его нет
+            let waits = crate::favicon::want_take(&host)
+                && cached.as_ref().map_or(true, |c| c.data.is_empty());
+            if !waits || !crate::favicon::hint_claim(&host, crate::favicon::ROOTS_HINT) {
+                return;
+            }
+            HintAction::Ignore
+        }
+    };
+    if let Some(h) = hint.as_deref() {
+        if !crate::favicon::hint_claim(&host, h) {
+            return;
+        }
     }
     let socks_port = app
         .try_state::<Option<crate::vpn::router::Router>>()
         .and_then(|r| r.inner().as_ref().map(crate::vpn::router::Router::port));
-    let page_url = page_url.to_string();
-    let hint = hint.to_string();
+    let tab_id = tab_id.to_string();
+    let wv = app.get_webview(&tab_id);
     let app = app.clone();
     std::thread::spawn(move || {
-        let new_icon = match crate::favicon::reconcile(&page_url, &hint, cached.as_ref(), socks_port)
-        {
-            Some(crate::favicon::HintUpdate::Touch) => {
-                let _ = history.favicon_touch(&host);
-                None
-            }
-            Some(crate::favicon::HintUpdate::Icon(icon)) => {
-                let changed = cached.as_ref().map_or(true, |c| c.data != icon.data);
-                let _ = history.favicon_store(&host, &icon);
-                changed.then_some(icon.data)
-            }
-            // иконки не было — негатив не новость: строка и так рисует бейдж
-            Some(crate::favicon::HintUpdate::Fetched(f)) => match f.icon {
-                Some(icon) => {
-                    let changed = cached.as_ref().map_or(true, |c| c.data != icon.data);
-                    let _ = history.favicon_store(&host, &icon);
-                    changed.then_some(icon.data)
-                }
-                None => {
-                    let _ = history.favicon_put_fetched(&host, None, f.responded);
-                    None
-                }
-            },
-            None => None,
-        };
-        if let Some(icon) = new_icon {
+        let update = favicon_live_update(
+            wv.as_ref(),
+            &tab_id,
+            &page,
+            &host,
+            hint.as_deref(),
+            action,
+            cached.as_ref(),
+            socks_port,
+        );
+        if let Some(icon) = apply_favicon_update(&history, &host, cached.as_ref(), update) {
             let _ = emit::<crate::bridge::HistoryFaviconChangedEvent>(
                 &app,
                 &crate::bridge::HistoryFaviconChanged {
@@ -1871,6 +1938,208 @@ fn spawn_favicon_hint(app: &AppHandle, page_url: &str, hint: &str) {
             );
         }
     });
+}
+
+/// Сеть живой вкладки по подсказке (фоновая нить, duopulse-339) — чем обновить
+/// кэш: None — менять нечего (сеть молчит, бот-блок). `wv` — webview вкладки
+/// (None — закрылась между пробой и нитью: остаётся Core).
+fn favicon_live_update(
+    wv: Option<&tauri::Webview>,
+    tab_id: &str,
+    page: &url::Url,
+    host: &str,
+    hint: Option<&str>,
+    action: crate::favicon::HintAction,
+    cached: Option<&crate::history::FaviconEntry>,
+    socks_port: Option<u16>,
+) -> Option<crate::favicon::HintUpdate> {
+    use crate::favicon::{Candidate, HintAction, HintUpdate};
+    let Some(hint) = hint else {
+        let fetched = fetch_roots_live(wv, tab_id, page, socks_port);
+        if fetched.responded {
+            // сайт ответил (значок либо честное «нет») — корни не долбим
+            crate::favicon::hint_note_blocked(host, crate::favicon::ROOTS_HINT);
+        }
+        return Some(HintUpdate::Fetched(fetched));
+    };
+    let reload = action == HintAction::Revalidate;
+    // однодоменная — руками страницы (инлайн data: — без сети)
+    let page_side = wv.filter(|_| {
+        !hint.starts_with("data:image/") && crate::favicon::same_origin(hint, page.as_str())
+    });
+    if !reload {
+        // новая иконка: куки и отпечаток движка страницы — анти-бот-защите
+        // нечего отличить; Core не понадобится
+        if let Some(wv) = page_side {
+            match fetch_by_page(wv, tab_id, hint, false).ok() {
+                Some(Ok(icon)) => return Some(HintUpdate::Icon(icon)),
+                // сайт ответил странице не иконкой (бот-блок и с куками, 404) —
+                // Core не поможет
+                Some(Err(true)) => {
+                    crate::favicon::hint_note_blocked(host, hint);
+                    return None;
+                }
+                // страница не смогла (CSP, сеть, таймаут, вкладка ушла) — Core ниже
+                _ => {}
+            }
+        }
+    }
+    // Core с идентичностью вкладки: чужой домен (CORS не пускает fetch
+    // страницы), недоступная страница и перепроверка того же адреса —
+    // условный GET с валидаторами прошлого ответа (304 — только время)
+    let Some((agent, base)) = crate::favicon::agent_for(page.as_str(), socks_port) else {
+        return None;
+    };
+    let (etag, lm) = if reload {
+        cached.map(|c| (c.etag.as_str(), c.lm.as_str())).unwrap_or(("", ""))
+    } else {
+        ("", "")
+    };
+    match crate::favicon::download_for(&agent, hint, etag, lm, Some(&base)) {
+        Candidate::Icon(icon) => Some(HintUpdate::Icon(icon)),
+        Candidate::NotModified => Some(HintUpdate::Touch),
+        Candidate::Miss => {
+            // сайт ответил не иконкой (бот-блок): по этому адресу — не раньше 6 ч
+            crate::favicon::hint_note_blocked(host, hint);
+            if reload {
+                // перепроверку заблокированного адреса делает сама страница
+                // (cache: reload, мимо HTTP-кэша): те же байты — только время
+                return match page_side.and_then(|wv| fetch_by_page(wv, tab_id, hint, true).ok()) {
+                    Some(Ok(icon)) => Some(if cached.is_some_and(|c| c.data == icon.data) {
+                        HintUpdate::Touch
+                    } else {
+                        HintUpdate::Icon(icon)
+                    }),
+                    _ => None,
+                };
+            }
+            // иконки в кэше не было — корневые фолбэки руками страницы
+            if cached.map_or(true, |c| c.data.is_empty()) {
+                Some(HintUpdate::Fetched(fetch_roots_live(wv, tab_id, page, socks_port)))
+            } else {
+                None
+            }
+        }
+        Candidate::Unreached => None,
+    }
+}
+
+/// Иконку руками страницы (duopulse-339): Err — webview не исполнил скрипт
+/// (вкладка закрылась/ушла); Ok(Err) — см. favicon::page_expect.
+fn fetch_by_page(
+    wv: &tauri::Webview,
+    tab_id: &str,
+    href: &str,
+    reload: bool,
+) -> Result<Result<crate::favicon::Icon, bool>, ()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let key = format!("{tab_id}\n{href}");
+    crate::favicon::page_expect(&key, tx);
+    if wv.eval(&crate::favicon::page_fetch_js(href, reload, crate::popup::IPC_ENDPOINT)).is_err() {
+        crate::favicon::page_forget(&key);
+        return Err(());
+    }
+    let reply = rx.recv_timeout(crate::favicon::PAGE_FETCH_TIMEOUT);
+    crate::favicon::page_forget(&key);
+    // таймаут — страница не смогла, не бот-блок
+    Ok(reply.unwrap_or(Err(false)))
+}
+
+/// Корневые фолбэки при живой вкладке (duopulse-339): /favicon.ico и
+/// /apple-touch-icon.png своей страницы качает она сама (куки), чужой домен
+/// (apex, duopulse-268) и недоступная страница — Core с идентичностью вкладки.
+fn fetch_roots_live(
+    wv: Option<&tauri::Webview>,
+    tab_id: &str,
+    page: &url::Url,
+    socks_port: Option<u16>,
+) -> crate::favicon::FetchedIcon {
+    use crate::favicon::{Candidate, FetchedIcon};
+    let mut responded = false;
+    let agent = crate::favicon::agent_for(page.as_str(), socks_port).map(|(a, _)| a);
+    for link in crate::favicon::root_links(page) {
+        let page_got = wv
+            .filter(|_| crate::favicon::same_origin(&link, page.as_str()))
+            .and_then(|wv| fetch_by_page(wv, tab_id, &link, false).ok());
+        match page_got {
+            Some(Ok(icon)) => return FetchedIcon { icon: Some(icon), responded: true },
+            // сайт ответил странице не иконкой (404) — Core тоже не даст
+            Some(Err(true)) => {
+                responded = true;
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(agent) = &agent {
+            match crate::favicon::download_for(agent, &link, "", "", Some(page)) {
+                Candidate::Icon(icon) => return FetchedIcon { icon: Some(icon), responded: true },
+                Candidate::Miss => responded = true,
+                _ => {}
+            }
+        }
+    }
+    FetchedIcon { icon: None, responded }
+}
+
+/// Записать исход сверки с живой страницей в кэш (duopulse-310): Some(data) —
+/// значок сменился, строка закладок и таб-бар ждут события.
+fn apply_favicon_update(
+    history: &crate::history::HistoryStore,
+    host: &str,
+    cached: Option<&crate::history::FaviconEntry>,
+    update: Option<crate::favicon::HintUpdate>,
+) -> Option<String> {
+    use crate::favicon::HintUpdate;
+    let store = |icon: &crate::favicon::Icon| {
+        let changed = cached.map_or(true, |c| c.data != icon.data);
+        let _ = history.favicon_store(host, icon);
+        changed.then(|| icon.data.clone())
+    };
+    match update {
+        Some(HintUpdate::Touch) => {
+            let _ = history.favicon_touch(host);
+            None
+        }
+        Some(HintUpdate::Icon(icon)) => store(&icon),
+        // иконки не было — негатив не новость: строка и так рисует бейдж
+        Some(HintUpdate::Fetched(f)) => match f.icon {
+            Some(icon) => store(&icon),
+            None => {
+                // поздний негатив не затирает значок, который принесла другая
+                // попытка (корневые фолбэки и подсказка идут разными нитями)
+                if history.favicon_entry(host).map_or(true, |c| c.data.is_empty()) {
+                    let _ = history.favicon_put_fetched(host, None, f.responded);
+                }
+                None
+            }
+        },
+        None => None,
+    }
+}
+
+/// Сообщение «favicon-payload» (duopulse-339: POST на адрес-маркер через
+/// перехватчик запросов) — страница вернула иконку,
+/// которую Core попросил её скачать. Доверие как подсказке `<link rel=icon>`:
+/// адрес обязан быть однодоменным с САМОЙ вкладкой (адрес вкладки — по данным
+/// TabManager, не поле сообщения: init-скрипты и ExecuteScript живут в главном
+/// мире страницы, любой её скрипт может прислать такое сообщение); инкогнито —
+/// мимо. Ответ получает только ждущая нить (favicon::page_resolve): чужое
+/// сообщение ничего не даёт — в кэш пишет она, ключом хоста своей вкладки.
+pub(crate) fn favicon_page_payload(app: &AppHandle, tab_id: &str, msg: &serde_json::Value) {
+    let manager = app.state::<TabManager>();
+    if manager.is_incognito(tab_id) {
+        return;
+    }
+    let Some(href) = msg["href"].as_str() else {
+        return;
+    };
+    let Some(page_url) = manager.url_of(tab_id) else {
+        return;
+    };
+    if !crate::favicon::same_origin(href, &page_url) {
+        return;
+    }
+    let _ = crate::favicon::page_resolve(&format!("{tab_id}\n{href}"), crate::favicon::payload_icon(msg));
 }
 
 /// Текущее время, unix-ms (метка сохранения сессии, отсчёт простоя вкладок).

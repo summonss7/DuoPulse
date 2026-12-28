@@ -464,7 +464,7 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   ИНКОГНИТО-среде (duopulse-324: проверка 14 ужесточена до «чужое
   хранилище» — вкладка инкогнито пишет свой ключ, popup видит его, общий
   профиль — нет); родной `window.close()` мимо шима ловит страховка
-  WindowCloseRequested; консоль без ошибок. duopulse-325 (+3, 8a–8c): JS-навигатор согласован с проводом — brands вкладки и popup без «WebView2» и равны брендам sec-ch-ua запроса документа popup и fetch-подресурсов обоих (до правки: JS «Microsoft Edge WebView2», подресурсы — с брендами WebView2 при Chrome-брендах у документа), getHighEntropyValues/поверхность (instanceof, toString-тег, пустые свои свойства, геттер и метод «native code», геттер на прототипе — navigator без своих свойств); бренды worker'а вкладки — справочно в extra 8c (init-скрипты в worker'ах не исполняются, вызов Emulation без прикреплённой сессии DevTools до них не доходит — известная граница); A/B DUOPULSE_CHROME_IDENTITY=0 — 8a–8c краснеют. duopulse-326 (+3, 18a–18c): канал контентного бандла popup → Core — WebView2 после put_NewWindow не подключает ПЕРВОМУ настоящему документу окна chrome.webview.postMessage → WebMessageReceived (сообщения не получает никто: ни Core, ни opener; Core → страница и следующие документы работают; отмена первого перехода с повтором, toggle IsWebMessageEnabled и поздняя регистрация обработчика НЕ лечат — замер пробником); фикс — init-скрипт content/popup-ipc-shim.js первым в popup: сообщения бандла (JSON с полем duopulse) уходят POST на адрес-маркер popup::IPC_ENDPOINT (хост .invalid — без перехвата наружу уходит только DNS-вопрос), Core перехватывает запрос в install_request_blocker и передаёт handle_content_message (общий с WebMessageReceived вкладок); страница popup'а зовёт m0-badge и cosmetic тем же postMessage, что бандл, инкогнито-popup — вторым отчётом страницы заголовком вкладки. A/B DUOPULSE_POPUP_IPC=0 — 18a–18c краснеют. duopulse-337 (+5, 19–19d): первый запрос ВКЛАДКИ — Chrome-идентичность: вкладка с адресом сайта создавалась сразу с адресом, навигация обгоняла обработчики Core (with_webview — сообщение в главный поток) и первый запрос уходил с UA с Edg/ и брендами WebView2; теперь webview рождается на about:blank и уходит на адрес из замыкания ПОСЛЕ обработчиков (инкогнито с адресом, ленивые, фоновые, app-окна), родовой about:blank запись вкладки не трогает. Проверки по httpLog (первый запрос /opener.html стартовой ленивой вкладки — путь materialize; инкогнито-вкладки с адресом; все документы стенда из webview — отличаем от самофетча Core пробы фавикона: ureq Chrome/134 без client hints) и по снимкам tabs:updated «медленной» (/slow.html) новой вкладки — about:blank не мелькает в баре. A/B DUOPULSE_DEFERRED_START=0 — 19/19b/19d краснеют. ГРАБЛИ: закрытое окно роняет его
+  WindowCloseRequested; консоль без ошибок. duopulse-325 (+3, 8a–8c): JS-навигатор согласован с проводом — brands вкладки и popup без «WebView2» и равны брендам sec-ch-ua запроса документа popup и fetch-подресурсов обоих (до правки: JS «Microsoft Edge WebView2», подресурсы — с брендами WebView2 при Chrome-брендах у документа), getHighEntropyValues/поверхность (instanceof, toString-тег, пустые свои свойства, геттер и метод «native code», геттер на прототипе — navigator без своих свойств); бренды worker'а вкладки — справочно в extra 8c (init-скрипты в worker'ах не исполняются, вызов Emulation без прикреплённой сессии DevTools до них не доходит — известная граница); A/B DUOPULSE_CHROME_IDENTITY=0 — 8a–8c краснеют. duopulse-326 (+3, 18a–18c): канал контентного бандла popup → Core — WebView2 после put_NewWindow не подключает ПЕРВОМУ настоящему документу окна chrome.webview.postMessage → WebMessageReceived (сообщения не получает никто: ни Core, ни opener; Core → страница и следующие документы работают; отмена первого перехода с повтором, toggle IsWebMessageEnabled и поздняя регистрация обработчика НЕ лечат — замер пробником); фикс — init-скрипт content/popup-ipc-shim.js первым в popup: сообщения бандла (JSON с полем duopulse) уходят POST на адрес-маркер popup::IPC_ENDPOINT (хост .invalid — без перехвата наружу уходит только DNS-вопрос), Core перехватывает запрос в install_request_blocker и передаёт handle_content_message (общий с WebMessageReceived вкладок); страница popup'а зовёт m0-badge и cosmetic тем же postMessage, что бандл, инкогнито-popup — вторым отчётом страницы заголовком вкладки. A/B DUOPULSE_POPUP_IPC=0 — 18a–18c краснеют. duopulse-337 (+5, 19–19d): первый запрос ВКЛАДКИ — Chrome-идентичность: вкладка с адресом сайта создавалась сразу с адресом, навигация обгоняла обработчики Core (with_webview — сообщение в главный поток) и первый запрос уходил с UA с Edg/ и брендами WebView2; теперь webview рождается на about:blank и уходит на адрес из замыкания ПОСЛЕ обработчиков (инкогнито с адресом, ленивые, фоновые, app-окна), родовой about:blank запись вкладки не трогает. Проверки по httpLog (первый запрос /opener.html стартовой ленивой вкладки — путь materialize; инкогнито-вкладки с адресом; все документы стенда из webview — отличаем от самофетча Core не по client hints (с duopulse-339 они у Core те же, что у вкладки), а по Accept-Encoding: вебвью — «gzip, deflate, br, zstd», ureq — «gzip»; при живой вкладке Core документ не запрашивает вовсе) и по снимкам tabs:updated «медленной» (/slow.html) новой вкладки — about:blank не мелькает в баре. A/B DUOPULSE_DEFERRED_START=0 — 19/19b/19d краснеют. ГРАБЛИ: закрытое окно роняет его
   CDP-сокет — соединение popup держать до конца фазы; закрывать вкладку по
   адресу (URL до « | »), а не по заголовку — заголовок с «popup.html» был у
   самой открывшей вкладки; фаза инкогнито читает отчёт заголовком вкладки
@@ -1045,6 +1045,41 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   (vite.kill()/npm-shell оставляет сироту на 5173 — грабли карточки 239,
   app.kill() — webview2-держатели файлов, EPERM на rmSync профиля).
 
+- `e2e/favicon/identity-smoke.mjs` — стенд ИДЕНТИЧНОСТИ САМОФЕТЧА ИКОНКИ И ЖИВОЙ
+  ВКЛАДКИ (карточка duopulse-339, находка duopulse-337: Core ходил на сайт
+  «вторым клиентом» — константа Chrome/134 без client hints, кук профиля и
+  Accept-Language; для анти-бот-защиты — бот). Фикс: при живой не-инкогнито
+  вкладке хоста history.favicon документ из Core не запрашивает (будит пробу
+  вкладки — TabManager::live_tab_for_host), однодоменную иконку и корневые
+  фолбэки качает САМА страница (fetch с куками; ответ — POST с телом JSON на
+  адрес-маркер popup::IPC_ENDPOINT через перехватчик запросов, оркестрация
+  tabs::favicon_probed — WebMessage не годится: попадает в IPC-парсер Tauri и
+  шумит ошибкой в консоли страницы), прочие запросы Core — с идентичностью
+  вкладки (favicon::request_headers: UA без Edg/ и sec-ch-ua из
+  apply_chrome_identity, Accept-Language из CDP
+  Network.requestWillBeSentExtraInfo — в WebResourceRequested его ещё нет;
+  Accept/Sec-Fetch/Referer как у Chrome), бот-блок подсказки — повтор раз в 6 ч
+  (favicon::HintGate). debug-exe + vite + CDP (порт 9273) + локальный HTTP-город
+  (порты 8971–8982, каждый — отдельный «сайт»: ключ кэша фавиконов — хост с
+  портом; журналы запросов с заголовками), трасса запросов Core — stderr
+  процесса (DUOPULSE_FAVICON_LOG=1). 27 проверок: значок открытой вкладки добыт
+  без Core; без вкладки Core ходит с идентичностью вебвью (UA, sec-ch-ua,
+  Accept-Language, Sec-Fetch, Referer; константы Chrome/134 нет); защищённый
+  сайт (кука иначе 403) — ни одного 403, Core не ходил; негатив-кэш бот-блока
+  лечится открытой вкладкой; history.favicon при живой вкладке без <link
+  rel=icon> — корневую иконку качает страница; кросс-доменная иконка — Core с
+  идентичностью; бот-блок — один запрос и повтор не раньше 6 ч (пауза 60 с в
+  стенде, ~2,5 мин); инкогнито-вкладка — не «живая». A/B: exe до правки — 8/27.
+  DUOPULSE_339_LIVE=1 — фаза chat.deepseek.com (AWS WAF; справочно, в код
+  выхода не входит): Core документ не запрашивал, значок получен. ГРАБЛИ: сам
+  WebView2 грузит <link rel=icon> и /favicon.ico документа (dest=image) —
+  запросы считать только по Core; клиентские подсказки у вебвю есть и на
+  127.0.0.1/localhost (loopback — доверенный контекст), правило Core —
+  favicon::secure_context; WebView2 шлёт Sec-Fetch-Site: same-site тому же IP
+  с другим портом; Core не узнает Accept-Language вебвю из перехватчика
+  запросов; перепроверка той же иконки — условный GET Core (контракт стенда
+  fav-refresh: If-None-Match → 304), страница — только при бот-блоке. Результат
+  — e2e/favicon/identity-smoke-last-run.json (gitignore, рантайм-артефакт).
 - `e2e/favicon/fav-refresh.mjs` — стенд ОБНОВЛЕНИЯ ИКОНКИ САЙТА В КЭШЕ Core
   (карточка duopulse-310, жалоба «в проекте Айбизнес поменяли иконку — она
   никак не обновится в браузере»; диагноз: значки вкладок и строки закладок

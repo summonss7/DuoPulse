@@ -2319,11 +2319,23 @@ async fn history_favicon(
     let Some(host) = crate::favicon::cache_key(&params.url) else {
         return Ok(HistoryFaviconResult { icon: None });
     };
-    // негатив-кэш — тоже ответ: не фетчим сайты без иконки на каждом рендере
+    // duopulse-339: хост открыт в живой не-инкогнито вкладке — Core на сайт не
+    // ходит вовсе (документ из Core — второй «клиент» без кук профиля, для
+    // анти-бот-защиты бот): проба вкладки будит добычу иконки руками самой
+    // страницы, значок придёт событием history:favicon_changed (UI слушает).
+    // Так же при негативе: страница с куками берёт то, что Core без кук не дали.
+    let live = app.state::<crate::tabs::TabManager>().live_tab_for_host(&host);
     if let Some(cached) = history.favicon_get(&host) {
+        if cached.is_empty() {
+            wake_live_tab(&app, &host, &live);
+        }
         return Ok(HistoryFaviconResult {
             icon: (!cached.is_empty()).then_some(cached),
         });
+    }
+    if live.is_some() {
+        wake_live_tab(&app, &host, &live);
+        return Ok(HistoryFaviconResult { icon: None });
     }
     let socks_port = app
         .try_state::<Option<crate::vpn::router::Router>>()
@@ -2346,6 +2358,24 @@ async fn history_favicon(
     }
     let icon = fetched.icon.map(|i| i.data);
     Ok(HistoryFaviconResult { icon })
+}
+
+/// Проба живой вкладки по требованию history.favicon (duopulse-339): не чаще
+/// раза в WANT_PROBE_INTERVAL на хост — строка переспрашивает, пока значка нет.
+fn wake_live_tab(app: &AppHandle, host: &str, live: &Option<(String, String)>) {
+    if !crate::favicon::want_icon(host) {
+        return;
+    }
+    if let Some((tab_id, url)) = live {
+        // документ ещё грузится: у загрузки будет своя проба — она и снимет
+        // ожидание (иначе корневые фолбэки гнались бы по незагруженному документу)
+        if app.state::<crate::tabs::TabManager>().is_loading(tab_id) {
+            return;
+        }
+        if let Ok(page) = url::Url::parse(url) {
+            crate::tabs::probe_favicon_now(app, tab_id, &page);
+        }
+    }
 }
 
 // --- карточка duopulse-058: группы избранного --------------------------------

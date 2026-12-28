@@ -1161,6 +1161,12 @@ unsafe fn handle_content_message(
             app.state::<tabs::TabManager>()
                 .on_media(&app, &tab_id, playing);
         }
+    } else if parsed["duopulse"] == "favicon-payload" {
+        // Иконка руками самой страницы (duopulse-339): fetch в контексте
+        // вкладки прошёл с куками профиля, страница вернула байты. Приём и
+        // проверки (однодоменность с САМОЙ вкладкой, не инкогнито, лимит,
+        // магия байтов) — tabs::favicon_page_payload.
+        tabs::favicon_page_payload(&app, &tab_id, &parsed);
     } else if parsed["duopulse"] == "ad-learn" {
         // Самообучение адблока (duopulse-314): преролл-детектор
         // контент-бандла (content/ad-learn.ts) докладывает хосты
@@ -1941,9 +1947,6 @@ pub(crate) unsafe fn apply_chrome_identity(
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
     use windows_core::{HSTRING, Interface, PWSTR};
 
-    if !chrome_identity_enabled() {
-        return None;
-    }
     let Ok(settings) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) else {
         return None;
     };
@@ -1955,6 +1958,19 @@ pub(crate) unsafe fn apply_chrome_identity(
     let Some((cleaned, major, full)) = chrome_identity_from_ua(&ua) else {
         return None;
     };
+    if !chrome_identity_enabled() {
+        // Выключатель стендов (A/B): вкладка остаётся с родней идентичностью
+        // WebView2 — самофетч Core ходит с ней же (duopulse-339): UA как есть,
+        // бренды движка без подмены (порядок приблизительный — только для A/B).
+        crate::favicon::note_tab_identity(
+            &ua,
+            &format!(
+                "\"Microsoft Edge WebView2\";v=\"{major}\", \"Chromium\";v=\"{major}\", \"Not.A/Brand\";v=\"{}\"",
+                CHROME_IDENTITY_GREASE.1
+            ),
+        );
+        return None;
+    }
     if cleaned != ua && settings.SetUserAgent(&HSTRING::from(cleaned.as_str())).is_err() {
         return None;
     }
@@ -1966,6 +1982,10 @@ pub(crate) unsafe fn apply_chrome_identity(
     // согласует init-скрипт content/chrome-identity.js.
     let metadata = chrome_identity_metadata(&major, &full);
     let headers = std::sync::Arc::new(ChromeIdentityHeaders::from_metadata(&metadata));
+    // duopulse-339: самофетч Core (иконки сайтов, инструменты загрузчика) ходит
+    // с той же идентичностью — UA без Edg/ и брендовые подсказки отсюда,
+    // единый источник для webview и Core.
+    crate::favicon::note_tab_identity(&cleaned, &headers.sec_ch_ua);
     let params = serde_json::json!({ "userAgent": cleaned, "userAgentMetadata": metadata });
     call_set_user_agent_override(core, &params.to_string());
     Some(headers)
@@ -2087,6 +2107,72 @@ unsafe fn apply_chrome_identity_headers(
     }
 }
 
+/// Accept-Language вебвью (duopulse-339): в WebResourceRequested этого
+/// заголовка ещё нет — его добавляет сетевой стек движка уже после
+/// перехватчика (замер стенда e2e/favicon/identity-smoke: пусто). Смотрим
+/// настоящий запрос изнутри: на webview, созданном до первой записи,
+/// включается CDP-домен Network, первый `Network.requestWillBeSentExtraInfo`
+/// приносит заголовки «как на проводе» — записываем (favicon ::
+/// note_tab_accept_language) и домен гасим. Список языков у всех webview среды
+/// один — хватает одного взгляда.
+#[cfg(windows)]
+unsafe fn install_accept_language_probe(core: &ICoreWebView2) {
+    use windows_core::{HSTRING, PWSTR};
+
+    if !crate::favicon::identity().accept_language.is_empty() {
+        return;
+    }
+    let Ok(receiver) = core
+        .GetDevToolsProtocolEventReceiver(&HSTRING::from("Network.requestWillBeSentExtraInfo"))
+    else {
+        return;
+    };
+    let mut token: i64 = 0;
+    if receiver
+        .add_DevToolsProtocolEventReceived(
+            &webview2_com::DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
+                let lang = args
+                    .and_then(|a| {
+                        let mut json = PWSTR::null();
+                        a.ParameterObjectAsJson(&mut json).ok().map(|()| json)
+                    })
+                    .map(|json| webview2_com::CoTaskMemPWSTR::from(json).to_string())
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+                    .and_then(|v| {
+                        v["headers"]["Accept-Language"]
+                            .as_str()
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                if lang.is_empty() {
+                    return Ok(());
+                }
+                crate::favicon::note_tab_accept_language(&lang);
+                // одного взгляда достаточно — домен гасим
+                if let Some(core) = sender.as_ref() {
+                    let _ = core.CallDevToolsProtocolMethod(
+                        &HSTRING::from("Network.disable"),
+                        &HSTRING::from("{}"),
+                        &webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                            |_, _| Ok(()),
+                        )),
+                    );
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let _ = core.CallDevToolsProtocolMethod(
+        &HSTRING::from("Network.enable"),
+        &HSTRING::from("{}"),
+        &webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+    );
+}
+
 /// Emulation.setUserAgentOverride (UA + метаданные одним пакетом).
 #[cfg(windows)]
 unsafe fn call_set_user_agent_override(core: &ICoreWebView2, params: &str) {
@@ -2136,6 +2222,7 @@ pub(crate) unsafe fn install_content_handlers(
     install_request_blocker(&core, &env, app, tab_id, identity);
     install_frame_scriptlets(&core, app);
     install_content_messaging(&core, app, tab_id);
+    install_accept_language_probe(&core);
     translate_menu::install_translate_menu(&core, &env, app);
     auth::install_basic_auth_handler(&core, app, tab_id);
     install_cosmetic_prewarm(&core, app, tab_id);
@@ -3524,5 +3611,29 @@ mod tests {
         );
         assert_eq!(cd_filename("inline"), None);
         assert_eq!(cd_filename("attachment; filename=\"\""), None);
+    }
+
+    /// duopulse-339: брендовые подсказки самофетча иконок — та же строка, что
+    /// у запросов вкладки (chrome_identity_metadata): один источник, без
+    /// своего формата в favicon.rs.
+    #[test]
+    fn favicon_identity_shares_tab_source() {
+        let md = chrome_identity_metadata("159", "159.0.0.0");
+        let tab = super::ChromeIdentityHeaders::from_metadata(&md).sec_ch_ua;
+        let h = crate::favicon::request_headers(
+            crate::favicon::Kind::Document,
+            None,
+            "https://example.com/",
+            &crate::favicon::Identity {
+                ua: "Mozilla/5.0 Chrome/159.0.0.0".to_string(),
+                sec_ch_ua: tab.clone(),
+                accept_language: String::new(),
+            },
+        );
+        assert_eq!(
+            h.iter().find(|(k, _)| *k == "sec-ch-ua").map(|(_, v)| v.as_str()),
+            Some(tab.as_str())
+        );
+        assert!(tab.contains("\"Google Chrome\";v=\"159\"") && !tab.contains("WebView2"));
     }
 }

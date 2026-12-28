@@ -131,6 +131,7 @@ e2e/bookmarks/star-panel-last-run.json
 # Рантайм-артефакт стенда сортировки закладок (e2e/bookmarks/bm-sort.mjs, duopulse-331)
 e2e/bookmarks/bm-sort-last-run.json
 e2e/favicon/fav-refresh-last-run.json
+e2e/favicon/identity-smoke-last-run.json
 
 # Рантайм-артефакт стенда синка вложенности групп (e2e/bookmarks/sync-nesting.mjs, duopulse-258)
 e2e/bookmarks/sync-nesting-last-run.json

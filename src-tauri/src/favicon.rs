@@ -27,15 +27,243 @@
 //!
 //! Сеть — тем же путём, что и вебвью: через локальный SOCKS5-роутер
 //! приложения, когда он поднят (прокси/VPN), иначе напрямую.
+//!
+//! duopulse-339 — идентичность и живая вкладка. Прежний самофетч ходил на сайт
+//! «вторым клиентом»: константа Chrome/134 без client hints, без кук и языков
+//! профиля — для анти-бот-защиты второй клиент с того же IP (chat.deepseek.com
+//! отвечал челленджем 202 на любой заголовок — защита смотрит отпечаток
+//! TLS-клиента). Теперь:
+//! - пока хост открыт в живой не-инкогнито вкладке, Core документ не
+//!   запрашивает: `history.favicon` будит пробу вкладки, однодоменную иконку
+//!   (и корневые фолбэки) качает САМА страница (fetch с куками, настоящий
+//!   отпечаток движка; ответ — POST на адрес-маркер «favicon-payload»,
+//!   оркестрация —
+//!   tabs::favicon_probed);
+//! - оставшиеся запросы Core (закладки без вкладки, кросс-доменные иконки,
+//!   манифест) идут с идентичностью вкладки ([`request_headers`]): UA без
+//!   Edg/ и sec-ch-ua из того же источника, что Chrome-идентичность webview
+//!   (main.rs `apply_chrome_identity` → [`note_tab_identity`]),
+//!   Accept-Language — с настоящего запроса вебвью «как на проводе»
+//!   (CDP Network.requestWillBeSentExtraInfo → [`note_tab_accept_language`]);
+//! - бот-блок подсказки (сайт ответил, иконки не дал) — повтор не раньше 6 ч
+//!   ([`hint_note_blocked`]), а не каждую минуту.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-/// Браузерный UA (как у самофетча ASR): сайт отдаёт честную голову, а не
-/// заглушку для ботов.
+/// Дежурный UA (как у самофетча ASR): сайт отдаёт честную голову, а не
+/// заглушку для ботов. duopulse-339: только запасной — пока ни один webview не
+/// записал идентичность вкладки ([`Identity`]; на десктопе раньше первого
+/// webview запросов не бывает) и в мобильной либе (паритет — отдельная
+/// карточка).
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                   (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+
+/// Идентичность вкладки для самофетча (duopulse-339). `ua` — UA рантайма без
+/// токенов «Edg/», `sec_ch_ua` — брендовые подсказки Chrome-идентичности (та
+/// же строка, что у запросов вкладки), `accept_language` — с настоящего
+/// запроса документа вебвью. Пустые поля — ещё не записаны: запрос уйдёт с
+/// дежурной константой и без подсказок, как раньше.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub ua: String,
+    pub sec_ch_ua: String,
+    pub accept_language: String,
+}
+
+static IDENTITY: std::sync::OnceLock<std::sync::RwLock<Identity>> = std::sync::OnceLock::new();
+
+fn identity_store() -> &'static std::sync::RwLock<Identity> {
+    IDENTITY.get_or_init(Default::default)
+}
+
+/// Записать UA и брендовые подсказки вкладки — зовёт main.rs
+/// `apply_chrome_identity` для каждого webview: тот же источник, что
+/// Chrome-идентичность запросов вкладки (UA без Edg/ и sec-ch-ua из
+/// chrome_identity_metadata). Пустой UA не записываем.
+#[allow(dead_code)]
+pub(crate) fn note_tab_identity(ua: &str, sec_ch_ua: &str) {
+    if ua.is_empty() {
+        return;
+    }
+    if let Ok(mut id) = identity_store().write() {
+        if id.ua != ua || id.sec_ch_ua != sec_ch_ua {
+            id.ua = ua.to_string();
+            id.sec_ch_ua = sec_ch_ua.to_string();
+        }
+    }
+}
+
+/// Записать Accept-Language вебвью — с настоящего запроса «как на проводе»
+/// (main.rs `install_accept_language_probe`: CDP
+/// Network.requestWillBeSentExtraInfo): список языков у всех webview среды
+/// один, узнать его иначе нельзя (в WebResourceRequested заголовка ещё нет).
+#[allow(dead_code)]
+pub(crate) fn note_tab_accept_language(lang: &str) {
+    if lang.is_empty() {
+        return;
+    }
+    if let Ok(mut id) = identity_store().write() {
+        if id.accept_language != lang {
+            id.accept_language = lang.to_string();
+        }
+    }
+}
+
+/// Текущая идентичность самофетча: вкладки либо дежурная константа.
+pub(crate) fn identity() -> Identity {
+    let mut id = identity_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if id.ua.is_empty() {
+        id.ua = UA.to_string();
+    }
+    id
+}
+
+/// Род запроса самофетча — задаёт Accept и Sec-Fetch-заголовки, как их
+/// собирает Chrome для того же ресурса (duopulse-339).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Документ страницы (как по адресу из строки: без инициатора).
+    Document,
+    /// PWA-манифест страницы.
+    Manifest,
+    /// Иконка, объявленная страницей или корневая.
+    Icon,
+}
+
+/// Заголовки запроса самофетча с идентичностью `id`: UA, брендовые подсказки
+/// и Accept-Language — как у вкладки; Accept, Sec-Fetch-* и Referer — как у
+/// Chrome для ресурса того же рода. `page` — страница, для которой значок:
+/// Referer по strict-origin-when-cross-origin (чужому домену — только origin),
+/// документ — без Referer. Подсказки — в доверенном контексте
+/// ([`secure_context`]) и когда идентичность записана.
+pub(crate) fn request_headers(
+    kind: Kind,
+    page: Option<&url::Url>,
+    target: &str,
+    id: &Identity,
+) -> Vec<(&'static str, String)> {
+    const DOC: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,\
+         image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+    const MANIFEST: &str = "application/manifest+json,*/*;q=0.8";
+    const IMAGE: &str = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+    let target_url = url::Url::parse(target).ok();
+    let relation = match (&target_url, page) {
+        (Some(t), Some(p)) => {
+            if t.origin() == p.origin() {
+                "same-origin"
+            } else if same_site(t, p) {
+                "same-site"
+            } else {
+                "cross-site"
+            }
+        }
+        _ => "cross-site",
+    };
+    let same_origin = relation == "same-origin";
+    let (accept, dest, mode) = match kind {
+        Kind::Document => (DOC, "document", "navigate"),
+        Kind::Manifest => (MANIFEST, "manifest", "cors"),
+        Kind::Icon => (IMAGE, "image", "no-cors"),
+    };
+    // документ — как навигация из строки (без инициатора); прочее — по связи со страницей
+    let site = if kind == Kind::Document { "none" } else { relation };
+    let mut h: Vec<(&'static str, String)> = vec![
+        (
+            "User-Agent",
+            if id.ua.is_empty() { UA.to_string() } else { id.ua.clone() },
+        ),
+        ("Accept", accept.to_string()),
+    ];
+    if !id.sec_ch_ua.is_empty() && target_url.as_ref().is_some_and(secure_context) {
+        h.push(("sec-ch-ua", id.sec_ch_ua.clone()));
+        h.push(("sec-ch-ua-mobile", "?0".to_string()));
+        h.push(("sec-ch-ua-platform", "\"Windows\"".to_string()));
+    }
+    if !id.accept_language.is_empty() {
+        h.push(("Accept-Language", id.accept_language.clone()));
+    }
+    if let Some(p) = page.filter(|_| kind != Kind::Document) {
+        let referer = if same_origin {
+            p.to_string()
+        } else {
+            format!("{}/", p.origin().ascii_serialization())
+        };
+        h.push(("Referer", referer));
+    }
+    h.push(("Sec-Fetch-Dest", dest.to_string()));
+    h.push(("Sec-Fetch-Mode", mode.to_string()));
+    h.push(("Sec-Fetch-Site", site.to_string()));
+    if kind == Kind::Document {
+        h.push(("Upgrade-Insecure-Requests", "1".to_string()));
+    }
+    h
+}
+
+/// Доверенный контекст адреса — где Chrome шлёт клиентские подсказки
+/// (duopulse-339, замер стенда e2e/favicon/identity-smoke.mjs): https и
+/// loopback (localhost, 127.0.0.0/8, ::1 — вебвью шлёт подсказки и на
+/// `http://127.0.0.1:port`); простой http на буквенном домене и на прочих
+/// IP-литералях — без подсказок.
+fn secure_context(u: &url::Url) -> bool {
+    if u.scheme() == "https" {
+        return true;
+    }
+    if u.scheme() != "http" {
+        return false;
+    }
+    match u.host() {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        None => false,
+    }
+}
+
+/// Тот же site (схема + регистрирующий домен, без порта — так Chrome считает
+/// Sec-Fetch-Site): домены равны либо один — поддомен другого; IP-литерали —
+/// только поровну. Многочастные TLD (co.uk) не различаем — погрешность в
+/// сторону same-site.
+fn same_site(a: &url::Url, b: &url::Url) -> bool {
+    if a.scheme() != b.scheme() {
+        return false;
+    }
+    let host = |u: &url::Url| u.host_str().unwrap_or("").to_ascii_lowercase();
+    let (x, y) = (host(a), host(b));
+    if x.is_empty() || y.is_empty() {
+        return false;
+    }
+    if x == y {
+        return true;
+    }
+    let ip = |h: &str| h.parse::<std::net::IpAddr>().is_ok();
+    !ip(&x) && !ip(&y) && (x.ends_with(&format!(".{y}")) || y.ends_with(&format!(".{x}")))
+}
+
+/// Диагностика самофетча для стендов (duopulse-339): DUOPULSE_FAVICON_LOG=1 —
+/// каждый запрос Core строкой в stderr.
+fn trace_on() -> bool {
+    std::env::var("DUOPULSE_FAVICON_LOG")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+/// Запрос самофетча: заголовки — [`request_headers`] с идентичностью на
+/// момент вызова. Все обращения Core на чужие сайты идут через него.
+fn get(agent: &ureq::Agent, url: &str, kind: Kind, page: Option<&url::Url>) -> ureq::Request {
+    if trace_on() {
+        eprintln!("[favicon] {kind:?} GET {url}");
+    }
+    let mut req = agent.get(url);
+    for (name, value) in request_headers(kind, page, url, &identity()) {
+        req = req.set(name, value.as_str());
+    }
+    req
+}
 
 /// Сколько HTML читать для поиска `<link>`: голова с иконками — первые
 /// десятки килобайт, лимит страхует от бесконечных страниц.
@@ -150,7 +378,10 @@ pub(crate) fn cache_key(page_url: &str) -> Option<String> {
 /// Сетевой агент фетчера для страницы: тот же путь, что у вебвью — через
 /// локальный SOCKS5-роутер приложения, когда он поднят (прокси/VPN), иначе
 /// напрямую. None — не http/https либо роутер без валидного прокси.
-fn agent_for(page_url: &str, socks_port: Option<u16>) -> Option<(ureq::Agent, url::Url)> {
+pub(crate) fn agent_for(
+    page_url: &str,
+    socks_port: Option<u16>,
+) -> Option<(ureq::Agent, url::Url)> {
     let base = url::Url::parse(page_url).ok()?;
     if !matches!(base.scheme(), "https" | "http") {
         return None; // внутренние страницы (duopulse://) и мусор
@@ -185,10 +416,9 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
     // фолбэки → те же на apex-домене. Дедуп — Set не нужен, дубликаты
     // отсекает проверка в цикле.
     let (mut links, manifest_url) = page_icon_links(&agent, &base);
-    let origin = base.origin().ascii_serialization();
     if let Some(m) = &manifest_url {
         if let Ok(mbase) = url::Url::parse(m) {
-            if let Ok(resp) = agent.get(m).set("User-Agent", UA).call() {
+            if let Ok(resp) = get(&agent, m, Kind::Manifest, Some(&base)).call() {
                 let mut body = Vec::new();
                 let mut chunk = [0u8; 16 * 1024];
                 let mut reader = resp.into_reader();
@@ -207,13 +437,7 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
             }
         }
     }
-    links.push(format!("{origin}/favicon.ico"));
-    links.push(format!("{origin}/apple-touch-icon.png"));
-    if let Some(apex) = apex_host(base.host_str().unwrap_or("")) {
-        let scheme = base.scheme();
-        links.push(format!("{scheme}://{apex}/favicon.ico"));
-        links.push(format!("{scheme}://{apex}/apple-touch-icon.png"));
-    }
+    links.extend(root_links(&base));
     let mut tried: Vec<String> = Vec::new();
     let mut responded = false;
     for link in links {
@@ -221,7 +445,7 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
             continue;
         }
         tried.push(link.clone());
-        match download_icon(&agent, &link) {
+        match download_for(&agent, &link, "", "", Some(&base)) {
             Candidate::Icon(icon) => {
                 return FetchedIcon {
                     icon: Some(icon),
@@ -234,6 +458,24 @@ pub fn fetch_icon(page_url: &str, socks_port: Option<u16>) -> FetchedIcon {
         }
     }
     no_icon(responded)
+}
+
+/// Корневые фолбэки (duopulse-268): /favicon.ico и /apple-touch-icon.png в
+/// корне сайта, затем те же на регистрирующем домене хоста. Отдельно от
+/// [`fetch_icon`] — при живой вкладке их качает сама страница (duopulse-339).
+#[allow(dead_code)]
+pub(crate) fn root_links(base: &url::Url) -> Vec<String> {
+    let origin = base.origin().ascii_serialization();
+    let mut links = vec![
+        format!("{origin}/favicon.ico"),
+        format!("{origin}/apple-touch-icon.png"),
+    ];
+    if let Some(apex) = apex_host(base.host_str().unwrap_or("")) {
+        let scheme = base.scheme();
+        links.push(format!("{scheme}://{apex}/favicon.ico"));
+        links.push(format!("{scheme}://{apex}/apple-touch-icon.png"));
+    }
+    links
 }
 
 /// Адрес иконки ЖИВОЙ страницы (duopulse-310): JavaScript-проба вкладки
@@ -327,29 +569,40 @@ pub(crate) fn reconcile(
 ) -> Option<HintUpdate> {
     let hint = hint.trim().split('#').next().unwrap_or("").to_string();
     let view = cached.map(|c| (c.data.as_str(), c.src.as_str(), c.age_ms()));
+    // сайт ответил не иконкой — этот адрес не трогаем 6 ч (duopulse-339)
+    let block = |hint: &str| -> Option<HintUpdate> {
+        if let Some(h) = cache_key(page_url) {
+            hint_note_blocked(&h, hint);
+        }
+        None
+    };
     match hint_action(&hint, view) {
         HintAction::Ignore | HintAction::Keep => None,
         HintAction::Revalidate => {
-            let (agent, _) = agent_for(page_url, socks_port)?;
+            let (agent, page) = agent_for(page_url, socks_port)?;
             let c = cached?;
-            match download_icon_if(&agent, &hint, &c.etag, &c.lm) {
+            match download_for(&agent, &hint, &c.etag, &c.lm, Some(&page)) {
                 Candidate::NotModified => Some(HintUpdate::Touch),
                 // 200: файл по тому же адресу заменили (байты те же —
                 // вызывающий равенство увидит и событие не шлёт)
                 Candidate::Icon(icon) => Some(HintUpdate::Icon(icon)),
-                _ => None,
+                Candidate::Miss => block(&hint),
+                Candidate::Unreached => None,
             }
         }
         HintAction::Download => {
-            let (agent, _) = agent_for(page_url, socks_port)?;
-            match download_icon(&agent, &hint) {
+            let (agent, page) = agent_for(page_url, socks_port)?;
+            match download_for(&agent, &hint, "", "", Some(&page)) {
                 Candidate::Icon(icon) => Some(HintUpdate::Icon(icon)),
                 // сайт объявил то, что нашему фетчеру не отдаёт (бот-блок):
-                // иконка в кэше была — оставляем, не было — полный перебор
+                // иконка в кэше была — оставляем, не было — полный перебор;
+                // по этому адресу — не раньше 6 ч (duopulse-339)
                 Candidate::Miss if cached.map_or(true, |c| c.data.is_empty()) => {
+                    block(&hint);
                     Some(HintUpdate::Fetched(fetch_icon(page_url, socks_port)))
                 }
-                _ => None,
+                Candidate::Miss => block(&hint),
+                Candidate::Unreached | Candidate::NotModified => None,
             }
         }
     }
@@ -362,25 +615,74 @@ pub(crate) fn reconcile(
 #[allow(dead_code)]
 const HINT_COOLDOWN: Duration = Duration::from_secs(60);
 
-static HINT_TRIES: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, String), Instant>>> =
-    std::sync::OnceLock::new();
-
 /// Занять сетевую попытку по подсказке: false — этот адрес этого хоста уже
 /// проверяли меньше [`HINT_COOLDOWN`] назад.
 #[allow(dead_code)]
 pub(crate) fn hint_claim(host: &str, hint: &str) -> bool {
-    let now = Instant::now();
-    let mut tries = HINT_TRIES
-        .get_or_init(Default::default)
+    hint_gate()
         .lock()
-        .expect("favicon: лок не отравлен");
-    tries.retain(|_, at| now.duration_since(*at) < HINT_COOLDOWN);
-    let key = (host.to_string(), hint.trim().to_string());
-    if tries.contains_key(&key) {
-        return false;
+        .expect("favicon: лок не отравлен")
+        .claim(host, hint, Instant::now())
+}
+
+/// Очередь сетевых попыток по подсказкам (duopulse-310/339): пауза между
+/// попытками по одному адресу ([`HINT_COOLDOWN`]) и бот-блок (сайт ответил не
+/// иконкой — адрес не трогаем [`RECHECK_AFTER_MS`]). Логика чистая, время —
+/// параметром: глобальный экземпляр — [`hint_claim`] / [`hint_note_blocked`],
+/// тесты работают со своим (иначе «состаривание» времени одного теста
+/// вычищало бы записи параллельного — флак hint_claim_cooldown).
+#[derive(Default)]
+pub(crate) struct HintGate {
+    tries: HashMap<(String, String), Instant>,
+    blocked: HashMap<(String, String), Instant>,
+}
+
+impl HintGate {
+    /// Занять попытку: false — этот адрес этого хоста проверяли меньше
+    /// [`HINT_COOLDOWN`] назад либо адрес заблокирован бот-блоком.
+    pub(crate) fn claim(&mut self, host: &str, hint: &str, now: Instant) -> bool {
+        let pause = Duration::from_millis(RECHECK_AFTER_MS as u64);
+        self.tries.retain(|_, at| now.duration_since(*at) < HINT_COOLDOWN);
+        self.blocked.retain(|_, at| now.duration_since(*at) < pause);
+        let key = (host.to_string(), hint.trim().to_string());
+        if self.tries.contains_key(&key) || self.blocked.contains_key(&key) {
+            return false;
+        }
+        self.tries.insert(key, now);
+        true
     }
-    tries.insert(key, now);
-    true
+
+    /// Сайт ответил на адрес не иконкой: следующая попытка по нему — не раньше
+    /// чем через [`RECHECK_AFTER_MS`] с момента `at`.
+    pub(crate) fn note_blocked(&mut self, host: &str, hint: &str, at: Instant) {
+        if self.blocked.len() > 512 {
+            self.blocked.clear(); // закрытые вкладки не копим
+        }
+        self.blocked.insert((host.to_string(), hint.trim().to_string()), at);
+    }
+}
+
+static HINT_GATE: std::sync::OnceLock<std::sync::Mutex<HintGate>> = std::sync::OnceLock::new();
+
+fn hint_gate() -> &'static std::sync::Mutex<HintGate> {
+    HINT_GATE.get_or_init(Default::default)
+}
+
+/// Метка корневых фолбэков в очереди попыток (duopulse-339): у корней нет
+/// адреса подсказки, пауза и бот-блок — те же, что у адреса.
+#[allow(dead_code)]
+pub(crate) const ROOTS_HINT: &str = "(корневые фолбэки)";
+
+/// Сайт ответил на адрес подсказки не иконкой (бот-блок, 404): следующая
+/// попытка по этому адресу — не раньше чем через [`RECHECK_AFTER_MS`]. Прежде
+/// пауза была общей [`HINT_COOLDOWN`] 60 с — заблокированный запрос уходил
+/// каждую минуту, пока вкладка открыта (весь перебор, до 9 запросов).
+#[allow(dead_code)]
+pub(crate) fn hint_note_blocked(host: &str, hint: &str) {
+    hint_gate()
+        .lock()
+        .expect("favicon: лок не отравлен")
+        .note_blocked(host, hint, Instant::now());
 }
 
 /// Минимальный интервал проб одной вкладки (duopulse-310): документ
@@ -411,6 +713,197 @@ pub(crate) fn probe_due(tab_id: &str) -> bool {
     true
 }
 
+/// Однодоменный ли адрес адресу страницы (duopulse-339): решает, кто качает
+/// иконку — сама страница (fetch с куками) или Core.
+#[allow(dead_code)]
+pub(crate) fn same_origin(href: &str, page: &str) -> bool {
+    match (url::Url::parse(href), url::Url::parse(page)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
+/// Сколько фоновая нить ждёт ответа страницы (в скрипте свой таймаут короче).
+#[allow(dead_code)]
+pub(crate) const PAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Иконку той же страницы качает САМА страница (duopulse-339): fetch в
+/// контексте вкладки идёт с куками профиля и настоящим отпечатком движка —
+/// анти-бот-защите нечего отличить от страницы. Ответ — POST с телом JSON на
+/// адрес-маркер `ipc` (перехватчик запросов Core, канал popup::IPC_ENDPOINT
+/// карточки duopulse-326; ExecuteScript ждать промис не умеет — паттерн
+/// viewsource::COLLECT_JS, а WebMessage из страницы попадает и в IPC-парсер
+/// Tauri — ошибка в консоли страницы, поймано регрессией popup-window):
+/// `{b64,type,etag,lm,status}` либо `{error[,http]}`. `reload` — перепроверка
+/// того же адреса: cache: reload, мимо HTTP-кэша.
+#[allow(dead_code)]
+pub(crate) fn page_fetch_js(href: &str, reload: bool, ipc: &str) -> String {
+    format!(
+        r#"(function () {{
+  var href = {href};
+  var done = false;
+  var finish = function (p) {{
+    if (done) return;
+    done = true;
+    try {{
+      var msg = {{ duopulse: "favicon-payload", href: href }};
+      for (var k in p) msg[k] = p[k];
+      fetch({ipc}, {{ method: "POST", body: JSON.stringify(msg) }}).catch(function () {{}});
+    }} catch (e) {{}}
+  }};
+  var timer = setTimeout(function () {{ finish({{ error: "timeout" }}); }}, 5000);
+  fetch(href, {{ credentials: "include", cache: "{cache}" }})
+    .then(function (r) {{
+      if (r.status >= 400) throw new Error("http " + r.status);
+      return r.arrayBuffer().then(function (buf) {{ return {{ r: r, buf: buf }}; }});
+    }})
+    .then(function (x) {{
+      clearTimeout(timer);
+      if (x.buf.byteLength > {limit}) {{ finish({{ error: "large", http: true }}); return; }}
+      var bytes = new Uint8Array(x.buf), bin = "";
+      for (var i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      finish({{ b64: btoa(bin), type: x.r.headers.get("content-type") || "", etag: x.r.headers.get("etag") || "", lm: x.r.headers.get("last-modified") || "", status: x.r.status }});
+    }})
+    .catch(function (e) {{ clearTimeout(timer); finish({{ error: String((e && e.message) || e), http: /^http /.test(String((e && e.message) || e)) }}); }});
+}})()"#,
+        href = serde_json::to_string(href).unwrap_or_else(|_| "\"\"".to_string()),
+        ipc = serde_json::to_string(ipc).unwrap_or_else(|_| "\"\"".to_string()),
+        cache = if reload { "reload" } else { "default" },
+        limit = ICON_LIMIT,
+    )
+}
+
+/// Ожидающие ответа страницы (duopulse-339): ключ — вкладка + адрес, канал —
+/// фоновой нити, которая решила качать иконку руками страницы. Ok(иконка) —
+/// страница принесла, Err(true) — сайт ответил не иконкой (бот-блок, 404),
+/// Err(false) — страница не смогла (CSP, сеть, таймаут): Core попробует сам.
+type PageReply = std::sync::mpsc::Sender<Result<Icon, bool>>;
+
+static PAGE_PENDING: std::sync::OnceLock<std::sync::Mutex<HashMap<String, PageReply>>> =
+    std::sync::OnceLock::new();
+
+/// Запомнить канал для ответа страницы.
+#[allow(dead_code)]
+pub(crate) fn page_expect(key: &str, tx: PageReply) {
+    if let Ok(mut pending) = PAGE_PENDING.get_or_init(Default::default).lock() {
+        pending.insert(key.to_string(), tx);
+    }
+}
+
+/// Ответ страницы ждущей нити; false — никто не ждал (вкладка ушла, чужой
+/// адрес) — сообщение выбрасывается.
+#[allow(dead_code)]
+pub(crate) fn page_resolve(key: &str, result: Result<Icon, bool>) -> bool {
+    let waiting = PAGE_PENDING
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(key));
+    waiting.map(|tx| tx.send(result).is_ok()).unwrap_or(false)
+}
+
+/// Снять ожидание (таймаут, webview не исполнил скрипт).
+#[allow(dead_code)]
+pub(crate) fn page_forget(key: &str) {
+    if let Ok(mut pending) = PAGE_PENDING.get_or_init(Default::default).lock() {
+        pending.remove(key);
+    }
+}
+
+/// Ответ страницы → иконка (duopulse-339): байты — не больше [`ICON_LIMIT`] и
+/// только картинка (та же магия байтов, что у ответов Core), валидаторы — из
+/// видимых странице заголовков однодоменного ответа. Err(true) — сайт ответил
+/// не иконкой; Err(false) — страница не смогла (её `error`).
+#[allow(dead_code)]
+pub(crate) fn payload_icon(msg: &serde_json::Value) -> Result<Icon, bool> {
+    use base64::Engine as _;
+    let Some(b64) = msg["b64"].as_str() else {
+        return Err(msg["http"].as_bool().unwrap_or(false));
+    };
+    let field = |k: &str| msg[k].as_str().unwrap_or("").to_string();
+    let Ok(body) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+        return Err(true);
+    };
+    if body.is_empty() || body.len() > ICON_LIMIT {
+        return Err(true);
+    }
+    let href = field("href");
+    let ctype = field("type").to_ascii_lowercase();
+    if ctype.starts_with("text/html") || ctype.starts_with("application/xhtml+xml") {
+        return Err(true);
+    }
+    match sniff_mime(&body, &ctype, &href) {
+        Some(mime) => Ok(Icon {
+            data: format!("data:{mime};base64,{}", base64(&body)),
+            src: href,
+            etag: field("etag"),
+            lm: field("lm"),
+        }),
+        None => Err(true),
+    }
+}
+
+/// Ожидание значка хоста при живой вкладке (duopulse-339): `history.favicon`
+/// будит пробу, а без подсказки (`<link rel=icon>` нет) корневые фолбэки
+/// качает страница — но только здесь, а не на каждой загрузке всякого сайта
+/// без иконки. Запрос будит пробу не чаще раза в [`WANT_PROBE_INTERVAL`] —
+/// строка переспрашивает на каждом рендере, пока значка нет; запись живёт
+/// [`WANT_TTL`]. Логика чистая, время — параметром (как [`HintGate`]).
+#[derive(Default)]
+pub(crate) struct Wants {
+    at: HashMap<String, Instant>,
+}
+
+#[allow(dead_code)]
+const WANT_PROBE_INTERVAL: Duration = Duration::from_secs(3);
+const WANT_TTL: Duration = Duration::from_secs(30);
+
+impl Wants {
+    /// Отметить ожидание значка; true — пробу надо разбудить (false —
+    /// разбудили только что).
+    pub(crate) fn want(&mut self, host: &str, now: Instant) -> bool {
+        self.at.retain(|_, at| now.duration_since(*at) < WANT_TTL);
+        if self
+            .at
+            .get(host)
+            .is_some_and(|at| now.duration_since(*at) < WANT_PROBE_INTERVAL)
+        {
+            return false;
+        }
+        self.at.insert(host.to_string(), now);
+        true
+    }
+
+    /// Прочитать и снять ожидание (фоновая нить пробы).
+    pub(crate) fn take(&mut self, host: &str, now: Instant) -> bool {
+        self.at
+            .remove(host)
+            .is_some_and(|at| now.duration_since(at) < WANT_TTL)
+    }
+}
+
+static WANTS: std::sync::OnceLock<std::sync::Mutex<Wants>> = std::sync::OnceLock::new();
+
+fn wants() -> &'static std::sync::Mutex<Wants> {
+    WANTS.get_or_init(Default::default)
+}
+
+#[allow(dead_code)]
+pub(crate) fn want_icon(host: &str) -> bool {
+    wants()
+        .lock()
+        .expect("favicon: лок не отравлен")
+        .want(host, Instant::now())
+}
+
+#[allow(dead_code)]
+pub(crate) fn want_take(host: &str) -> bool {
+    wants()
+        .lock()
+        .expect("favicon: лок не отравлен")
+        .take(host, Instant::now())
+}
+
 /// `<link rel=…>` страницы по убыванию приоритета: заявленный размер (any —
 /// вектор, считаем 512), apple-touch-icon — 180, без sizes — 32. Инлайн
 /// `href="data:image/…"` (duopulse-268) — готовая иконка, без сети, приоритет
@@ -418,12 +911,7 @@ pub(crate) fn probe_due(tab_id: &str) -> bool {
 /// объявляет (остаются фолбэки). Вторая компонента — адрес манифеста
 /// (`<link rel="manifest">`), если объявлен.
 fn page_icon_links(agent: &ureq::Agent, base: &url::Url) -> (Vec<String>, Option<String>) {
-    let resp = match agent
-        .get(base.as_str())
-        .set("User-Agent", UA)
-        .set("Accept", "text/html,application/xhtml+xml")
-        .call()
-    {
+    let resp = match get(agent, base.as_str(), Kind::Document, None).call() {
         Ok(r) => r,
         Err(_) => return (Vec::new(), None),
     };
@@ -580,7 +1068,7 @@ fn parse_sizes(sizes: &str) -> Option<u32> {
 /// менялся — duopulse-310); сайт ответил, но не иконкой (HTML/мусор/404 —
 /// перебор продолжается следующим кандидатом); запрос не дошёл (обрыв,
 /// таймаут, DNS) — тоже следующий кандидат, но «сайт отвечал» не ставится.
-enum Candidate {
+pub(crate) enum Candidate {
     Icon(Icon),
     NotModified,
     Miss,
@@ -590,15 +1078,25 @@ enum Candidate {
 /// Скачать кандидата и собрать data-URL; Miss — не иконка (HTML/мусор/404,
 /// перебор продолжается следующим кандидатом). Инлайн data:image/… — уже
 /// готовая иконка (duopulse-268): проверяем длину, сети не делаем.
+#[cfg(test)]
 fn download_icon(agent: &ureq::Agent, link: &str) -> Candidate {
-    download_icon_if(agent, link, "", "")
+    download_for(agent, link, "", "", None)
 }
 
-/// То же с условными валидаторами (duopulse-310): `etag`/`lm` прошлого ответа
-/// уходят заголовками If-None-Match / If-Modified-Since — сайт, не менявший
-/// файл, отвечает 304 (Candidate::NotModified), менявший — новым телом.
-/// Валидаторы ответа запоминаются в [`Icon`] — их повторит следующий запрос.
-fn download_icon_if(agent: &ureq::Agent, link: &str, etag: &str, lm: &str) -> Candidate {
+/// Кандидат с условными валидаторами (duopulse-310): `etag`/`lm` прошлого
+/// ответа уходят заголовками If-None-Match / If-Modified-Since — сайт, не
+/// менявший файл, отвечает 304 (Candidate::NotModified), менявший — новым
+/// телом. Валидаторы ответа запоминаются в [`Icon`] — их повторит следующий
+/// запрос. duopulse-339: запрос идёт с идентичностью вкладки ([`get`]);
+/// `page` — страница, для которой значок (Referer).
+#[allow(dead_code)]
+pub(crate) fn download_for(
+    agent: &ureq::Agent,
+    link: &str,
+    etag: &str,
+    lm: &str,
+    page: Option<&url::Url>,
+) -> Candidate {
     if link.starts_with("data:image/") {
         if link.len() <= ICON_LIMIT {
             return Candidate::Icon(Icon {
@@ -608,10 +1106,7 @@ fn download_icon_if(agent: &ureq::Agent, link: &str, etag: &str, lm: &str) -> Ca
         }
         return Candidate::Miss; // гигантская инлайн-иконка — не тащим
     }
-    let mut req = agent
-        .get(link)
-        .set("User-Agent", UA)
-        .set("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8");
+    let mut req = get(agent, link, Kind::Icon, page);
     if !etag.is_empty() {
         req = req.set("If-None-Match", etag);
     }
@@ -1076,6 +1571,325 @@ mod tests {
             let icon = icon.unwrap_or_else(|| panic!("{url}: иконка не найдена"));
             assert!(icon.starts_with("data:image/"), "{url}: {icon}");
             assert!(icon.len() < 300_000, "{url}: гигантская иконка");
+        }
+    }
+
+    /// Заголовки самофетча (duopulse-339): UA и брендовые подсказки — те же,
+    /// что у вкладки; Accept/Sec-Fetch — как у Chrome для того же ресурса;
+    /// Referer по strict-origin-when-cross-origin; IP-литерали — без
+    /// подсказок (Chrome их туда не шлёт); без записанной идентичности —
+    /// дежурная константа и без подсказок, как раньше.
+    #[test]
+    fn request_headers_carry_tab_identity() {
+        use std::collections::HashMap;
+        let id = Identity {
+            ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36".to_string(),
+            sec_ch_ua: "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not.A/Brand\";v=\"24\"".to_string(),
+            accept_language: "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7".to_string(),
+        };
+        let map = |kind: Kind, page: Option<&url::Url>, target: &str| -> HashMap<String, String> {
+            request_headers(kind, page, target, &id)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect()
+        };
+        let page = url::Url::parse("https://example.com/orders/index.html").unwrap();
+        let doc = map(Kind::Document, Some(&page), "https://example.com/orders/index.html");
+        for (k, want) in [
+            ("User-Agent", id.ua.as_str()),
+            ("sec-ch-ua", id.sec_ch_ua.as_str()),
+            ("sec-ch-ua-mobile", "?0"),
+            ("sec-ch-ua-platform", "\"Windows\""),
+            ("Accept-Language", id.accept_language.as_str()),
+            ("Sec-Fetch-Dest", "document"),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Site", "none"),
+            ("Upgrade-Insecure-Requests", "1"),
+        ] {
+            assert_eq!(doc.get(k).map(String::as_str), Some(want), "документ: {k}");
+        }
+        assert!(!doc.contains_key("Referer"), "документ — без Referer");
+        let own = map(Kind::Icon, Some(&page), "https://example.com/static/icon.png?v=2");
+        assert_eq!(own["Referer"], page.to_string());
+        assert_eq!(own["Sec-Fetch-Site"], "same-origin");
+        assert_eq!(own["Sec-Fetch-Dest"], "image");
+        assert_eq!(own["Sec-Fetch-Mode"], "no-cors");
+        assert!(!own.contains_key("Upgrade-Insecure-Requests"));
+        assert_eq!(own["sec-ch-ua"], id.sec_ch_ua);
+        let cdn = map(Kind::Icon, Some(&page), "https://cdn.example.net/icon-180.png");
+        assert_eq!(cdn["Referer"], "https://example.com/");
+        assert_eq!(cdn["Sec-Fetch-Site"], "cross-site");
+        // поддомен того же домена — same-site (Referer при этом — только origin)
+        let sub = map(Kind::Icon, Some(&page), "https://static.example.com/a.png");
+        assert_eq!(sub["Sec-Fetch-Site"], "same-site");
+        assert_eq!(sub["Referer"], "https://example.com/");
+        let erp = url::Url::parse("http://127.0.0.1:8081/orders").unwrap();
+        let ports = map(Kind::Icon, Some(&erp), "http://127.0.0.1:8080/icon.png");
+        assert_eq!(ports["Sec-Fetch-Site"], "same-site", "тот же IP, другой порт");
+        assert_eq!(map(Kind::Manifest, Some(&erp), erp.as_str())["Sec-Fetch-Site"], "same-origin");
+        assert_eq!(map(Kind::Manifest, Some(&page), "https://example.com/a.webmanifest")["Sec-Fetch-Dest"], "manifest");
+        // доверенный контекст: loopback — с подсказками (вебвью шлёт их и на
+        // 127.0.0.1), простой http домена и прочие IP-литерали — без
+        let local = map(Kind::Document, None, "http://127.0.0.1:8080/");
+        assert_eq!(local["sec-ch-ua"], id.sec_ch_ua);
+        assert_eq!(local["Accept-Language"], id.accept_language);
+        assert!(map(Kind::Document, None, "http://localhost:8080/").contains_key("sec-ch-ua"));
+        assert!(!map(Kind::Document, None, "http://192.168.1.5:8080/").contains_key("sec-ch-ua"));
+        assert!(!map(Kind::Icon, None, "http://example.com/icon.png").contains_key("sec-ch-ua"));
+        assert!(map(Kind::Icon, None, "https://example.com/icon.png").contains_key("sec-ch-ua"));
+        // идентичность не записана — дежурная константа без подсказок
+        let bare = request_headers(Kind::Icon, None, "https://example.com/", &Identity::default());
+        assert!(bare.iter().any(|(k, v)| *k == "User-Agent" && v == UA));
+        assert!(
+            !bare.iter().any(|(k, _)| k.starts_with("sec-ch-ua") || *k == "Accept-Language"),
+            "без записанной идентичности подсказок нет"
+        );
+        assert_eq!(identity().ua, UA, "пока вкладок не было — дежурная константа");
+    }
+
+    /// Бот-блок подсказки (duopulse-339): сайт ответил не иконкой — по этому
+    /// адресу не ходим 6 ч, а не минуту (прежде — заблокированный запрос
+    /// каждую минуту, пока вкладка открыта).
+    #[test]
+    fn hint_blocked_pauses_for_six_hours() {
+        let host = "blocked-339.example";
+        let hint = "https://cdn.blocked-339.example/icon.png";
+        let mut gate = HintGate::default();
+        let t0 = Instant::now();
+        assert!(gate.claim(host, hint, t0));
+        assert!(!gate.claim(host, hint, t0 + HINT_COOLDOWN / 2), "пауза 60 с");
+        gate.note_blocked(host, hint, t0 + HINT_COOLDOWN);
+        let later = t0 + HINT_COOLDOWN + Duration::from_secs(5);
+        assert!(!gate.claim(host, hint, later), "через минуту — не раньше 6 ч");
+        let almost = t0 + HINT_COOLDOWN + Duration::from_millis(RECHECK_AFTER_MS as u64) - Duration::from_secs(1);
+        assert!(!gate.claim(host, hint, almost));
+        let done = almost + Duration::from_secs(2);
+        assert!(gate.claim(host, hint, done), "через 6 ч — можно");
+        // чужой адрес того же хоста пауза не задевает
+        assert!(gate.claim(host, "https://cdn.blocked-339.example/other.png", t0));
+    }
+
+    /// Иконка руками страницы (duopulse-339): адрес входит в скрипт
+    /// JSON-строкой (кавычки и слэши не ломают), перепроверка — мимо
+    /// HTTP-кэша; ответ страницы становится иконкой той же магией байтов, что
+    /// ответ Core, гигант и не-картинка — «сайт ответил не иконкой».
+    #[test]
+    fn page_fetch_script_and_payload() {
+        const IPC: &str = "http://duopulse-ipc.invalid/favicon";
+        let href = "https://example.com/i\"con.png?a=1&b=\\x";
+        let js = page_fetch_js(href, true, IPC);
+        assert!(
+            js.contains(&format!("var href = {};", serde_json::to_string(href).unwrap())),
+            "{js}"
+        );
+        assert!(js.contains("favicon-payload"));
+        // ответ — POST на адрес-маркер, не WebMessage (IPC-парсер Tauri шумит в консоли страницы)
+        assert!(js.contains(&format!(
+            "fetch({}, {{ method: \"POST\"",
+            serde_json::to_string(IPC).unwrap()
+        )));
+        assert!(!js.contains("chrome.webview"));
+        assert!(js.contains("cache: \"reload\""));
+        assert!(page_fetch_js("https://example.com/i.png", false, IPC).contains("cache: \"default\""));
+        let png = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        let ok = serde_json::json!({
+            "duopulse": "favicon-payload", "href": "https://example.com/i.png", "status": 200,
+            "type": "image/png", "etag": "\"e1\"", "lm": "Mon, 01 Jan 2029 00:00:00 GMT",
+            "b64": base64(&png),
+        });
+        let icon = payload_icon(&ok).expect("картинка");
+        assert!(icon.data.starts_with("data:image/png;base64,"));
+        assert_eq!(icon.src, "https://example.com/i.png");
+        assert_eq!(
+            (icon.etag.as_str(), icon.lm.as_str()),
+            ("\"e1\"", "Mon, 01 Jan 2029 00:00:00 GMT")
+        );
+        // HTML-тело (бот-блок) — не иконка
+        let html = serde_json::json!({
+            "href": "https://example.com/i.png",
+            "type": "text/html",
+            "b64": base64(b"<html>challenge</html>"),
+        });
+        assert_eq!(payload_icon(&html), Err(true));
+        // гигант
+        let mut big = vec![0u8; ICON_LIMIT + 1];
+        big[..8].copy_from_slice(&png[..8]);
+        assert_eq!(
+            payload_icon(&serde_json::json!({ "href": "x", "b64": base64(&big) })),
+            Err(true)
+        );
+        // страница не смогла: сеть/CSP/таймаут — не бот-блок, 403 — бот-блок
+        assert_eq!(payload_icon(&serde_json::json!({ "error": "Failed to fetch" })), Err(false));
+        assert_eq!(payload_icon(&serde_json::json!({ "error": "timeout" })), Err(false));
+        assert_eq!(payload_icon(&serde_json::json!({ "error": "http 403", "http": true })), Err(true));
+        assert_eq!(payload_icon(&serde_json::json!({})), Err(false));
+        // ответ без ожидающей нити выбрасывается
+        assert!(!page_resolve("tab-x\nhttps://example.com/i.png", Ok(Icon::default())));
+    }
+
+    /// Живая вкладка (duopulse-339): однодоменность решает, кто качает иконку;
+    /// корневые фолбэки — тот же список, что у полного перебора; ожидание
+    /// значка будит пробу не чаще раза в 3 с.
+    #[test]
+    fn live_tab_helpers() {
+        assert!(same_origin("http://127.0.0.1:8081/icon.png", "http://127.0.0.1:8081/orders"));
+        assert!(!same_origin("http://127.0.0.1:8081/icon.png", "http://127.0.0.1:8080/"));
+        assert!(!same_origin("https://example.com/", "http://example.com/"));
+        assert!(!same_origin("data:image/png;base64,AAAA", "http://example.com/"));
+        assert!(!same_origin("/", "http://example.com/"));
+        assert_eq!(
+            root_links(&url::Url::parse("http://127.0.0.1:8081/orders").unwrap()),
+            vec![
+                "http://127.0.0.1:8081/favicon.ico",
+                "http://127.0.0.1:8081/apple-touch-icon.png",
+            ]
+        );
+        assert_eq!(root_links(&url::Url::parse("https://chat.deepseek.com/").unwrap()).len(), 4);
+        let mut wants = Wants::default();
+        let now = Instant::now();
+        assert!(wants.want("a.example", now));
+        assert!(!wants.want("a.example", now + Duration::from_secs(1)), "только что разбудили");
+        assert!(wants.want("a.example", now + Duration::from_secs(4)));
+        assert!(wants.take("a.example", now + Duration::from_secs(5)));
+        assert!(!wants.take("a.example", now + Duration::from_secs(6)), "ожидание снято");
+        assert!(wants.want("b.example", now));
+        assert!(!wants.take("b.example", now + Duration::from_secs(31)), "ожидание живёт 30 с");
+    }
+
+    /// Живой замер идентичности самофетча (duopulse-339, не в CI): как сайты
+    /// отвечают запросам Core пробы иконки — документу и корневому
+    /// /favicon.ico — с прежней идентичностью (константа Chrome/134 без
+    /// client hints: `old`), с одним UA вкладки (`ua`) и с полной
+    /// идентичностью вкладки (UA + sec-ch-ua брендов Google Chrome: `new`).
+    /// Печать: статус, тип, размер, server / cf-mitigated / x-amzn-waf-action,
+    /// title и маркер защиты в теле. Запуск:
+    /// `DUOPULSE_339_LIVE=1 cargo test favicon_live_identity -- --ignored --nocapture`
+    /// (UA вкладки — DUOPULSE_339_UA, по умолчанию Chrome/159 без Edg/;
+    /// Accept-Language — DUOPULSE_339_LANG).
+    #[test]
+    #[ignore]
+    fn favicon_live_identity() {
+        if std::env::var("DUOPULSE_339_LIVE").is_err() {
+            eprintln!("пропущено: живой замер — DUOPULSE_339_LIVE=1");
+            return;
+        }
+        let tab_ua = std::env::var("DUOPULSE_339_UA").unwrap_or_else(|_| {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+                .to_string()
+        });
+        let major: String = tab_ua
+            .split_once("Chrome/")
+            .map(|(_, r)| r.chars().take_while(|c| c.is_ascii_digit()).collect())
+            .unwrap_or_default();
+        let ch = format!(
+            "\"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\", \"Not.A/Brand\";v=\"24\""
+        );
+        let lang =
+            std::env::var("DUOPULSE_339_LANG").unwrap_or_else(|_| "en-US,en;q=0.9".to_string());
+        const NEW_DOC: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,\
+             image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+        const NEW_IMG: &str = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+        for site in [
+            "https://id.gov.ua/",
+            "https://diia.gov.ua/",
+            "https://chat.deepseek.com/",
+            "https://habr.com/",
+            "https://github.com/",
+        ] {
+            let Some((agent, base)) = agent_for(site, None) else {
+                eprintln!("[{site}] агент не собрался");
+                continue;
+            };
+            let origin = base.origin().ascii_serialization();
+            for (kind, url) in
+                [("doc", site.to_string()), ("ico", format!("{origin}/favicon.ico"))]
+            {
+                let doc = kind == "doc";
+                let old: Vec<(&str, &str)> = vec![
+                    ("User-Agent", UA),
+                    (
+                        "Accept",
+                        if doc {
+                            "text/html,application/xhtml+xml"
+                        } else {
+                            "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8"
+                        },
+                    ),
+                ];
+                let ua_only: Vec<(&str, &str)> = vec![
+                    ("User-Agent", tab_ua.as_str()),
+                    ("Accept", if doc { NEW_DOC } else { NEW_IMG }),
+                ];
+                let owned = |v: Vec<(&str, &str)>| -> Vec<(String, String)> {
+                    v.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+                };
+                let mut sets: Vec<(&str, Vec<(String, String)>)> =
+                    vec![("old", owned(old)), ("ua", owned(ua_only))];
+                // после правки: продакшн-набор — идентичность вкладки
+                // (favicon::request_headers — те заголовки, что уйдут на сайт)
+                let prod = request_headers(
+                    if doc { Kind::Document } else { Kind::Icon },
+                    None,
+                    &url,
+                    &Identity { ua: tab_ua.clone(), sec_ch_ua: ch.clone(), accept_language: lang.clone() },
+                );
+                sets.push((
+                    "new",
+                    prod.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                ));
+                for (label, headers) in sets {
+                    let mut req = agent.get(&url);
+                    for (k, v) in &headers {
+                        req = req.set(k, v.as_str());
+                    }
+                    let verdict = match req.call() {
+                        Ok(resp) => {
+                            let status = resp.status();
+                            let ctype = resp.content_type().to_ascii_lowercase();
+                            let server = resp.header("server").unwrap_or("-").to_string();
+                            let cf = resp.header("cf-mitigated").unwrap_or("-").to_string();
+                            let waf = resp.header("x-amzn-waf-action").unwrap_or("-").to_string();
+                            let mut body = Vec::new();
+                            let mut reader = resp.into_reader();
+                            let _ = reader.by_ref().take(64 * 1024).read_to_end(&mut body);
+                            let text = String::from_utf8_lossy(&body).to_ascii_lowercase();
+                            let title = text
+                                .split_once("<title")
+                                .and_then(|(_, r)| r.split_once('>'))
+                                .and_then(|(_, r)| r.split_once("</title>"))
+                                .map(|(l, _)| l.trim().chars().take(70).collect::<String>())
+                                .unwrap_or_default();
+                            let marker = [
+                                "challenge",
+                                "db error",
+                                "just a moment",
+                                "cf-chl",
+                                "captcha",
+                                "attention required",
+                                "robot",
+                                "access denied",
+                                "blocked",
+                                "verification",
+                            ]
+                            .into_iter()
+                            .find(|m| text.contains(m))
+                            .map(|m| format!(" МАРКЕР:{m}"))
+                            .unwrap_or_default();
+                            format!(
+                                "{status} {} {}Б server={server} cf={cf} waf={waf} title={title:?}{marker}",
+                                ctype.split(';').next().unwrap_or(""),
+                                body.len()
+                            )
+                        }
+                        Err(ureq::Error::Status(s, _)) => {
+                            format!("{s} (статус ≥400 — ureq отдаёт ошибкой)")
+                        }
+                        Err(e) => format!("сеть: {e}"),
+                    };
+                    eprintln!("[{site}] {kind}/{label}: {verdict}");
+                }
+            }
         }
     }
 }

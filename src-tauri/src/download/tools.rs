@@ -26,7 +26,11 @@ pub const FFMPEG_URL: &str =
 pub const DENO_URL: &str =
     "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 
-const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 DuoPulse";
+/// UA загрузчика инструментов: движок той же версии, что у вкладок
+/// (duopulse-339 — прежде константа Chrome/134), с честной подписью приложения.
+fn ua() -> String {
+    format!("{} DuoPulse", crate::favicon::identity().ua)
+}
 
 /// Каталог инструментов: profile/dl/bin.
 pub fn bin_dir(profile: &Path) -> PathBuf {
@@ -60,9 +64,10 @@ fn download_to_file(
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(30))
         .build();
+    let ua = ua();
     let resp = agent
         .get(url)
-        .set("User-Agent", UA)
+        .set("User-Agent", ua.as_str())
         .call()
         .map_err(|e| format!("запрос {url}: {e}"))?;
     let total = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
