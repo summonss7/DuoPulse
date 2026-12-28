@@ -76,6 +76,12 @@ try {
       APPDATA: tmp,
       DUOPULSE_START_URL: `https://www.youtube.com/watch?v=${VIDEO}`,
       DUOPULSE_SLEEP_AFTER_SECS: "0",
+      // живая машина: без этого debug-exe гаснет по мьютексу установленного
+      // DuoPulse, а CDP-порт WebView2 принимает только этой переменной
+      // (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ниже среда игнорирует) — стенд
+      // падал «CDP-цель YouTube не найдена» (поймано duopulse-325)
+      DUOPULSE_E2E_NO_SINGLE_INSTANCE: "1",
+      DUOPULSE_CDP_PORT: String(CDP_PORT),
       WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --autoplay-policy=no-user-gesture-required`,
     },

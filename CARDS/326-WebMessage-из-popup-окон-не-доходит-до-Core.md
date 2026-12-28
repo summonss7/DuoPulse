@@ -1,11 +1,13 @@
 ---
 id: duopulse-326
 title: WebMessage из popup-окон не доходит до обработчиков Core (контентный бандл в popup без ответов)
-status: todo
+status: done
 priority: 2
 created: 2026-12-24
-updated: 2026-12-24
+updated: 2026-12-26
 session: ""
+build: false
+commit: false
 ---
 ## Задача
 После duopulse-322 popup-окна (`src-tauri/src/popup.rs`, `NewWindowResponse::Create`) получают контентные обработчики (`install_content_handlers` вызывается до навигации), но сообщения `WebMessageReceived` из документа popup-окна не доходят ни до COM-обработчиков Core, ни до Tauri IPC — проверялось ранней и поздней регистрацией. Навигация, заголовок документа и `WindowCloseRequested` при этом работают. Итог: в popup-окнах контентный бандл не получает ответов Core (субтитры, перевод, загрузки и прочие команды).
@@ -13,10 +15,21 @@ session: ""
 Ожидаемое поведение: команды контентного бандла из popup-окон доходяют до Core и отвечают так же, как во вкладках.
 
 ## Критерии готовности
-- [ ] Причина найдена и описана в журнале (кто забирает WebMessage popup-окна: IPC wry/Tauri для WebviewWindow против ручных add_WebMessageReceived, порядок обработчиков, отдельный ICoreWebView2 окна)
-- [ ] Вызов известной команды контентного бандла из popup-окна доходит до Core и возвращает ответ (проверка расширена в e2e/popups/popup-window.mjs)
-- [ ] Прежние 18 проверок стенда e2e/popups/popup-window.mjs зелёные; vitest и cargo test без регрессий, cargo build без warnings
-- [ ] Изменение описано в CHANGELOG.md, документация (docs/02-architecture.md — строка модуля `popup`) обновлена
+- [x] Причина найдена и описана в журнале (кто забирает WebMessage popup-окна: IPC wry/Tauri для WebviewWindow против ручных add_WebMessageReceived, порядок обработчиков, отдельный ICoreWebView2 окна)
+- [x] Вызов известной команды контентного бандла из popup-окна доходит до Core и возвращает ответ (проверка расширена в e2e/popups/popup-window.mjs)
+- [x] Прежние 18 проверок стенда e2e/popups/popup-window.mjs зелёные; vitest и cargo test без регрессий, cargo build без warnings
+- [x] Изменение описано в CHANGELOG.md, документация (docs/02-architecture.md — строка модуля `popup`) обновлена
 
 ## Журнал
 - 24.12.2026, 15:57: карточка создана — проблема выявлена по ходу duopulse-322 (шина window.close через WebMessage не сработала; перехвачено адресом-маркером в on_navigation).
+- 26.12.2026, 07:03:17: флажок сборки версии ВЫКЛЮЧЕН Артёмом через Aila (aila-418): по завершении задания НОВУЮ ВЕРСИЮ программы НЕ собирать и номер версии НЕ поднимать — только правки, тесты, коммит, CHANGELOG и отчёт (для ЭТОЙ карточки это отменяет правило проекта о сборке).
+- 26.12.2026, 07:03:19: флажок коммита ВЫКЛЮЧЕН Артёмом через Aila (scheduler-108): по завершении задания коммит в git НЕ делать и в GitHub НЕ пушить — только правки, тесты, CHANGELOG и отчёт (для ЭТОЙ карточки это отменяет правило проекта о коммите).
+
+
+- 26.12.2026, 16:52:10: диспетчер взял задачу в работу (новый запуск).
+
+- 26.12.2026, 16:52:10: диспетчер: модель ИИ для задания — GLM-5.4 (по умолчанию).
+- 26.12.2026, 17:20: ДИАГНОЗ (пробник: debug-exe + локальный HTTP-стенд + CDP, логирование каждого WebMessageReceived в Core по webview и адресу, эксперименты с тем же exe по env): мёртв только канал «страница → хозяин» ПЕРВОГО настоящего документа popup-окна — той страницы, что запросил window.open(url) (страница оплаты, окно входа). Её chrome.webview.postMessage не приходит НИКОМУ: ни нашему COM-обработчику (add_WebMessageReceived в install_content_messaging), ни обработчику wry/Tauri, ни открывшей вкладке — сообщение не получает ни один обработчик. По пунктам гипотез карточки: (1) «IPC wry/Tauri против ручных add_WebMessageReceived» — регистрации обеих проходят успешно (наш — без паники `.expect`), но событие для этого документа движок не поднимает вовсе; Tauri IPC при этом жив — invoke из popup отвечает отказом по capabilities (ожидаемо), т.е. Tauri ходит своим каналом и WebMessage popup не «забирает»; (2) «порядок обработчиков» — ни при чём: ранняя и поздняя регистрация (по 322) не помогали, отмены/перекрытия обработчиков нет; (3) «отдельный ICoreWebView2 окна» — интерфейс тот же: на нём работают NavigationStarting/Completed, WebResourceRequested, ExecuteScript, WindowCloseRequested (страховка ловит родной close() — проверка 17 стенда), PostWebMessageAsString (ответ Core → первый документ ДОХОДИТ). Картина по документам: исходный about:blank окна — postMessage доходит; первый настоящий документ — нет; второй (после перехода внутри окна) — доходит и туда и обратно. Отвергнутые попытки: отмена первого перехода в on_navigation и повтор через Navigate (документ после повтора так же глух); IsWebMessageEnabled false→true на NavigationStarting и на NavigationCompleted; поздняя регистрация обработчика. Вывод: после подстановки окна (NewWindowResponse::Create → put_NewWindow) WebView2 не подключает первому настоящему документу порт страницы → хозяин; Core-сторона и порядок обработчиков не виноваты. Пробник и его код — временные, удалены.
+- 26.12.2026, 17:26: ФИКС — запасной транспорт «страница → Core» в popup-окнах. content/popup-ipc-shim.js (новый, init-скриптом ПЕРВЫМ в popup, popup.rs ipc_shim): window.chrome.webview.postMessage для сообщений контентного бандла (JSON-объект с полем duopulse) подменён — сообщение уходит POST телом на адрес-маркер https://duopulse-ipc.invalid/__duopulse_message (popup::IPC_ENDPOINT); прочие сообщения — нативному postMessage. Core (main.rs): install_request_blocker перехватывает адрес первым в WebResourceRequested, читает тело (read_stream) и передаёт handle_content_message — тело WebMessageReceived-обработчика вынесено в общую функцию (два входа, один обработчик: все команды бандла — субтитры, перевод, загрузки, пароли, косметика). Ответы странице — прежний PostWebMessage (в первом документе работает). Хост в зоне .invalid (RFC 6761): без перехвата наружу уходит только DNS-вопрос, тело сообщения — нет. Навигацию, referrer и POST-формы popup не трогает. A/B-флажок DUOPULSE_POPUP_IPC=0. Живой пробник: первый документ popup с фиксом — ответ m0-badge-enabled приходит; с DUOPULSE_POPUP_IPC=0 — тишина (как до карточки).
+- 26.12.2026, 17:28: СТЕНД e2e/popups/popup-window.mjs +3 проверки (18a–18c, всего 24): страница popup'а зовёт известные команды бандла тем же postMessage, что и сам бандл — m0-badge (content/m0-spike.js) → m0-badge-enabled и cosmetic (content/cosmetic.js) → cosmetic-resources, ждёт ответы Core; то же в инкогнито-popup (второй отчёт страницы читается заголовком вкладки). Прогон с фиксом: 24/24 (прежние 21 — 0–17, 8a–8c — зелёные). A/B DUOPULSE_POPUP_IPC=0: 21/24, красные только 18a–18c (m0/cosmetic «timeout»).
+- 26.12.2026, 17:35: ТЕСТЫ И ДОКУМЕНТАЦИЯ: стенд e2e/popups/popup-window.mjs на итоговом exe — 24/24 (A/B DUOPULSE_POPUP_IPC=0 — 21/24, красные только 18a–18c); живой стенд e2e/popups/google-pay-live.mjs (настоящая кнопка Google Pay TEST) — 9/9, поток покупки фиксом не задет; vitest 1311/1311 (102 файла, +7), typecheck чисто; cargo test 47 + 639 (+1 — ipc_shim_carries_endpoint), 0 провалов; cargo build без warnings. docs/02-architecture.md — строка модуля popup переписана (точный диагноз и транспорт; снято устаревшее «userAgentData остаётся Edge WebView2»); AGENTS.md — запись стенда popup-window (+3, 18a–18c); шапка src-tauri/src/popup.rs и content/popup-ipc-shim.js — замеры и отвергнутые попытки; комментарии о WindowCloseRequested поправлены по факту (доходит — страховка install_close_watcher, проверка 17 стенда). Запись в CHANGELOG.md. Версия НЕ собиралась и НЕ поднималась (build: false — флажок Артёма aila-418); коммита нет (commit: false); ROADMAP не менялся (задача планы/этапы не меняет). Временные файлы удалены (папка .tmp-326 с пробником и скриптами правок), генерат src-tauri/gen/schemas/acl-manifests.json возвращён к HEAD (побочный продукт cargo build, к задаче отношения не имеет). Критерии перепроверены по факту — все 4 выполнены, карточка done.

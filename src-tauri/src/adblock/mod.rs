@@ -2533,14 +2533,55 @@ mod tests {
     /// запускает юнит-тесты параллельно, а переменная — одна на процесс.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn service() -> AdblockService {
+    /// Счётчик личных каталогов `service()` (duopulse-336).
+    static SERVICE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Сервис теста с ЛИЧНЫМ каталогом профиля (duopulse-336). Прежние вызовы
+    /// `service()` делили один `duopulse-adblock-test-<pid>`: ENV_LOCK держался
+    /// лишь до конца конструирования, и параллельный тест, выключавший тумблер
+    /// (`set_enabled_inner` пишет settings.json), попадал записью между
+    /// create_dir_all и load_persisted чужого вызова — тот собирался с
+    /// enabled=false, и первый же should_block возвращал false. Разыменовывается
+    /// в AdblockService; каталог удаляется вместе с обёрткой.
+    struct TestService {
+        svc: AdblockService,
+        dir: std::path::PathBuf,
+    }
+
+    impl std::ops::Deref for TestService {
+        type Target = AdblockService;
+
+        fn deref(&self) -> &AdblockService {
+            &self.svc
+        }
+    }
+
+    impl Drop for TestService {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Тестовый сервис в СВОЁМ каталоге (duopulse-336): параллельные тесты не
+    /// делят профиль (settings.json, filters/). ENV_LOCK — только на
+    /// конструирование (реестр списков читает env); после него тесту нельзя
+    /// звать refresh_lists/update_lists без лока — тесты со списками через
+    /// DUOPULSE_ADBLOCK_LISTS держат ENV_LOCK сами и строят сервис вручную.
+    /// Остаток прошлого прогона с тем же pid сносим: номера pid переиспользуются.
+    fn service() -> TestService {
         let _env = ENV_LOCK.lock().unwrap();
-        let dir =
-            std::env::temp_dir().join(format!("duopulse-adblock-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "duopulse-adblock-test-{}-{}",
+            std::process::id(),
+            SERVICE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::env::remove_var("DUOPULSE_ADBLOCK_LISTS");
-        AdblockService::new(&dir)
+        TestService {
+            svc: AdblockService::new(&dir),
+            dir,
+        }
     }
 
     fn engine(rules: &[&str]) -> Engine {
@@ -2902,6 +2943,40 @@ mod tests {
         let st = s.status();
         assert_eq!(st.seen_total, 2, "seen считается и при выключенном");
         assert_eq!(st.blocked_total, 1);
+    }
+
+    #[test]
+    fn service_profile_is_private_per_call() {
+        // duopulse-336, регресс общего каталога: «выключатель» соседнего
+        // теста (set_enabled_inner пишет settings.json в профиль СВОЕГО
+        // сервиса) не должен попадать в чужой service() — свежий сервис всегда
+        // включён; и запись выключателя не должна падать — его каталог не
+        // сносит чужой вызов service(). На прежнем общем каталоге
+        // duopulse-adblock-test-<pid> этот двухнитевой прогон ловил гонку.
+        const N: usize = 1500;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let toggler = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                for _ in 0..N {
+                    if let Err(e) = service().set_enabled_inner(None, false) {
+                        panic!("запись выключателя упала: {e}");
+                    }
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                }
+            })
+        };
+        for i in 0..N {
+            let s = service();
+            assert!(
+                s.inner.lock().unwrap().enabled,
+                "service() собран выключенным (итерация {i}): профиль делится между тестами"
+            );
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        toggler.join().unwrap();
     }
 
     #[test]
@@ -4543,6 +4618,42 @@ mod tests {
         );
         assert!(svc.should_block(None, "https://ad-one.host/x.mp4", "media", Some("https://a.site/")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- duopulse-342: доклад из недоверенной страницы --------------------------
+
+    /// Подделка: сайт A доложил чужой хост — правило обязано действовать
+    /// ТОЛЬКО на страницах сайта A (до правки — глобальное `||host^`).
+    #[test]
+    fn learned_rule_is_scoped_to_reporting_site() {
+        let svc = learned_service("scope");
+        assert_eq!(
+            svc.learn_ad_hosts("site-a.example", &["cdn.site-b.example".into()], &[], &[]),
+            1
+        );
+        let uri = "https://cdn.site-b.example/lib.js";
+        // страницы сайта-докладчика — режет (самообучение работает как было)
+        assert!(svc.should_block(
+            Some("https://site-a.example/page"),
+            uri,
+            "script",
+            Some("https://site-a.example/page")
+        ));
+        // страницы другого сайта — тот же хост проходит
+        assert!(!svc.should_block(
+            Some("https://site-b.example/page"),
+            uri,
+            "script",
+            Some("https://site-b.example/page")
+        ));
+        assert!(!svc.should_block(
+            Some("https://www.other.org/page"),
+            uri,
+            "script",
+            Some("https://www.other.org/page")
+        ));
+        // без источника (ни Referer, ни адреса вкладки) — не режет
+        assert!(!svc.should_block(None, uri, "script", None));
     }
 
     /// Область — eTLD+1 сайта-докладчика (поддомены входят, чужие — нет);

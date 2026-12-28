@@ -20,14 +20,27 @@
 // окна = запрошенный; Chrome-идентичность popup (первый запрос);
 // скриншот; popup не стал вкладкой; window.close() закрывает окно (closed в
 // opener); ссылка target=_blank — по-прежнему фоновая вкладка; window.open без
-// фич — вкладка; popup из инкогнито-вкладки — с opener и в среде открывшей
-// вкладки (то же хранилище — изоляция инкогнито пока отсутствует, отдельная
-// карточка); родной window.close() мимо шима (страховка WindowCloseRequested);
+// фич — вкладка; popup из инкогнито-вкладки — с opener и в ИНКОГНИТО-среде
+// (duopulse-324: чужое хранилище — запись инкогнито, не общего профиля);
+// родной window.close() мимо шима (страховка WindowCloseRequested);
 // консоль без ошибок.
-// Цель CDP инкогнито-вкладки по порту отладки недоступна — фаза инкогнито читает
-// отчёт заголовком вкладки (document.title открывшей страницы → tabs.list).
+// duopulse-326 (+3, 18a–18c): канал контентного бандла popup → Core. WebView2
+// после put_NewWindow не подключает первому настоящему документу окна канал
+// «страница → хозяин» (chrome.webview.postMessage → WebMessageReceived:
+// сообщения не получает никто; Core → страница и следующие документы
+// работают). Фикс — init-скрипт content/popup-ipc-shim.js (первым в popup):
+// сообщения бандла уходят POST на адрес-маркер, Core перехватывает запрос в
+// WebResourceRequested и передаёт тому же обработчику, что у вкладок. Страница
+// popup'а зовёт известные команды бандла (m0-badge, cosmetic) тем же
+// postMessage, что бандл, и ждёт ответы; то же — в инкогнито-popup (второй
+// отчёт страницы читается заголовком вкладки). A/B: DUOPULSE_POPUP_IPC=0.
+// Фаза инкогнито читает отчёт заголовком вкладки (document.title открывшей
+// страницы → tabs.list) — не зависит от того, где цель CDP инкогнито-вкладки.
+// ГРАБЛЯ: WEBVIEW2_USER_DATA_FOLDER ниже заставляет WebView2 игнорировать явный
+// data_directory — схема инкогнито «отдельная user data folder» в этом стенде
+// всегда выглядела общим хранилищем (так и родилась карточка 324).
 //
-// duopulse-337 (+4, 19–19d без 19b): первый запрос ВКЛАДКИ. Вкладка с адресом сайта
+// duopulse-337 (+5, 19–19d): первый запрос ВКЛАДКИ. Вкладка с адресом сайта
 // создавалась сразу с адресом — навигация стартует раньше обработчиков Core
 // (with_webview — сообщение в главный поток), первый запрос уходил с
 // идентичностью WebView2 (UA с Edg/, бренды WebView2 в sec-ch-ua), тогда как
@@ -36,11 +49,10 @@
 // рождается на about:blank и уходит на адрес из замыкания после обработчиков;
 // родовой about:blank не трогает запись вкладки (адрес, документ, история).
 // Проверки по httpLog стенда (первый запрос /opener.html стартовой вкладки —
-// она ленивая, путь materialize; все документы
+// она ленивая, путь materialize; инкогнито-вкладки фазы E; все документы
 // стенда) и по снимкам tabs:updated «медленной» новой вкладки (адрес в баре
 // всегда целевой — about:blank не мелькает). A/B: DUOPULSE_DEFERRED_START=0 —
-// прежний старт, 19/19d краснеют (19b — инкогнито-вкладка с адресом —
-// появляется вместе с инкогнито-фазой E стенда).
+// прежний старт, 19/19b/19d краснеют.
 // Запуск:  node e2e/popups/popup-window.mjs [путь-к-duopulse.exe]
 // Результат: e2e/popups/popup-window-last-run.json (gitignore, рантайм).
 // Скриншот popup-окна — %TEMP%/duopulse-322-popup.png.
@@ -145,6 +157,8 @@ window.__open = (tag, name, features) => {
 };
 window.__send = (msg) => { if (!window.__w) return 'no-w'; window.__w.postMessage(msg, '*'); return 'sent'; };
 const q = new URLSearchParams(location.search);
+// инкогнито-фаза (duopulse-324): вкладка инкогнито пишет СВОЙ ключ до popup
+if (q.get('inc')) localStorage.setItem('dp322', 'incognito-profile');
 if (q.get('auto')) setTimeout(() => window.__open(q.get('auto'), 'gppopup-' + q.get('auto'), q.get('feat')), 400);
 </script></body></html>`;
 const POPUP_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>popup</title></head>
@@ -154,16 +168,54 @@ window.__errs = [];
 addEventListener('error', (e) => window.__errs.push(String(e.message)));
 window.__got = [];
 addEventListener('message', (e) => window.__got.push(typeof e.data === 'string' ? e.data : JSON.stringify(e.data)));
+// duopulse-326: канал контентного бандла popup → Core. Известные команды бандла
+// (m0-badge — content/m0-spike.js, cosmetic — content/cosmetic.js) тем же
+// window.chrome.webview.postMessage, что зовёт бандл; ответы — «message»
+// window.chrome.webview. Итог — компактная строка «<ответ>:<поле>».
+window.__core = [];
+window.__ipc = { m0: 'pending', cosmetic: 'pending' };
+const wv = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+if (!wv) { window.__ipc = { m0: 'no-webview', cosmetic: 'no-webview' }; }
+wv && wv.addEventListener('message', (e) => {
+  let m = null;
+  try { m = JSON.parse(e.data); } catch (err) {}
+  if (m && m.duopulse) window.__core.push(m.duopulse);
+});
+window.__askCore = (key, request, replyName) => new Promise((res) => {
+  const onMsg = (e) => {
+    let m = null;
+    try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (!m || m.duopulse !== replyName) return;
+    clearTimeout(timer);
+    wv.removeEventListener('message', onMsg);
+    window.__ipc[key] = m.duopulse + ':' + (m.enabled ?? m.active);
+    res(m);
+  };
+  const timer = setTimeout(() => {
+    wv.removeEventListener('message', onMsg);
+    window.__ipc[key] = 'timeout';
+    res(null);
+  }, 6000);
+  wv.addEventListener('message', onMsg);
+  wv.postMessage(JSON.stringify(request));
+});
 window.__snap = () => ({ href: location.href, name: window.name, opener: !!window.opener,
   openerSame: (() => { try { return window.opener ? window.opener.location.href : null; } catch (e) { return 'ERR:' + e.message; } })(),
   closed: window.closed, closeShim: String(window.close).indexOf('popup-close') !== -1,
   inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight], pos: [screenX, screenY],
   ls: localStorage.getItem('dp322'), ua: navigator.userAgent,
   brands: (navigator.userAgentData?.brands || []).map((b) => b.brand + '/' + b.version),
-  got: window.__got.slice(), errs: window.__errs.slice() });
+  got: window.__got.slice(), errs: window.__errs.slice(),
+  ipc: { ...window.__ipc }, core: window.__core.slice() });
 const snap = window.__snap();
 document.getElementById('o').textContent = JSON.stringify(snap, null, 1);
 if (window.opener) window.opener.postMessage({ dp322: snap }, '*');
+// duopulse-326: второй отчёт — когда обе команды Core ответили (или истекли);
+// инкогнито-фаза читает итог заголовком открывшей вкладки
+if (wv) Promise.all([
+  window.__askCore('m0', { duopulse: 'm0-badge', probe: 'popup-window-stand' }, 'm0-badge-enabled'),
+  window.__askCore('cosmetic', { duopulse: 'cosmetic', url: location.href }, 'cosmetic-resources'),
+]).then(() => { if (window.opener) window.opener.postMessage({ dp322: window.__snap() }, '*'); });
 </script></body></html>`;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
@@ -340,6 +392,17 @@ const closePopups = async (ui) => {
   await sleep(500);
 };
 
+/** Фаза стенда: упавшая с исключением — одной красной строкой «фаза …»,
+ * прогон идёт дальше (в HEAD от 24.12 определения не было — стенд падал
+ * «phase is not defined» после проверки 10; поймано прогоном duopulse-324). */
+const phase = async (name, fn) => {
+  try {
+    await fn();
+  } catch (e) {
+    check(`фаза «${name}»`, false, String(e?.message || e));
+  }
+};
+
 let app = null;
 let viteBefore = [];
 let tmp = null;
@@ -474,10 +537,10 @@ try {
     !!snap && Math.abs(snap.inner[0] - 520) <= 4 && Math.abs(snap.inner[1] - 420) <= 4,
     `inner=${JSON.stringify(snap?.inner ?? null)}`,
   );
-  // navigator.userAgentData в JS остаётся «Edge WebView2» (override клиентских
-  // хинтов duopulse-259 JS-навигатор не меняет — во вкладках так же, пробник
-  // карточки): идентичность popup сверяем по тому, что видит сервер — первый
-  // запрос несёт UA без Edg/ и sec-ch-ua с брендами Google Chrome.
+  // Идентичность popup по тому, что видит сервер: первый запрос несёт UA без
+  // Edg/ и sec-ch-ua с брендами Google Chrome. До duopulse-325 JS-навигатор
+  // при этом оставался «Microsoft Edge WebView2», а подресурсы страницы уходили
+  // с брендами WebView2 — согласованность JS ↔ провод проверяют 8a–8d ниже.
   const firstReq = httpLog.find((h) => h.url.startsWith("/popup.html?f=feat"));
   check(
     "8. Chrome-идентичность popup: UA в JS как у вкладки (без Edg/), первый запрос — с брендами Google Chrome (sec-ch-ua)",
@@ -488,11 +551,138 @@ try {
       /Google Chrome/.test(firstReq?.ch ?? ""),
     `запрос: ${(firstReq?.ua ?? "").slice(-26)} | ${(firstReq?.ch ?? "").slice(0, 70)} | brands в JS: ${snap?.brands?.slice(0, 2).join(",")}`,
   );
+  // duopulse-325: JS-навигатор согласован с проводом. До правки brands в JS —
+  // «Microsoft Edge WebView2» (и во вкладке, и в popup), а подресурсы страницы
+  // (fetch) уходили с брендами WebView2 при Chrome-брендах у запроса документа.
+  const parseCh = (ch) =>
+    [...String(ch ?? "").matchAll(/"([^"]+)";v="([^"]*)"/g)].map((m) => `${m[1]}/${m[2]}`).sort();
+  const jsPairs = (list) =>
+    (Array.isArray(list) ? list : String(list).split(","))
+      .filter(Boolean)
+      .map((b) => b.replace(/^"|"$/g, ""))
+      .sort();
+  const popupBrands = snap?.brands ?? [];
+  const expected = parseCh(firstReq?.ch);
+  const wireMark = `identity-probe-${Date.now()}`;
+  // недоступная цель — не авария стенда: проверки ниже покраснеют по факту проводов
+  const fetchProbe = async (c, mark) => {
+    try {
+      await c.evalIn(`fetch('/${mark}', { cache: 'no-store' }).then((r) => r.text()).then(() => 1)`);
+    } catch {
+      /* цель недоступна — проверки ниже покраснеют по факту проводов */
+    }
+  };
+  await fetchProbe(opener, `${wireMark}?tab`);
+  if (a) await fetchProbe(a.c, `${wireMark}?popup`);
+  const wireTab = await waitFor(async () => httpLog.find((h) => h.url === `/${wireMark}?tab`) ?? null, 5000);
+  const wirePopup = await waitFor(async () => httpLog.find((h) => h.url === `/${wireMark}?popup`) ?? null, 5000);
+  check(
+    "8a. navigator.userAgentData без «WebView2»/«Microsoft Edge» — вкладка и popup (duopulse-325)",
+    popupBrands.length > 0 &&
+      brandsTab.length > 0 &&
+      [brandsTab, popupBrands.join(",")].every((s) => !/WebView|Edge/.test(s) && /Google Chrome/.test(s)),
+    `вкладка: ${brandsTab.slice(0, 90)} | popup: ${popupBrands.join(",")}`,
+  );
+  check(
+    "8b. бренды в JS = бренды sec-ch-ua реальных запросов: документ popup, fetch из вкладки и popup (duopulse-325)",
+    expected.length === 3 &&
+      JSON.stringify(jsPairs(popupBrands)) === JSON.stringify(expected) &&
+      JSON.stringify(jsPairs(brandsTab)) === JSON.stringify(expected) &&
+      JSON.stringify(parseCh(wireTab?.ch)) === JSON.stringify(expected) &&
+      JSON.stringify(parseCh(wirePopup?.ch)) === JSON.stringify(expected),
+    `документ popup: ${expected.join(",")} | JS вкладки: ${brandsTab} | JS popup: ${popupBrands.join(",")} | fetch вкладки: ${parseCh(wireTab?.ch).join(",")} | fetch popup: ${parseCh(wirePopup?.ch).join(",")}`,
+  );
+  const major = (brandsTab.match(/Google Chrome\/(\d+)/) ?? [])[1] ?? "";
+  const surface = await opener.evalIn(`(() => {
+    const d = navigator.userAgentData;
+    const g = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgentData').get;
+    return d.getHighEntropyValues(['fullVersionList', 'uaFullVersion', 'architecture', 'bitness', 'platformVersion'])
+      .then((v) => JSON.stringify({
+        full: v.fullVersionList.map((b) => b.brand + '/' + b.version).sort(),
+        uaFull: v.uaFullVersion, arch: v.architecture, bit: v.bitness, pv: v.platformVersion,
+        jsonBrands: JSON.parse(JSON.stringify(d)).brands.map((b) => b.brand + '/' + b.version).sort(),
+        inst: d instanceof NavigatorUAData, tag: Object.prototype.toString.call(d),
+        own: Object.getOwnPropertyNames(d).length, proto: Object.getPrototypeOf(d) === NavigatorUAData.prototype,
+        hev: [d.getHighEntropyValues.name, d.getHighEntropyValues.length, String(d.getHighEntropyValues).includes('native code')].join('/'),
+        getter: [g.name, g.length, String(g).includes('native code')].join('/'),
+        navOwn: Object.getOwnPropertyNames(navigator).includes('userAgentData'),
+      }));
+  })()`);
+  let sf = null;
+  try {
+    sf = JSON.parse(surface);
+  } catch {
+    /* упавшее выражение — красная строка проверки ниже */
+  }
+  const sfChecks = sf
+    ? {
+        // версии — как у Rust (major/full из UA: «159.0.0.0», GREASE «24.0.0.0»);
+        // имя GREASE-бренда само содержит слэш — сравниваем целиком
+        fullVersionList: !/WebView|Edge/.test(sf.full.join(","))
+          && JSON.stringify(sf.full) === JSON.stringify(expected.map((p) => p.replace(/\/([^/]+)$/, "/$1.0.0.0"))),
+        uaFullVersion: String(sf.uaFull).startsWith(major),
+        toJSON: !/WebView|Edge/.test(sf.jsonBrands.join(",")),
+        instanceof: sf.inst === true,
+        "toString-тег": sf.tag === "[object NavigatorUAData]",
+        "свои свойства": sf.own === 0,
+        прототип: sf.proto === true,
+        метод: sf.hev === "getHighEntropyValues/1/true",
+        геттер: sf.getter === "get userAgentData/0/true",
+        "navigator без своего свойства": sf.navOwn === false,
+      }
+    : null;
+  const sfBad = sfChecks ? Object.keys(sfChecks).filter((k) => !sfChecks[k]) : ["выражение упало"];
+  // worker'ам init-скрипт не достаётся (в них документы не создаются), а вызов
+  // Emulation без прикреплённой сессии DevTools до них не доходит (проверено
+  // карточкой) — бренды рантайма в worker'ах остаются известной границей:
+  // замер справочно в extra, критерием не является
+  const workerBrands = await opener.evalIn(`new Promise((res) => {
+    try {
+      const src = "postMessage((navigator.userAgentData && navigator.userAgentData.brands || []).map((b) => b.brand + '/' + b.version).join(','))";
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      w.onmessage = (e) => { w.terminate(); res(e.data); };
+      w.onerror = () => res('ERR');
+      setTimeout(() => res('TIMEOUT'), 8000);
+    } catch (e) { res('EXC ' + e.message); }
+  })`);
+  check(
+    "8c. getHighEntropyValues и поверхность navigator.userAgentData (duopulse-325)",
+    !!sf && sfBad.length === 0,
+    sf
+      ? `fullVersionList: ${sf.full.join(",")} | uaFullVersion ${sf.uaFull} | arch ${sf.arch}/${sf.bit} | platformVersion ${sf.pv} | instanceof ${sf.inst} | тег ${sf.tag} | своих свойств ${sf.own} | метод ${sf.hev} | геттер ${sf.getter} | своё свойство navigator ${sf.navOwn} | не сошлось: ${sfBad.join(", ") || "—"} | worker (справочно): ${workerBrands}`
+      : String(surface),
+  );
   const shot = a
     ? await a.c.send("Page.captureScreenshot", { format: "png" }).then((r) => r?.data ?? null).catch(() => null)
     : null;
   if (shot) fs.writeFileSync(SHOT, Buffer.from(shot, "base64"));
   check("9. скриншот popup-окна", !!shot, SHOT);
+
+  // --- duopulse-326: канал контентного бандла popup → Core ----------------------
+  // Первый настоящий документ popup'а (страница из window.open) нативным
+  // WebMessage не владеет — сообщения не доходят ни до Core, ни до opener'а;
+  // init-скрипт popup::ipc_shim носит их POST-ом на адрес-маркер Core. Страница
+  // popup'а зовёт известные команды бандла тем же postMessage, что и сам бандл
+  // (m0-badge, cosmetic); ответы Core — «message» window.chrome.webview.
+  // A/B: DUOPULSE_POPUP_IPC=0 — транспорт выключен, 18a–18c краснеют.
+  const snapIpc = await waitFor(
+    () =>
+      a
+        ?.c.snapOf()
+        .then((s) => (s?.ipc && s.ipc.m0 !== "pending" && s.ipc.cosmetic !== "pending" ? s : null))
+        .catch(() => null),
+    9000,
+  );
+  check(
+    "18a. duopulse-326: команда контентного бандла из ПЕРВОГО документа popup (m0-badge) дошла до Core и вернулась ответом",
+    !!snapIpc && String(snapIpc.ipc.m0).startsWith("m0-badge-enabled:"),
+    `ipc=${JSON.stringify(snapIpc?.ipc ?? null)}`,
+  );
+  check(
+    "18b. duopulse-326: вторая команда бандла (cosmetic → cosmetic-resources) из первого документа — с ответом Core",
+    !!snapIpc && String(snapIpc.ipc.cosmetic).startsWith("cosmetic-resources:"),
+    `ipc=${JSON.stringify(snapIpc?.ipc ?? null)} | ответы Core документу: ${JSON.stringify(snapIpc?.core ?? [])}`,
+  );
   // соединение с popup живо до фазы B — window.close() уходит через него
 
   // --- фаза B: window.close() из popup ------------------------------------------
@@ -547,7 +737,7 @@ try {
   // --- фаза E: popup из инкогнито-вкладки -----------------------------------------
   await phase("13-15. инкогнито", async () => {
     await opener.evalIn("localStorage.setItem('dp322', 'normal-profile'); localStorage.getItem('dp322')");
-    const incUrl = `${base}/opener.html?auto=inc&feat=${encodeURIComponent(FEATURES)}`;
+    const incUrl = `${base}/opener.html?auto=inc&inc=1&feat=${encodeURIComponent(FEATURES)}`;
     await ui.evalIn(
       `window.__duopulse.tabs.open({ url: ${JSON.stringify(incUrl)}, incognito: true }).then(() => 'ok', (e) => 'err:' + e)`,
     );
@@ -573,17 +763,43 @@ try {
         ? `opener=${ps.opener} openerSame=${ps.openerSame} outer=${JSON.stringify(ps.outer)} ret=${inc?.ret}`
         : "отчёт в заголовке вкладки не появился",
     );
-    // Среда popup'а — открывшей вкладки: то же хранилище, что видит она сама
-    // (в изолированной инкогнито-среде оба null).
+    // Среда popup'а — ИНКОГНИТО (duopulse-324): вкладка инкогнито записала
+    // свой ключ, popup видит его (не null и не «normal-profile»), а общий
+    // профиль ключа инкогнито не видит.
+    const normalLs = await opener.evalIn("localStorage.getItem('dp322')");
     check(
-      "14. popup из инкогнито-вкладки живёт в среде открывшей вкладки (то же хранилище)",
-      !!inc && ps.ls === inc.ls,
-      `ls вкладка=${JSON.stringify(inc?.ls)} popup=${JSON.stringify(ps.ls)}`,
+      "14. popup из инкогнито-вкладки живёт в инкогнито-среде (чужое хранилище: запись инкогнито, общий профиль её не видит)",
+      !!inc && inc.ls === "incognito-profile" && ps.ls === "incognito-profile" && normalLs === "normal-profile",
+      `ls вкладка=${JSON.stringify(inc?.ls)} popup=${JSON.stringify(ps.ls)} общий=${JSON.stringify(normalLs)}`,
     );
     check(
       "15. Chrome-идентичность инкогнито-popup (UA без Edg/)",
       !!inc && !/Edg\//.test(ps.ua ?? "Edg/"),
       `ua=${ps.ua}`
+    );
+    // duopulse-326: канал popup → Core в ИНКОГНИТО-popup — второй отчёт
+    // страницы (после ответов Core) читаем заголовком вкладки, как первый
+    const rowIpc = await waitFor(
+      async () => {
+        for (const r of await tabRows(ui)) {
+          if (!r.includes("auto=inc") || !r.includes("DP322 ")) continue;
+          try {
+            const ipc = JSON.parse(r.slice(r.indexOf("DP322 ") + 6)).snap?.dp322?.ipc;
+            if (ipc && ipc.m0 !== "pending" && ipc.cosmetic !== "pending") return ipc;
+          } catch {
+            /* чужой заголовок */
+          }
+        }
+        return null;
+      },
+      20000,
+    );
+    check(
+      "18c. duopulse-326: команды бандла из инкогнито-popup доходят до Core (m0-badge, cosmetic) с ответом",
+      !!rowIpc &&
+        String(rowIpc.m0).startsWith("m0-badge-enabled:") &&
+        String(rowIpc.cosmetic).startsWith("cosmetic-resources:"),
+      `ipc=${JSON.stringify(rowIpc ?? null)}`,
     );
   });
 
@@ -626,6 +842,14 @@ try {
       "19. duopulse-337: первый запрос стартовой вкладки — UA без Edg/, sec-ch-ua с брендами Google Chrome",
       chrome(startReq),
       show(startReq),
+    );
+    // инкогнито-вкладка с адресом (фаза E) — тот же отложенный старт: до правки
+    // её webview стартовал с UI-бандла и уходил на адрес ДО обработчиков
+    const incReq = httpLog.find((h) => h.url.startsWith("/opener.html?auto=inc"));
+    check(
+      "19b. duopulse-337: первый запрос инкогнито-вкладки с адресом — Chrome-идентичность",
+      chrome(incReq),
+      show(incReq),
     );
     // Родовой about:blank не мелькает в баре: снимки tabs:updated новой
     // «медленной» вкладки за время до ContentLoading — адрес всегда целевой

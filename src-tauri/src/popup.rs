@@ -22,12 +22,18 @@
 //! контента ставятся ДО навигации — первый запрос popup'а несёт
 //! Chrome-идентичность (duopulse-259: UA без Edg/, sec-ch-ua с брендами Google
 //! Chrome; у вкладки первый запрос её обгоняет). navigator.userAgentData в JS
-//! при этом остаётся «Edge WebView2» — override клиентских хинтов в этой сборке
-//! WebView2 не меняет JS-навигатор ни в popup, ни во вкладках (состояние 259,
-//! не этой карточки). WebMessage из документа popup'а и WindowCloseRequested до
-//! обработчиков Core не доходят (ни наш COM-обработчик, ни IPC Tauri) —
-//! контентный бандл в popup-окнах работает без ответов Core; события навигации,
-//! сетевой перехват и заголовок приходят исправно.
+//! согласован с запросами с duopulse-325 (content_machinery! кладёт init-скрипт
+//! content/chrome-identity.js с старта документа, Core переписывает брендовые
+//! sec-ch-ua подресурсов). WebMessage ПЕРВОГО настоящего документа popup'а до
+//! Core не доходит (duopulse-326: WebView2 после подстановки окна не подключает
+//! каналу «страница → хозяин» этот документ — сообщения не получает никто;
+//! ответы Core → страница и все следующие документы работают; замеры и
+//! отвергнутые попытки — шапка content/popup-ipc-shim.js). Транспорт подменяет
+//! init-скрипт ipc_shim: сообщения бандла уходят POST на адрес-маркер
+//! IPC_ENDPOINT, Core перехватывает запрос и передаёт тому же обработчику, что
+//! WebMessageReceived вкладок. WindowCloseRequested до Core доходит (страховка
+//! install_close_watcher ловит родной close() мимо шима — проверка 17 стенда).
+//! События навигации, сетевой перехват и заголовок приходят исправно.
 //!
 //! window.close() страницы: первый скрипт popup-окна — шим CLOSE_SHIM: close()
 //! ведёт на адрес-маркер CLOSE_URL, on_navigation его ловит и закрывает окно
@@ -56,12 +62,12 @@ const FALLBACK_SCREEN: (f64, f64) = (1920.0, 1080.0);
 /// на него, on_navigation ловит, закрывает окно и отменяет навигацию.
 const CLOSE_URL: &str = "about:blank#duopulse-popup-close";
 
-/// window.close() страницы popup-окна. Хост не узнаёт о нативном close():
-/// WindowCloseRequested до обработчиков Core не доходит (та же особенность
-/// подставленного окна, что и у WebMessage — см. шапку), а без close не живёт
-/// ни одно окно оплаты/авторизации. Шим ставится первым скриптом popup-окна и
-/// только в верхнем документе: close() ведёт на адрес-маркер CLOSE_URL —
-/// событие навигации Core видит и закрывает окно.
+/// window.close() страницы popup-окна. Родной close() Core видит только
+/// событием WindowCloseRequested (wry на него лишь разрушает контейнер webview
+/// — окно закрывает страховка install_close_watcher), а без close не живёт ни
+/// одно окно оплаты/авторизации. Шим ставится до скриптов страницы (после
+/// транспорта ipc_shim) и только в верхнем документе: close() ведёт на
+/// адрес-маркер CLOSE_URL — событие навигации Core видит и закрывает окно.
 const CLOSE_SHIM: &str = r#"(function () {
   if (window.top !== window) return;
   try {
@@ -77,6 +83,27 @@ const CLOSE_SHIM: &str = r#"(function () {
     });
   } catch (e) {}
 })();"#;
+
+/// Адрес-маркер транспорта сообщений контента popup-окон (duopulse-326,
+/// content/popup-ipc-shim.js): init-скрипт шлёт сообщения бандла POST-ом сюда,
+/// Core перехватывает запрос в WebResourceRequested (install_request_blocker)
+/// и передаёт телу тот же обработчик, что у WebMessageReceived вкладок. Хост
+/// в зарезервированной зоне .invalid (RFC 6761): без перехвата запрос не
+/// уйдёт дальше DNS-вопроса об имени — тело сообщения наружу не попадает.
+pub(crate) const IPC_ENDPOINT: &str = "https://duopulse-ipc.invalid/__duopulse_message";
+
+const IPC_SHIM_SOURCE: &str = include_str!("../../content/popup-ipc-shim.js");
+
+/// Init-скрипт транспорта popup-окна (первым, до бандла). Пустая строка —
+/// транспорт выключен (DUOPULSE_POPUP_IPC=0: A/B стендов — в первом документе
+/// окна ответы Core пропадают, как до карточки).
+fn ipc_shim() -> String {
+    if std::env::var("DUOPULSE_POPUP_IPC").map(|v| v != "0").unwrap_or(true) {
+        IPC_SHIM_SOURCE.replace("__DUOPULSE_POPUP_IPC_ENDPOINT__", IPC_ENDPOINT)
+    } else {
+        String::new()
+    }
+}
 
 struct Popup {
     label: String,
@@ -290,7 +317,10 @@ pub(crate) fn new_window_handler(
 /// размер/позиция — из фич запроса (урезаны до экрана, без позиции — центр
 /// окна владельца), owned-окно владельца. Возвращается строителю ответа
 /// NewWindowResponse::Create — навигацию на адрес запроса выполнит WebView2
-/// после Deferral.
+/// после Deferral. Popup из инкогнито-вкладки — тоже InPrivate (duopulse-324):
+/// среду открывшего переносит window_features, режим инкогнито — только
+/// здесь; popup без флага рождался в общем профиле, и WebView2 не навигировал
+/// его из InPrivate-вкладки (окно стояло на about:blank).
 pub(crate) fn open(
     app: &AppHandle,
     opener: &str,
@@ -329,15 +359,23 @@ pub(crate) fn open(
         .unwrap_or_else(|| center_on(owner.as_ref(), width, height));
     let start = WebviewUrl::External(Url::parse("about:blank").expect("about:blank — валидный URL"));
     let mut builder = WebviewWindowBuilder::new(app, &label, start)
+        // Транспорт сообщений контента — первым: первый настоящий документ
+        // popup'а не владеет нативным каналом страницы → Core (duopulse-326)
+        .initialization_script(&ipc_shim())
         .initialization_script(CLOSE_SHIM)
         .title("")
         .resizable(true)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         .focused(true)
+        // Инкогнито-вкладка → инкогнито-окно (duopulse-324): тот же профиль
+        // InPrivate, что у открывшего webview — popup видит сессию
+        // инкогнито-вкладки, общий профиль не видит данных popup.
+        .incognito(incognito)
         // Сперва фичи запроса: window_features подставляет ОКРУЖЕНИЕ открывшего
         // webview (условие Create: тот же профиль; инкогнито-вкладка →
         // инкогнито-окно); затем урезанные размер/позицию — поздние вызовы
-        // перекрывают ранние.
+        // перекрывают ранние. Режим инкогнито фичи НЕ переносят — только флагом
+        // выше.
         .window_features(features)
         .position(x, y)
         .inner_size(width, height);
@@ -370,6 +408,10 @@ pub(crate) fn open(
             // значению) — обработчик window.close() вешаем на тот же core.
             let controller = wv.controller();
             crate::install_content_handlers(wv, &app_handlers, &label_handlers);
+            if incognito {
+                // контроль изоляции (duopulse-324): popup обязан быть InPrivate
+                crate::tabs::note_inprivate(&controller, &label_handlers);
+            }
             if let Ok(core) = controller.CoreWebView2() {
                 install_close_watcher(&core, &app_handlers, &label_handlers);
             }
@@ -438,6 +480,19 @@ mod tests {
         assert!(scheme_allowed(&Url::parse("about:blank").unwrap()));
         assert!(!scheme_allowed(&Url::parse("javascript:alert(1)").unwrap()));
         assert!(!scheme_allowed(&Url::parse("file:///C:/Windows/win.ini").unwrap()));
+    }
+
+    /// Транспорт duopulse-326: шим несёт адрес-маркер Core ровно одним
+    /// местом, после подстановки адрес в скрипте есть, маркера не остаётся.
+    /// A/B-флажок DUOPULSE_POPUP_IPC=0 читает окружение процесса — его держит
+    /// стенд e2e/popups/popup-window.mjs.
+    #[test]
+    fn ipc_shim_carries_endpoint() {
+        assert!(IPC_ENDPOINT.starts_with("https://duopulse-ipc.invalid/"));
+        assert_eq!(IPC_SHIM_SOURCE.matches("__DUOPULSE_POPUP_IPC_ENDPOINT__").count(), 1);
+        let shim = IPC_SHIM_SOURCE.replace("__DUOPULSE_POPUP_IPC_ENDPOINT__", IPC_ENDPOINT);
+        assert!(shim.contains(IPC_ENDPOINT));
+        assert!(!shim.contains("__DUOPULSE_POPUP_IPC_ENDPOINT__"));
     }
 
     /// Реестр попапов: инкогнито-флаг, принадлежность окну и закрытие по

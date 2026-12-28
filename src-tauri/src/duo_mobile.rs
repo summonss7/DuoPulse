@@ -48,8 +48,11 @@ pub const INNERTUBE_CLIENT_VERSION: &str = "20.10.38";
 /// по клиентам раздельно, на «плохих» адресах (мобильные операторы, CGNAT)
 /// клиент отказывает лишь на части видео. UA — родной клиент приложения
 /// iOS (с Chrome-UA ответ тот же; родный надёжнее при ужесточениях).
+#[cfg_attr(desktop, allow(dead_code))]
 pub const INNERTUBE_FALLBACK_CLIENT: &str = "IOS";
+#[cfg_attr(desktop, allow(dead_code))]
 pub const INNERTUBE_FALLBACK_CLIENT_VERSION: &str = "20.10.4";
+#[cfg_attr(desktop, allow(dead_code))]
 pub const FALLBACK_USER_AGENT: &str =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)";
 /// UA браузера: пробы прошли и с python-requests, и с Chrome — берём Chrome
@@ -379,6 +382,7 @@ fn selection_request_checks() {
 // --- duopulse-335: запасной клиент и выбор тела дорожки (чистые, тесты везде) --
 
 /// Тело POST /youtubei/v1/player запасным клиентом (INNERTUBE_FALLBACK_CLIENT).
+#[cfg_attr(desktop, allow(dead_code))]
 pub fn fallback_request_body(video_id: &str, hl: Option<&str>) -> serde_json::Value {
     let mut client = serde_json::json!({
         "clientName": INNERTUBE_FALLBACK_CLIENT,
@@ -401,6 +405,7 @@ pub fn fallback_request_body(video_id: &str, hl: Option<&str>) -> serde_json::Va
 
 /// В player-ответе есть дорожки субтитров (видео без них — не отказ клиента,
 /// запасной переспрос ничего не добавит).
+#[cfg_attr(desktop, allow(dead_code))]
 pub fn has_caption_tracks(player: &serde_json::Value) -> bool {
     player
         .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
@@ -411,9 +416,11 @@ pub fn has_caption_tracks(player: &serde_json::Value) -> bool {
 
 /// Одна попытка GET тела дорожки: Ok(Ok((статус, тело))) | Ok(Err(код не-2xx))
 /// | Err(транспорт).
+#[cfg_attr(desktop, allow(dead_code))]
 pub type FetchAttempt = Result<Result<(u16, String), u16>, String>;
 
 /// Попытка успешна: 200 с непустым телом.
+#[cfg_attr(desktop, allow(dead_code))]
 pub fn attempt_good(a: &FetchAttempt) -> bool {
     matches!(a, Ok(Ok((200, body))) if !body.trim().is_empty())
 }
@@ -424,6 +431,7 @@ pub fn attempt_good(a: &FetchAttempt) -> bool {
 /// json3 при неудачном исходном остаётся (фронтенд покажет «дорожка без
 /// реплик»): именно так timedtext отвечает на запрос без PO-токена — вторая
 /// попытка здесь уже была, повторять то же бессмысленно.
+#[cfg_attr(desktop, allow(dead_code))]
 pub fn pick_cue_attempt(json3: FetchAttempt, raw: FetchAttempt) -> FetchAttempt {
     if attempt_good(&json3) {
         return json3;

@@ -445,6 +445,7 @@ unsafe fn install_request_blocker(
     env: &ICoreWebView2Environment,
     app: &AppHandle,
     tab_id: &str,
+    identity: Option<std::sync::Arc<ChromeIdentityHeaders>>,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
@@ -484,7 +485,7 @@ unsafe fn install_request_blocker(
     let app = app.clone();
     let tab_id = tab_id.to_string();
     core.add_WebResourceRequested(
-        &WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
+        &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else {
                 return Ok(());
             };
@@ -492,6 +493,28 @@ unsafe fn install_request_blocker(
             let mut uri_pw = PWSTR::null();
             request.Uri(&mut uri_pw)?;
             let uri = webview2_com::CoTaskMemPWSTR::from(uri_pw).to_string();
+            // Транспорт сообщений контента popup-окон (duopulse-326,
+            // popup::IPC_SHIM): POST с телом сообщения на адрес-маркер — тот же
+            // обработчик, что у WebMessageReceived вкладок (sender — CoreWebView2
+            // popup'а, ответы странице уходят ему PostWebMessage). Первым: адрес
+            // не должен дойти ни до движка блокировщика, ни до сети.
+            if uri.starts_with(crate::popup::IPC_ENDPOINT) {
+                let message = match request.Content() {
+                    Ok(stream) => read_stream(&stream).ok().flatten(),
+                    Err(_) => None,
+                }
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_default();
+                handle_content_message(&app, &tab_id, &message, sender.as_ref());
+                let response = env.CreateWebResourceResponse(
+                    None,
+                    200,
+                    &HSTRING::from("OK"),
+                    &HSTRING::from("Content-Type: application/json\r\nAccess-Control-Allow-Origin: *"),
+                )?;
+                args.SetResponse(&response)?;
+                return Ok(());
+            }
             if uri.contains(BLOCK_TEST_PATH) {
                 let response = env.CreateWebResourceResponse(
                     None,
@@ -508,6 +531,12 @@ unsafe fn install_request_blocker(
             let is_http = uri.starts_with("http://") || uri.starts_with("https://");
             if !is_http {
                 return Ok(());
+            }
+            // Chrome-идентичность подресурсов (duopulse-325): брендовые
+            // клиентские подсказки — как у запроса документа (для документов
+            // переписывает тем же значением, что ставит Emulation).
+            if let Some(identity) = identity.as_deref() {
+                apply_chrome_identity_headers(&request, identity);
             }
             let rtype = resource_type_name(&args);
             let referer = referer_of(&request);
@@ -1051,497 +1080,516 @@ unsafe fn install_content_messaging(core: &ICoreWebView2, app: &AppHandle, tab_i
                 return Ok(()); // бинарное сообщение — не наше
             }
             let msg = webview2_com::CoTaskMemPWSTR::from(msg_pw).to_string();
-            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&msg) else {
-                return Ok(());
-            };
-            if parsed["duopulse"] == "close-panel" {
-                // клик по контенту страницы: выпадающая панель хрома — мимо
-                chrome_panel::on_content_close_message(&app);
-            } else if parsed["duopulse"] == "hotkey" {
-                if let Some(key) = parsed["key"].as_str() {
-                    app.state::<tabs::TabManager>().handle_hotkey(&app, key);
-                }
-            } else if parsed["duopulse"] == "spa-url" {
-                // SPA-навигация документа (карточка duopulse-057):
-                // pushState/replaceState/popstate из content/url-watch.js —
-                // загрузки документа нет, адрес вкладки Core актуализирует
-                // здесь (omnibox, история, сессия).
-                if let Some(url) = parsed["url"].as_str() {
-                    app.state::<tabs::TabManager>().on_spa_url(&app, &tab_id, url);
-                }
-            } else if parsed["duopulse"] == "app-menu" {
-                // Кнопка «⋮» оверлея app-окна (duopulse-255): нативное меню
-                // управления приложением у точки клика (модально — таска).
-                if let (Some(x), Some(y)) = (parsed["x"].as_f64(), parsed["y"].as_f64()) {
-                    if let Some(id) = app.state::<webapps::window::AppWindows>().id_of(&tab_id) {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(e) = webapps::menu::show_app_menu(&app, &id, x, y).await {
-                                eprintln!("[webapps] меню приложения: {e}");
-                            }
-                        });
-                    }
-                }
-            } else if parsed["duopulse"] == "app-zoom" {
-                // Ctrl+= / Ctrl+- / Ctrl+0 в app-окне (duopulse-255):
-                // WebView2 не даёт аксселераторов сам — клавиши ловит
-                // оверлей content/appmenu.ts, Core двигает масштаб по сетке
-                // меню к ближайшему шагу (как у Chrome).
-                if let Some(id) = app.state::<webapps::window::AppWindows>().id_of(&tab_id) {
-                    let act = parsed["act"].as_str().unwrap_or("");
-                    let cur = app.state::<webapps::appstate::AppStateStore>().zoom_pct(&id);
-                    match act {
-                        "in" => {
-                            let pct = webapps::menu::nearest_step(cur, true);
-                            webapps::menu::apply_zoom(&app, &id, pct);
-                        }
-                        "out" => {
-                            let pct = webapps::menu::nearest_step(cur, false);
-                            webapps::menu::apply_zoom(&app, &id, pct);
-                        }
-                        "reset" => webapps::menu::apply_zoom(&app, &id, 100),
-                        _ => {}
-                    }
-                }
-            } else if parsed["duopulse"] == "media" {
-                if let Some(playing) = parsed["playing"].as_bool() {
-                    app.state::<tabs::TabManager>()
-                        .on_media(&app, &tab_id, playing);
-                }
-            } else if parsed["duopulse"] == "ad-learn" {
-                // Самообучение адблока (duopulse-314): преролл-детектор
-                // контент-бандла (content/ad-learn.ts) докладывает хосты
-                // рекламного видео и VAST-цепочки — Core дописывает правила
-                // в learned-файл и подменяет крошечный движок без пересборки.
-                // duopulse-342: сайт доклада — адрес САМОЙ вкладки по данным Core
-                // (TabManager), а не поле «page» сообщения: init-скрипты исполняются
-                // в главном мире страницы, и любой её скрипт может прислать
-                // «ad-learn» от имени другого сайта. Core сверяет поле с адресом
-                // вкладки (не совпало — доклад отброшен) и пишет правило с областью
-                // сайта-источника. Инкогнито не учит: правило с датой и сайтом
-                // попало бы в файл профиля — след закрытого визита (паритет
-                // duopulse-315 мобильной ветки).
-                let hosts = |key: &str| -> Vec<String> {
-                    parsed[key]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                let manager = app.state::<tabs::TabManager>();
-                if !manager.is_incognito(&tab_id) {
-                    let added = manager.url_of(&tab_id).map_or(0, |tab_url| {
-                        app.state::<std::sync::Arc<adblock::AdblockService>>().learn_ad_hosts_report(
-                            parsed["page"].as_str(),
-                            Some(&tab_url),
-                            &hosts("media"),
-                            &hosts("vast"),
-                            &hosts("content"),
-                        )
-                    });
-                    if added > 0 {
-                        eprintln!("[adblock-learn] вкладка {tab_id}: +{added} правил");
-                    }
-                }
-} else if parsed["duopulse"] == "video" {
-                // Детектор <video> content-бандла субтитров (задача 3.2):
-                // проброс в UI событием контракта. Детектор эмитит только по
-                // факту (новое видео/смена ключа), повторов не бывает.
-                // Задача 3.7: tab_id — кнопка «duo»/панель следят за активной
-                // вкладкой; сервис состояния чистит прошлое видео.
-                if let (Some(video_key), Some(can_tracks)) = (
-                    parsed["videoKey"].as_str(),
-                    parsed["canTracks"].as_bool(),
-                ) {
-                    eprintln!("[subtitles] video detected: {video_key} (tab {tab_id}, canTracks={can_tracks})");
-                    let service = app.state::<subtitles::service::SubtitlesService>();
-                    service.on_video(&tab_id, video_key, can_tracks);
-                    let _ = bridge::emit::<bridge::PageVideoDetected>(
-                        &app,
-                        &bridge::PageVideoDetected {
-                            tab_id: tab_id.clone(),
-                            video_key: video_key.to_string(),
-                            can_tracks,
-                        },
-                    );
-                }
-            } else if parsed["duopulse"] == "tracks" {
-                // Полный список дорожек от YouTube-адаптера (задача 3.3) в
-                // сервис состояния + событие subtitles:tracks_ready (3.7):
-                // панель наполняет выбор языков/переводов. note (duopulse-228)
-                // — статус добычи: «сессия без captions» (фолбэк ядром/его
-                // отказ) против «у видео нет субтитров»; журнал ниже.
-                if let Some(video_key) = parsed["videoKey"].as_str() {
-                    let base = parse_base_tracks(&parsed["base"]);
-                    let translations = parse_translation_langs(&parsed["translations"]);
-                    let note = parsed["note"].as_str().unwrap_or_default().to_string();
-                    eprintln!(
-                        "[subtitles] tracks: {video_key} — {} дорожек, {} переводов (путь {}, tab {tab_id}){}",
-                        base.len(),
-                        translations.len(),
-                        parsed["path"].as_str().unwrap_or("?"),
-                        if note.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {note}")
-                        },
-                    );
-                    let service = app.state::<subtitles::service::SubtitlesService>();
-                    let st = service.on_tracks(&tab_id, video_key, base, translations, note);
-                    let _ = bridge::emit::<bridge::SubtitlesTracksReadyEvent>(
-                        &app,
-                        &bridge::SubtitlesTracksReady {
-                            tab_id: tab_id.clone(),
-                            video_key: video_key.to_string(),
-                            base: st.base,
-                            translations: st.translations,
-                            note: st.list_note.clone(),
-                        },
-                    );
-                }
-            } else if parsed["duopulse"] == "set-state" {
-                // Состояние показа content-слоя (задача 3.7): сервис состояния
-                // + событие subtitles:set_applied — кнопка «duo» (выкл/1/дуо/
-                // три) и панель обновляются; via — источник изменения.
-                let state = parse_set_state(&parsed);
-                let via = parsed["via"].as_str().unwrap_or("?").to_string();
-                // duopulse-128: последнее пользовательское вкл/выкл duo — в
-                // настройки. duopulse-203: показ на новых видео теперь
-                // включён всегда (память больше не гейтит video-auto), флаг
-                // остаётся согласием на автоперевод файлов/фреймов — пишем
-                // его только от ЯВНЫх переключений показа (alt-d/панель);
-                // транзиентные select/remove/load_file могли мимоходом
-                // записать false («набор пуст») и молча вырубить автоперевод.
-                if matches!(via.as_str(), "alt-d" | "panel") {
-                    settings::save_last_duo_enabled(&proxy::profile_dir(), state.enabled);
-                }
-                eprintln!(
-                    "[subtitles] set-state: {} — {} дорожек (via {via}, tab {tab_id})",
-                    if state.enabled { "вкл" } else { "выкл" },
-                    state.tracks.len(),
-                );
-                let service = app.state::<subtitles::service::SubtitlesService>();
-                let st = service.on_set_state(&tab_id, state);
-                let _ = bridge::emit::<bridge::SubtitlesSetAppliedEvent>(
-                    &app,
-                    &bridge::SubtitlesSetApplied {
-                        tab_id: tab_id.clone(),
-                        video_key: st.video_key.clone(),
-                        enabled: st.enabled,
-                        tracks: st.tracks.clone(),
-                        offset_ms: st.offset_ms,
-                        style: st.style.clone(),
-                        via,
-                    },
-                );
-            } else if parsed["duopulse"] == "file-tracks" {
-                // Файловые дорожки в наборе (задача 3.6): журнал до сервисной
-                // обвязки subtitles.* (панель — задача 3.7).
-                let applied = parsed["applied"].as_u64().unwrap_or(0);
-                let failures = parsed["failures"].as_u64().unwrap_or(0);
-                let dropped = parsed["dropped"].as_u64().unwrap_or(0);
-                let via = parsed["via"].as_str().unwrap_or("drop");
-                eprintln!(
-                    "[subtitles] file-tracks: применено {applied}, отказов {failures}, сверх набора {dropped} ({via}, tab {tab_id})"
-                );
-            } else if parsed["duopulse"] == "auto-translate-file" {
-                // Автоперевод файловой дорожки запущен (карточка duopulse-177):
-                // телеметрия решения (сам перевод — конвейер «translate-track»,
-                // его прогресс — события subtitles:translate_progress).
-                if let (Some(video_key), Some(target)) =
-                    (parsed["videoKey"].as_str(), parsed["targetLang"].as_str())
-                {
-                    let source = parsed["sourceLang"].as_str().unwrap_or("?");
-                    let cues = parsed["cues"].as_u64().unwrap_or(0);
-                    eprintln!(
-                        "[subtitles] auto-translate-file: {video_key} {source} → {target} ({cues} cue, tab {tab_id})"
-                    );
-                }
-            } else if parsed["duopulse"] == "auto-translate-embed" {
-                // Автоперевод дорожки плеер-фрейма кино-сайта запущен
-                // (duopulse-196: «другие видеохостинги» — у плееров нет tlang,
-                // вторую строку дуо поднимает облако). Телеметрия решения.
-                if let (Some(video_key), Some(target)) =
-                    (parsed["videoKey"].as_str(), parsed["targetLang"].as_str())
-                {
-                    let source = parsed["sourceLang"].as_str().unwrap_or("?");
-                    let cues = parsed["cues"].as_u64().unwrap_or(0);
-                    eprintln!(
-                        "[subtitles] auto-translate-embed: {video_key} {source} → {target} ({cues} cue, tab {tab_id})"
-                    );
-                }
-            } else if parsed["duopulse"] == "parse-subtitles" {
-                // Разбор payload дорожки в Core (задача 3.3): канонические
-                // парсеры задачи 3.1, формат — автодетект по содержимому.
-                if let (Some(req_id), Some(payload)) =
-                    (parsed["reqId"].as_u64(), parsed["payload"].as_str())
-                {
-                    let parsed_cues = if payload.len() > 4 * 1024 * 1024 {
-                        eprintln!(
-                            "[subtitles] parse reqId={req_id}: payload {} КБ — сверх лимита",
-                            payload.len() / 1024
-                        );
-                        None
-                    } else {
-                        Some(subtitles::parse_auto(payload))
-                    };
-                    let reply = match parsed_cues {
-                        Some(out) => {
-                            let mut r = serde_json::json!({
-                                "duopulse": "subtitles-parsed",
-                                "reqId": req_id,
-                                "ok": true,
-                                "cues": out.cues.iter().map(|c| serde_json::json!({
-                                    "startMs": c.start_ms, "endMs": c.end_ms, "text": c.text,
-                                })).collect::<Vec<_>>(),
-                                "warnings": out.warnings.iter()
-                                    .map(|w| format!("строка {}: {}", w.line, w.message))
-                                    .collect::<Vec<_>>(),
-                            });
-                            // Реплики верхнего расположения (.ass \an7/8/9, карточка
-                            // duopulse-178): боковой канал — startMs, Cue не меняется.
-                            if !out.top_cue_starts.is_empty() {
-                                r["topStarts"] = serde_json::json!(out.top_cue_starts);
-                            }
-                            r
-                        }
-                        None => serde_json::json!({
-                            "duopulse": "subtitles-parsed",
-                            "reqId": req_id,
-                            "ok": false,
-                            "error": "payload слишком большой",
-                        }),
-                    };
-                    post_to_page(sender.as_ref(), &reply);
-                }
-            } else if parsed["duopulse"] == "download-subs" {
-                // Ответ content-слоя на duopulse-download-subs (карточка
-                // duopulse-118): cues дорожки выбранного языка — заданию
-                // загрузки (поток ждёт в канале, напишет .srt в каталог).
-                if let Some(req_id) = parsed["reqId"].as_u64() {
-                    let service = app.state::<download::DownloadService>();
-                    if !service.deliver_subs_reply(req_id, parsed.clone()) {
-                        eprintln!("[download] subs reqId={req_id}: задание не найдено/успло");
-                    }
-                }
-            } else if parsed["duopulse"] == "font-request" {
-                // Гарнитура субтитров (карточка duopulse-068): контент-оверлей
-                // живёт в контексте страницы, где фирменные @font-face не
-                // загружены (CSP) — Core отдаёт woff2-сабсеты гарнитуры base64,
-                // контент регистрирует их FontFace'ами из ArrayBuffer (без
-                // сетевой загрузки — CSP не подчинён). Один запрос на гарнитуру
-                // на вкладку: контент кеширует по имени.
-                if let Some(family) = parsed["family"].as_str() {
-                    let faces = subtitles::fonts::family_faces(family);
-                    let reply = if faces.is_empty() {
-                        serde_json::json!({
-                            "duopulse": "font-data",
-                            "family": family,
-                            "ok": false,
-                            "error": "гарнитура не требует доставки",
-                        })
-                    } else {
-                        serde_json::json!({
-                            "duopulse": "font-data",
-                            "family": family,
-                            "ok": true,
-                            "faces": faces.iter().map(|f| serde_json::json!({
-                                "weight": f.weight,
-                                "unicodeRange": f.unicode_range,
-                                "data": subtitles::fonts::base64(f.data),
-                            })).collect::<Vec<_>>(),
-                        })
-                    };
-                    post_to_page(sender.as_ref(), &reply);
-                }
-            } else if parsed["duopulse"] == "translate-track" {
-                // Перевод дорожки облаком (задача 4.2): cues — у content-слоя,
-                // конвейер (кэш → пачки → провайдер → кэш) — src/translate/.
-                // Обработчик сразу уходит в spawn_blocking ( COM-поток не
-                // блокируем), прогресс — событием subtitles:translate_progress.
-                translate::handle_translate_request(&app, &tab_id, &parsed);
-            } else if parsed["duopulse"] == "translate-selection" {
-                // Смена языков в баббле перевода выделения (карточки
-                // duopulse-098/116): текст — из меню (эхом), источник и
-                // несколько целей — выбор бабла; конвейер — тот же
-                // gtx-перевод; ответ — WebMessage тому же документу.
-                if let Some(text) = parsed["text"].as_str() {
-                    let source = parsed["source"].as_str().unwrap_or("auto").to_string();
-                    let targets: Vec<String> = parsed["targets"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .or_else(|| {
-                            parsed["target"]
-                                .as_str()
-                                .map(|t| vec![t.to_string()])
-                        })
-                        .unwrap_or_default();
-                    if !targets.is_empty() {
-                        // выбранные в бабле языки — подпись пункта меню в след. раз
-                        translate_menu::note_selection_langs(&source, &targets);
-                        handle_selection_translate(
-                            &app,
-                            sender.as_ref(),
-                            text,
-                            &source,
-                            &targets,
-                            parsed["reqId"].as_u64().unwrap_or(0),
-                        );
-                    }
-                }
-            } else if parsed["duopulse"] == "translate-page-set-target" {
-                // Цель перевода страницы из бара контента (карточка
-                // duopulse-244): подпись пункта контекстного меню и дефолт
-                // «⋮»-меню (bridge translate.page_begin) ведут на неё.
-                if let Some(target) = parsed["target"].as_str() {
-                    translate_menu::note_page_target(target);
-                }
-            } else if parsed["duopulse"] == "view-source-payload" {
-                // «Просмотреть код страницы» (duopulse-301, «как в Chrome»):
-                // скрипт сбора (viewsource::COLLECT_JS — пункт контекстного
-                // меню или bridge viewsource.begin) привёз HTML. Кладём в
-                // хранилище слотов и открываем вкладку-просмотрщик
-                // duopulse://viewsource?id=<N>; инкогнито-источник открывает
-                // приватную вкладку — HTML сессии не покидает режим.
-                if let (Some(html), Some(url)) = (parsed["html"].as_str(), parsed["url"].as_str())
-                {
-                    let title = parsed["title"].as_str().unwrap_or("").to_string();
-                    let mode = parsed["mode"].as_str().unwrap_or("").to_string();
-                    let id = viewsource::store(html, url, &title, &mode);
-                    let incognito = app
-                        .state::<tabs::TabManager>()
-                        .snapshot()
-                        .tabs
-                        .iter()
-                        .any(|t| t.id == tab_id && t.incognito);
-                    let address = viewsource::viewsource_url(id);
-                    let app = app.clone();
-                    // открытие вкладки — блокирующий round-trip на главный
-                    // поток (spawn_tab), из COM-колбэка — через async-пул
-                    tauri::async_runtime::spawn(async move {
-                        let manager = app.state::<tabs::TabManager>();
-                        if let Err(e) = manager.open(&app, Some(address), None, incognito) {
-                            eprintln!("[viewsource] вкладка-просмотрщик не открылась: {e}");
-                        }
-                    });
-                }
-            } else if parsed["duopulse"] == "webapp-meta" {
-                // Мета «установить сайт как приложение» (этап 1 duopulse-243):
-                // ответ content/webapp.ts на probe (bridge webapps.meta).
-                // Кэш по вкладке для webapps.install, копия — событием
-                // webapps:meta в UI-панель установки (reqId связывает запрос).
-                if let Some(meta) = webapps::WebAppMetaSnapshot::from_message(&parsed) {
-                    let req_id = parsed["reqId"].as_i64().unwrap_or(-1);
-                    app.state::<webapps::MetaCache>().put(&tab_id, meta.clone());
-                    let _ = bridge::emit::<bridge::WebappsMetaEvent>(
-                        &app,
-                        &bridge::WebappsMeta {
-                            req_id,
-                            meta,
-                        },
-                    );
-                }
-            } else if parsed["duopulse"] == "asr-begin" {
-                // Распознавание речи (карточка duopulse-060): URL аудио — у
-                // content-слоя, конвейер (самофетч → декод → чанки → движок →
-                // кэш) — src/asr/pipeline.rs; обработчик сразу уходит в
-                // spawn_blocking, прогресс — subtitles:asr_progress.
-                asr::pipeline::handle_asr_begin(&app, &tab_id, &parsed);
-            } else if parsed["duopulse"] == "yt-fallback" {
-                // Фолбэк-добыча дорожек ядром (карточка duopulse-228): ответ
-                // страницы без captions при живом videoDetails — переспросить
-                // player innertube (ANDROID) свежей анонимной сессией; ответ —
-                // document-событием вкладки (паттерн asr-begin), сеть — в
-                // отдельной нити (COM-поток не блокируем).
-                yt_fallback::handle_yt_fallback(&app, &tab_id, &parsed);
-            } else if parsed["duopulse"] == "gtx-translate" {
-                // Перевод пачки cue-текстов бесплатным gtx (duopulse-228):
-                // вторая строка дуо на фолбэк-дорожках, где tlang подписью
-                // baseUrl не покрыт. Ответ — document-событием вкладки.
-                yt_fallback::handle_gtx_translate(&app, &tab_id, &parsed);
-            } else if parsed["duopulse"] == "password-candidate" {
-                // Сабмит формы логина (этап 2 duopulse-108): content-слой
-                // нашёл пару логин+пароль. Решение и пароль — в Core
-                // (passwords/prompts.rs), UI получает событие без пароля.
-                handle_password_candidate(&app, &tab_id, &parsed);
-            } else if parsed["duopulse"] == "passwords-lookup" {
-                // Страница с полем пароля (этап 2 duopulse-108): есть ли
-                // сохранённые логины для origin вкладки — список usernames
-                // (без паролей) тем же документом для автозаполнения.
-                handle_passwords_lookup(&app, &tab_id, sender.as_ref());
-            } else if parsed["duopulse"] == "passwords-fill" {
-                // Клик по полю (этап 2): пароль выбранного логина — тем же
-                // документом. Origin — по URL вкладки Core, содержимому
-                // сообщения не верим: чужие пароли наружу не утекают.
-                handle_passwords_fill(&app, &tab_id, &parsed, sender.as_ref());
-            } else if parsed["duopulse"] == "m0-badge" {
-                // Галочка «Диагностика» (карточка duopulse-129): бейдж M0
-                // (content/m0-spike.js) показывается только при включённой
-                // настройке; читаем файл на каждый новый документ — смена
-                // галочки действует после перезагрузки страницы.
-                let reply = serde_json::json!({
-                    "duopulse": "m0-badge-enabled",
-                    "enabled": crate::settings::load_diagnostics(&crate::proxy::profile_dir())
-                        .m0_badge,
-                });
-                post_to_page(sender.as_ref(), &reply);
-            } else if parsed["duopulse"] == "cosmetic" {
-                if let Some(url) = parsed["url"].as_str() {
-                    let res = app
-                        .state::<std::sync::Arc<adblock::AdblockService>>()
-                        .cosmetic_resources(url);
-                    let reply = serde_json::json!({
-                        "duopulse": "cosmetic-resources",
-                        "url": url,
-                        "active": res.active,
-                        "ready": res.ready,
-                        "hide": res.hide,
-                        "generichide": res.generichide,
-                        "injectedScript": res.injected_script,
-                    });
-                    post_to_page(sender.as_ref(), &reply);
-                }
-            } else if parsed["duopulse"] == "cosmetic-generic" {
-                if let Some(url) = parsed["url"].as_str() {
-                    let classes: Vec<String> = parsed["classes"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let ids: Vec<String> = parsed["ids"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let selectors = app
-                        .state::<std::sync::Arc<adblock::AdblockService>>()
-                        .cosmetic_generic_selectors(url, &classes, &ids);
-                    let reply = serde_json::json!({
-                        "duopulse": "cosmetic-generic-selectors",
-                        "url": url,
-                        "selectors": selectors,
-                    });
-                    post_to_page(sender.as_ref(), &reply);
-                }
-            }
+            handle_content_message(&app, &tab_id, &msg, sender.as_ref());
             Ok(())
         })),
         std::ptr::null_mut(),
     )
     .expect("add_WebMessageReceived");
+}
+
+/// Сообщение контентного бандла от webview «tab_id» (JSON-строка): разбор и
+/// маршрутизация по полю «duopulse» — перечень команд выше, у
+/// install_content_messaging. Два входа с одним обработчиком: WebMessageReceived
+/// вкладки (install_content_messaging) и адрес-маркер popup-окон
+/// (install_request_blocker, duopulse-326 — первый настоящий документ
+/// popup'а нативным каналом не владеет). sender — CoreWebView2 документа-
+/// отправителя: ответы уходят ему PostWebMessage (post_to_page).
+#[cfg(windows)]
+unsafe fn handle_content_message(
+    app: &AppHandle,
+    tab_id: &str,
+    msg: &str,
+    sender: Option<&ICoreWebView2>,
+) {
+    let app = app.clone();
+    let tab_id = tab_id.to_string();
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(msg) else {
+        return;
+    };
+    if parsed["duopulse"] == "close-panel" {
+        // клик по контенту страницы: выпадающая панель хрома — мимо
+        chrome_panel::on_content_close_message(&app);
+    } else if parsed["duopulse"] == "hotkey" {
+        if let Some(key) = parsed["key"].as_str() {
+            app.state::<tabs::TabManager>().handle_hotkey(&app, key);
+        }
+    } else if parsed["duopulse"] == "spa-url" {
+        // SPA-навигация документа (карточка duopulse-057):
+        // pushState/replaceState/popstate из content/url-watch.js —
+        // загрузки документа нет, адрес вкладки Core актуализирует
+        // здесь (omnibox, история, сессия).
+        if let Some(url) = parsed["url"].as_str() {
+            app.state::<tabs::TabManager>().on_spa_url(&app, &tab_id, url);
+        }
+    } else if parsed["duopulse"] == "app-menu" {
+        // Кнопка «⋮» оверлея app-окна (duopulse-255): нативное меню
+        // управления приложением у точки клика (модально — таска).
+        if let (Some(x), Some(y)) = (parsed["x"].as_f64(), parsed["y"].as_f64()) {
+            if let Some(id) = app.state::<webapps::window::AppWindows>().id_of(&tab_id) {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = webapps::menu::show_app_menu(&app, &id, x, y).await {
+                        eprintln!("[webapps] меню приложения: {e}");
+                    }
+                });
+            }
+        }
+    } else if parsed["duopulse"] == "app-zoom" {
+        // Ctrl+= / Ctrl+- / Ctrl+0 в app-окне (duopulse-255):
+        // WebView2 не даёт аксселераторов сам — клавиши ловит
+        // оверлей content/appmenu.ts, Core двигает масштаб по сетке
+        // меню к ближайшему шагу (как у Chrome).
+        if let Some(id) = app.state::<webapps::window::AppWindows>().id_of(&tab_id) {
+            let act = parsed["act"].as_str().unwrap_or("");
+            let cur = app.state::<webapps::appstate::AppStateStore>().zoom_pct(&id);
+            match act {
+                "in" => {
+                    let pct = webapps::menu::nearest_step(cur, true);
+                    webapps::menu::apply_zoom(&app, &id, pct);
+                }
+                "out" => {
+                    let pct = webapps::menu::nearest_step(cur, false);
+                    webapps::menu::apply_zoom(&app, &id, pct);
+                }
+                "reset" => webapps::menu::apply_zoom(&app, &id, 100),
+                _ => {}
+            }
+        }
+    } else if parsed["duopulse"] == "media" {
+        if let Some(playing) = parsed["playing"].as_bool() {
+            app.state::<tabs::TabManager>()
+                .on_media(&app, &tab_id, playing);
+        }
+    } else if parsed["duopulse"] == "ad-learn" {
+        // Самообучение адблока (duopulse-314): преролл-детектор
+        // контент-бандла (content/ad-learn.ts) докладывает хосты
+        // рекламного видео и VAST-цепочки — Core дописывает правила
+        // в learned-файл и подменяет крошечный движок без пересборки.
+        // duopulse-342: сайт доклада — адрес САМОЙ вкладки по данным Core
+        // (TabManager), а не поле «page» сообщения: init-скрипты исполняются
+        // в главном мире страницы, и любой её скрипт может прислать
+        // «ad-learn» от имени другого сайта. Core сверяет поле с адресом
+        // вкладки (не совпало — доклад отброшен) и пишет правило с областью
+        // сайта-источника. Инкогнито не учит: правило с датой и сайтом
+        // попало бы в файл профиля — след закрытого визита (паритет
+        // duopulse-315 мобильной ветки).
+        let hosts = |key: &str| -> Vec<String> {
+            parsed[key]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let manager = app.state::<tabs::TabManager>();
+        if !manager.is_incognito(&tab_id) {
+            let added = manager.url_of(&tab_id).map_or(0, |tab_url| {
+                app.state::<std::sync::Arc<adblock::AdblockService>>().learn_ad_hosts_report(
+                    parsed["page"].as_str(),
+                    Some(&tab_url),
+                    &hosts("media"),
+                    &hosts("vast"),
+                    &hosts("content"),
+                )
+            });
+            if added > 0 {
+                eprintln!("[adblock-learn] вкладка {tab_id}: +{added} правил");
+            }
+        }
+    } else if parsed["duopulse"] == "video" {
+        // Детектор <video> content-бандла субтитров (задача 3.2):
+        // проброс в UI событием контракта. Детектор эмитит только по
+        // факту (новое видео/смена ключа), повторов не бывает.
+        // Задача 3.7: tab_id — кнопка «duo»/панель следят за активной
+        // вкладкой; сервис состояния чистит прошлое видео.
+        if let (Some(video_key), Some(can_tracks)) = (
+            parsed["videoKey"].as_str(),
+            parsed["canTracks"].as_bool(),
+        ) {
+            eprintln!("[subtitles] video detected: {video_key} (tab {tab_id}, canTracks={can_tracks})");
+            let service = app.state::<subtitles::service::SubtitlesService>();
+            service.on_video(&tab_id, video_key, can_tracks);
+            let _ = bridge::emit::<bridge::PageVideoDetected>(
+                &app,
+                &bridge::PageVideoDetected {
+                    tab_id: tab_id.clone(),
+                    video_key: video_key.to_string(),
+                    can_tracks,
+                },
+            );
+        }
+    } else if parsed["duopulse"] == "tracks" {
+        // Полный список дорожек от YouTube-адаптера (задача 3.3) в
+        // сервис состояния + событие subtitles:tracks_ready (3.7):
+        // панель наполняет выбор языков/переводов. note (duopulse-228)
+        // — статус добычи: «сессия без captions» (фолбэк ядром/его
+        // отказ) против «у видео нет субтитров»; журнал ниже.
+        if let Some(video_key) = parsed["videoKey"].as_str() {
+            let base = parse_base_tracks(&parsed["base"]);
+            let translations = parse_translation_langs(&parsed["translations"]);
+            let note = parsed["note"].as_str().unwrap_or_default().to_string();
+            eprintln!(
+                "[subtitles] tracks: {video_key} — {} дорожек, {} переводов (путь {}, tab {tab_id}){}",
+                base.len(),
+                translations.len(),
+                parsed["path"].as_str().unwrap_or("?"),
+                if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {note}")
+                },
+            );
+            let service = app.state::<subtitles::service::SubtitlesService>();
+            let st = service.on_tracks(&tab_id, video_key, base, translations, note);
+            let _ = bridge::emit::<bridge::SubtitlesTracksReadyEvent>(
+                &app,
+                &bridge::SubtitlesTracksReady {
+                    tab_id: tab_id.clone(),
+                    video_key: video_key.to_string(),
+                    base: st.base,
+                    translations: st.translations,
+                    note: st.list_note.clone(),
+                },
+            );
+        }
+    } else if parsed["duopulse"] == "set-state" {
+        // Состояние показа content-слоя (задача 3.7): сервис состояния
+        // + событие subtitles:set_applied — кнопка «duo» (выкл/1/дуо/
+        // три) и панель обновляются; via — источник изменения.
+        let state = parse_set_state(&parsed);
+        let via = parsed["via"].as_str().unwrap_or("?").to_string();
+        // duopulse-128: последнее пользовательское вкл/выкл duo — в
+        // настройки. duopulse-203: показ на новых видео теперь
+        // включён всегда (память больше не гейтит video-auto), флаг
+        // остаётся согласием на автоперевод файлов/фреймов — пишем
+        // его только от ЯВНЫх переключений показа (alt-d/панель);
+        // транзиентные select/remove/load_file могли мимоходом
+        // записать false («набор пуст») и молча вырубить автоперевод.
+        if matches!(via.as_str(), "alt-d" | "panel") {
+            settings::save_last_duo_enabled(&proxy::profile_dir(), state.enabled);
+        }
+        eprintln!(
+            "[subtitles] set-state: {} — {} дорожек (via {via}, tab {tab_id})",
+            if state.enabled { "вкл" } else { "выкл" },
+            state.tracks.len(),
+        );
+        let service = app.state::<subtitles::service::SubtitlesService>();
+        let st = service.on_set_state(&tab_id, state);
+        let _ = bridge::emit::<bridge::SubtitlesSetAppliedEvent>(
+            &app,
+            &bridge::SubtitlesSetApplied {
+                tab_id: tab_id.clone(),
+                video_key: st.video_key.clone(),
+                enabled: st.enabled,
+                tracks: st.tracks.clone(),
+                offset_ms: st.offset_ms,
+                style: st.style.clone(),
+                via,
+            },
+        );
+    } else if parsed["duopulse"] == "file-tracks" {
+        // Файловые дорожки в наборе (задача 3.6): журнал до сервисной
+        // обвязки subtitles.* (панель — задача 3.7).
+        let applied = parsed["applied"].as_u64().unwrap_or(0);
+        let failures = parsed["failures"].as_u64().unwrap_or(0);
+        let dropped = parsed["dropped"].as_u64().unwrap_or(0);
+        let via = parsed["via"].as_str().unwrap_or("drop");
+        eprintln!(
+            "[subtitles] file-tracks: применено {applied}, отказов {failures}, сверх набора {dropped} ({via}, tab {tab_id})"
+        );
+    } else if parsed["duopulse"] == "auto-translate-file" {
+        // Автоперевод файловой дорожки запущен (карточка duopulse-177):
+        // телеметрия решения (сам перевод — конвейер «translate-track»,
+        // его прогресс — события subtitles:translate_progress).
+        if let (Some(video_key), Some(target)) =
+            (parsed["videoKey"].as_str(), parsed["targetLang"].as_str())
+        {
+            let source = parsed["sourceLang"].as_str().unwrap_or("?");
+            let cues = parsed["cues"].as_u64().unwrap_or(0);
+            eprintln!(
+                "[subtitles] auto-translate-file: {video_key} {source} → {target} ({cues} cue, tab {tab_id})"
+            );
+        }
+    } else if parsed["duopulse"] == "auto-translate-embed" {
+        // Автоперевод дорожки плеер-фрейма кино-сайта запущен
+        // (duopulse-196: «другие видеохостинги» — у плееров нет tlang,
+        // вторую строку дуо поднимает облако). Телеметрия решения.
+        if let (Some(video_key), Some(target)) =
+            (parsed["videoKey"].as_str(), parsed["targetLang"].as_str())
+        {
+            let source = parsed["sourceLang"].as_str().unwrap_or("?");
+            let cues = parsed["cues"].as_u64().unwrap_or(0);
+            eprintln!(
+                "[subtitles] auto-translate-embed: {video_key} {source} → {target} ({cues} cue, tab {tab_id})"
+            );
+        }
+    } else if parsed["duopulse"] == "parse-subtitles" {
+        // Разбор payload дорожки в Core (задача 3.3): канонические
+        // парсеры задачи 3.1, формат — автодетект по содержимому.
+        if let (Some(req_id), Some(payload)) =
+            (parsed["reqId"].as_u64(), parsed["payload"].as_str())
+        {
+            let parsed_cues = if payload.len() > 4 * 1024 * 1024 {
+                eprintln!(
+                    "[subtitles] parse reqId={req_id}: payload {} КБ — сверх лимита",
+                    payload.len() / 1024
+                );
+                None
+            } else {
+                Some(subtitles::parse_auto(payload))
+            };
+            let reply = match parsed_cues {
+                Some(out) => {
+                    let mut r = serde_json::json!({
+                        "duopulse": "subtitles-parsed",
+                        "reqId": req_id,
+                        "ok": true,
+                        "cues": out.cues.iter().map(|c| serde_json::json!({
+                            "startMs": c.start_ms, "endMs": c.end_ms, "text": c.text,
+                        })).collect::<Vec<_>>(),
+                        "warnings": out.warnings.iter()
+                            .map(|w| format!("строка {}: {}", w.line, w.message))
+                            .collect::<Vec<_>>(),
+                    });
+                    // Реплики верхнего расположения (.ass \an7/8/9, карточка
+                    // duopulse-178): боковой канал — startMs, Cue не меняется.
+                    if !out.top_cue_starts.is_empty() {
+                        r["topStarts"] = serde_json::json!(out.top_cue_starts);
+                    }
+                    r
+                }
+                None => serde_json::json!({
+                    "duopulse": "subtitles-parsed",
+                    "reqId": req_id,
+                    "ok": false,
+                    "error": "payload слишком большой",
+                }),
+            };
+            post_to_page(sender, &reply);
+        }
+    } else if parsed["duopulse"] == "download-subs" {
+        // Ответ content-слоя на duopulse-download-subs (карточка
+        // duopulse-118): cues дорожки выбранного языка — заданию
+        // загрузки (поток ждёт в канале, напишет .srt в каталог).
+        if let Some(req_id) = parsed["reqId"].as_u64() {
+            let service = app.state::<download::DownloadService>();
+            if !service.deliver_subs_reply(req_id, parsed.clone()) {
+                eprintln!("[download] subs reqId={req_id}: задание не найдено/успло");
+            }
+        }
+    } else if parsed["duopulse"] == "font-request" {
+        // Гарнитура субтитров (карточка duopulse-068): контент-оверлей
+        // живёт в контексте страницы, где фирменные @font-face не
+        // загружены (CSP) — Core отдаёт woff2-сабсеты гарнитуры base64,
+        // контент регистрирует их FontFace'ами из ArrayBuffer (без
+        // сетевой загрузки — CSP не подчинён). Один запрос на гарнитуру
+        // на вкладку: контент кеширует по имени.
+        if let Some(family) = parsed["family"].as_str() {
+            let faces = subtitles::fonts::family_faces(family);
+            let reply = if faces.is_empty() {
+                serde_json::json!({
+                    "duopulse": "font-data",
+                    "family": family,
+                    "ok": false,
+                    "error": "гарнитура не требует доставки",
+                })
+            } else {
+                serde_json::json!({
+                    "duopulse": "font-data",
+                    "family": family,
+                    "ok": true,
+                    "faces": faces.iter().map(|f| serde_json::json!({
+                        "weight": f.weight,
+                        "unicodeRange": f.unicode_range,
+                        "data": subtitles::fonts::base64(f.data),
+                    })).collect::<Vec<_>>(),
+                })
+            };
+            post_to_page(sender, &reply);
+        }
+    } else if parsed["duopulse"] == "translate-track" {
+        // Перевод дорожки облаком (задача 4.2): cues — у content-слоя,
+        // конвейер (кэш → пачки → провайдер → кэш) — src/translate/.
+        // Обработчик сразу уходит в spawn_blocking ( COM-поток не
+        // блокируем), прогресс — событием subtitles:translate_progress.
+        translate::handle_translate_request(&app, &tab_id, &parsed);
+    } else if parsed["duopulse"] == "translate-selection" {
+        // Смена языков в баббле перевода выделения (карточки
+        // duopulse-098/116): текст — из меню (эхом), источник и
+        // несколько целей — выбор бабла; конвейер — тот же
+        // gtx-перевод; ответ — WebMessage тому же документу.
+        if let Some(text) = parsed["text"].as_str() {
+            let source = parsed["source"].as_str().unwrap_or("auto").to_string();
+            let targets: Vec<String> = parsed["targets"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .or_else(|| {
+                    parsed["target"]
+                        .as_str()
+                        .map(|t| vec![t.to_string()])
+                })
+                .unwrap_or_default();
+            if !targets.is_empty() {
+                // выбранные в бабле языки — подпись пункта меню в след. раз
+                translate_menu::note_selection_langs(&source, &targets);
+                handle_selection_translate(
+                    &app,
+                    sender,
+                    text,
+                    &source,
+                    &targets,
+                    parsed["reqId"].as_u64().unwrap_or(0),
+                );
+            }
+        }
+    } else if parsed["duopulse"] == "translate-page-set-target" {
+        // Цель перевода страницы из бара контента (карточка
+        // duopulse-244): подпись пункта контекстного меню и дефолт
+        // «⋮»-меню (bridge translate.page_begin) ведут на неё.
+        if let Some(target) = parsed["target"].as_str() {
+            translate_menu::note_page_target(target);
+        }
+    } else if parsed["duopulse"] == "view-source-payload" {
+        // «Просмотреть код страницы» (duopulse-301, «как в Chrome»):
+        // скрипт сбора (viewsource::COLLECT_JS — пункт контекстного
+        // меню или bridge viewsource.begin) привёз HTML. Кладём в
+        // хранилище слотов и открываем вкладку-просмотрщик
+        // duopulse://viewsource?id=<N>; инкогнито-источник открывает
+        // приватную вкладку — HTML сессии не покидает режим.
+        if let (Some(html), Some(url)) = (parsed["html"].as_str(), parsed["url"].as_str())
+        {
+            let title = parsed["title"].as_str().unwrap_or("").to_string();
+            let mode = parsed["mode"].as_str().unwrap_or("").to_string();
+            let id = viewsource::store(html, url, &title, &mode);
+            let incognito = app
+                .state::<tabs::TabManager>()
+                .snapshot()
+                .tabs
+                .iter()
+                .any(|t| t.id == tab_id && t.incognito);
+            let address = viewsource::viewsource_url(id);
+            let app = app.clone();
+            // открытие вкладки — блокирующий round-trip на главный
+            // поток (spawn_tab), из COM-колбэка — через async-пул
+            tauri::async_runtime::spawn(async move {
+                let manager = app.state::<tabs::TabManager>();
+                if let Err(e) = manager.open(&app, Some(address), None, incognito) {
+                    eprintln!("[viewsource] вкладка-просмотрщик не открылась: {e}");
+                }
+            });
+        }
+    } else if parsed["duopulse"] == "webapp-meta" {
+        // Мета «установить сайт как приложение» (этап 1 duopulse-243):
+        // ответ content/webapp.ts на probe (bridge webapps.meta).
+        // Кэш по вкладке для webapps.install, копия — событием
+        // webapps:meta в UI-панель установки (reqId связывает запрос).
+        if let Some(meta) = webapps::WebAppMetaSnapshot::from_message(&parsed) {
+            let req_id = parsed["reqId"].as_i64().unwrap_or(-1);
+            app.state::<webapps::MetaCache>().put(&tab_id, meta.clone());
+            let _ = bridge::emit::<bridge::WebappsMetaEvent>(
+                &app,
+                &bridge::WebappsMeta {
+                    req_id,
+                    meta,
+                },
+            );
+        }
+    } else if parsed["duopulse"] == "asr-begin" {
+        // Распознавание речи (карточка duopulse-060): URL аудио — у
+        // content-слоя, конвейер (самофетч → декод → чанки → движок →
+        // кэш) — src/asr/pipeline.rs; обработчик сразу уходит в
+        // spawn_blocking, прогресс — subtitles:asr_progress.
+        asr::pipeline::handle_asr_begin(&app, &tab_id, &parsed);
+    } else if parsed["duopulse"] == "yt-fallback" {
+        // Фолбэк-добыча дорожек ядром (карточка duopulse-228): ответ
+        // страницы без captions при живом videoDetails — переспросить
+        // player innertube (ANDROID) свежей анонимной сессией; ответ —
+        // document-событием вкладки (паттерн asr-begin), сеть — в
+        // отдельной нити (COM-поток не блокируем).
+        yt_fallback::handle_yt_fallback(&app, &tab_id, &parsed);
+    } else if parsed["duopulse"] == "gtx-translate" {
+        // Перевод пачки cue-текстов бесплатным gtx (duopulse-228):
+        // вторая строка дуо на фолбэк-дорожках, где tlang подписью
+        // baseUrl не покрыт. Ответ — document-событием вкладки.
+        yt_fallback::handle_gtx_translate(&app, &tab_id, &parsed);
+    } else if parsed["duopulse"] == "password-candidate" {
+        // Сабмит формы логина (этап 2 duopulse-108): content-слой
+        // нашёл пару логин+пароль. Решение и пароль — в Core
+        // (passwords/prompts.rs), UI получает событие без пароля.
+        handle_password_candidate(&app, &tab_id, &parsed);
+    } else if parsed["duopulse"] == "passwords-lookup" {
+        // Страница с полем пароля (этап 2 duopulse-108): есть ли
+        // сохранённые логины для origin вкладки — список usernames
+        // (без паролей) тем же документом для автозаполнения.
+        handle_passwords_lookup(&app, &tab_id, sender);
+    } else if parsed["duopulse"] == "passwords-fill" {
+        // Клик по полю (этап 2): пароль выбранного логина — тем же
+        // документом. Origin — по URL вкладки Core, содержимому
+        // сообщения не верим: чужие пароли наружу не утекают.
+        handle_passwords_fill(&app, &tab_id, &parsed, sender);
+    } else if parsed["duopulse"] == "m0-badge" {
+        // Галочка «Диагностика» (карточка duopulse-129): бейдж M0
+        // (content/m0-spike.js) показывается только при включённой
+        // настройке; читаем файл на каждый новый документ — смена
+        // галочки действует после перезагрузки страницы.
+        let reply = serde_json::json!({
+            "duopulse": "m0-badge-enabled",
+            "enabled": crate::settings::load_diagnostics(&crate::proxy::profile_dir())
+                .m0_badge,
+        });
+        post_to_page(sender, &reply);
+    } else if parsed["duopulse"] == "cosmetic" {
+        if let Some(url) = parsed["url"].as_str() {
+            let res = app
+                .state::<std::sync::Arc<adblock::AdblockService>>()
+                .cosmetic_resources(url);
+            let reply = serde_json::json!({
+                "duopulse": "cosmetic-resources",
+                "url": url,
+                "active": res.active,
+                "ready": res.ready,
+                "hide": res.hide,
+                "generichide": res.generichide,
+                "injectedScript": res.injected_script,
+            });
+            post_to_page(sender, &reply);
+        }
+    } else if parsed["duopulse"] == "cosmetic-generic" {
+        if let Some(url) = parsed["url"].as_str() {
+            let classes: Vec<String> = parsed["classes"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ids: Vec<String> = parsed["ids"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let selectors = app
+                .state::<std::sync::Arc<adblock::AdblockService>>()
+                .cosmetic_generic_selectors(url, &classes, &ids);
+            let reply = serde_json::json!({
+                "duopulse": "cosmetic-generic-selectors",
+                "url": url,
+                "selectors": selectors,
+            });
+            post_to_page(sender, &reply);
+        }
+    }
 }
 
 /// Смена языков перевода выделения (бабл, карточки duopulse-098/116):
@@ -1887,59 +1935,185 @@ fn chrome_identity_from_ua(ua: &str) -> Option<(String, String, String)> {
 }
 
 #[cfg(windows)]
-pub(crate) unsafe fn apply_chrome_identity(core: &ICoreWebView2) {
+pub(crate) unsafe fn apply_chrome_identity(
+    core: &ICoreWebView2,
+) -> Option<std::sync::Arc<ChromeIdentityHeaders>> {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
     use windows_core::{HSTRING, Interface, PWSTR};
 
-    if std::env::var("DUOPULSE_CHROME_IDENTITY")
-        .map(|v| v == "0")
-        .unwrap_or(false)
-    {
-        return;
+    if !chrome_identity_enabled() {
+        return None;
     }
     let Ok(settings) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) else {
-        return;
+        return None;
     };
     let mut ua_pw = PWSTR::null();
     if settings.UserAgent(&mut ua_pw).is_err() {
-        return;
+        return None;
     }
     let ua = webview2_com::CoTaskMemPWSTR::from(ua_pw).to_string();
     let Some((cleaned, major, full)) = chrome_identity_from_ua(&ua) else {
-        return;
+        return None;
     };
     if cleaned != ua && settings.SetUserAgent(&HSTRING::from(cleaned.as_str())).is_err() {
-        return;
+        return None;
     }
-    let params = serde_json::json!({
-        "userAgent": cleaned,
-        "userAgentMetadata": {
-            "brands": [
-                { "brand": "Chromium", "version": major },
-                { "brand": "Google Chrome", "version": major },
-                { "brand": "Not.A/Brand", "version": "24" },
-            ],
-            "fullVersionList": [
-                { "brand": "Chromium", "version": full },
-                { "brand": "Google Chrome", "version": full },
-                { "brand": "Not.A/Brand", "version": "24.0.0.0" },
-            ],
-            "fullVersion": full,
-            "platform": "Windows",
-            "platformVersion": "19.0.0",
-            "architecture": "x86",
-            "model": "",
-            "mobile": false,
-            "bitness": "64",
-            "wow64": false,
-        },
-    });
+    // duopulse-325: метаданные — из chrome_identity_metadata (тот же источник,
+    // что JS-навигатор); заголовки — на перезапись подресурсов
+    // (install_request_blocker), пакет — в Emulation (заголовки документов).
+    // До навигатора нового документа и worker'ов вызов без сессии DevTools не
+    // доходит (замер стенда e2e/popups/popup-window.mjs) — JS-поверхность
+    // согласует init-скрипт content/chrome-identity.js.
+    let metadata = chrome_identity_metadata(&major, &full);
+    let headers = std::sync::Arc::new(ChromeIdentityHeaders::from_metadata(&metadata));
+    let params = serde_json::json!({ "userAgent": cleaned, "userAgentMetadata": metadata });
+    call_set_user_agent_override(core, &params.to_string());
+    Some(headers)
+}
+
+/// Выключатель стендов (A/B): DUOPULSE_CHROME_IDENTITY=0 — общий для заголовков
+/// документов (apply_chrome_identity), перезаписи подресурсов и JS-навигатора
+/// (content/chrome-identity.js).
+pub(crate) fn chrome_identity_enabled() -> bool {
+    !std::env::var("DUOPULSE_CHROME_IDENTITY")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+}
+
+/// Бренды и статические поля метаданных Chrome-идентичности — единственный
+/// источник трёх потребителей: Emulation.setUserAgentOverride (заголовки
+/// документов), перезапись подресурсов (ChromeIdentityHeaders) и JS-навигатор
+/// (content/chrome-identity.js — константы сверяет тест
+/// chrome_identity_js_constants).
+#[cfg(any(windows, test))]
+const CHROME_IDENTITY_BRANDS: [&str; 2] = ["Chromium", "Google Chrome"];
+#[cfg(any(windows, test))]
+const CHROME_IDENTITY_GREASE: (&str, &str) = ("Not.A/Brand", "24");
+#[cfg(any(windows, test))]
+const CHROME_IDENTITY_PLATFORM_VERSION: &str = "19.0.0";
+#[cfg(any(windows, test))]
+const CHROME_IDENTITY_ARCH: (&str, &str) = ("x86", "64");
+
+/// Метаданные Chrome-идентичности по версиям движка (duopulse-259) — пакет
+/// userAgentMetadata для Emulation.setUserAgentOverride.
+#[cfg(any(windows, test))]
+fn chrome_identity_metadata(major: &str, full: &str) -> serde_json::Value {
+    serde_json::json!({
+        "brands": [
+            { "brand": CHROME_IDENTITY_BRANDS[0], "version": major },
+            { "brand": CHROME_IDENTITY_BRANDS[1], "version": major },
+            { "brand": CHROME_IDENTITY_GREASE.0, "version": CHROME_IDENTITY_GREASE.1 },
+        ],
+        "fullVersionList": [
+            { "brand": CHROME_IDENTITY_BRANDS[0], "version": full },
+            { "brand": CHROME_IDENTITY_BRANDS[1], "version": full },
+            { "brand": CHROME_IDENTITY_GREASE.0, "version": format!("{}.0.0.0", CHROME_IDENTITY_GREASE.1) },
+        ],
+        "fullVersion": full,
+        "platform": "Windows",
+        "platformVersion": CHROME_IDENTITY_PLATFORM_VERSION,
+        "architecture": CHROME_IDENTITY_ARCH.0,
+        "model": "",
+        "mobile": false,
+        "bitness": CHROME_IDENTITY_ARCH.1,
+        "wow64": false,
+    })
+}
+
+/// Заголовки брендовых клиентских подсказок Chrome-идентичности — для
+/// перезаписи подресурсов (duopulse-325): Blink собирает sec-ch-ua запросов
+/// страницы по СВОЕМУ метаданному навигатора; пока override до него не дошёл,
+/// подресурсы уходили с брендами WebView2 при Chrome-брендах у запроса
+/// документа (замер стенда e2e/popups/popup-window.mjs до правки).
+#[cfg(windows)]
+pub(crate) struct ChromeIdentityHeaders {
+    sec_ch_ua: String,
+    sec_ch_ua_full_version_list: String,
+}
+
+#[cfg(windows)]
+impl ChromeIdentityHeaders {
+    fn from_metadata(metadata: &serde_json::Value) -> Self {
+        let header = |key: &str| -> String {
+            metadata[key]
+                .as_array()
+                .map(|brands| {
+                    brands
+                        .iter()
+                        .filter_map(|b| {
+                            Some(format!(
+                                "\"{}\";v=\"{}\"",
+                                b["brand"].as_str()?,
+                                b["version"].as_str()?
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            sec_ch_ua: header("brands"),
+            sec_ch_ua_full_version_list: header("fullVersionList"),
+        }
+    }
+}
+
+/// Перезапись брендовых клиентских подсказок запроса (duopulse-325): только
+/// там, где подсказка уже есть — Chrome не шлёт sec-ch-ua на IP-литералы,
+/// полную версию — без Accept-CH сервера. Прочие подсказки (platform,
+/// platformVersion, architecture, bitness, model, wow64) не трогаем: в JS
+/// они нативные (content/chrome-identity.js), на проводе — те же.
+#[cfg(windows)]
+unsafe fn apply_chrome_identity_headers(
+    request: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebResourceRequest,
+    identity: &ChromeIdentityHeaders,
+) {
+    use windows_core::{HSTRING, PWSTR};
+
+    let Ok(headers) = request.Headers() else {
+        return;
+    };
+    for (name, value) in [
+        ("sec-ch-ua", &identity.sec_ch_ua),
+        ("sec-ch-ua-full-version-list", &identity.sec_ch_ua_full_version_list),
+    ] {
+        let name = HSTRING::from(name);
+        let mut current = PWSTR::null();
+        if headers.GetHeader(&name, &mut current).is_ok() {
+            drop(webview2_com::CoTaskMemPWSTR::from(current));
+            let _ = headers.SetHeader(&name, &HSTRING::from(value.as_str()));
+        }
+    }
+}
+
+/// Emulation.setUserAgentOverride (UA + метаданные одним пакетом).
+#[cfg(windows)]
+unsafe fn call_set_user_agent_override(core: &ICoreWebView2, params: &str) {
+    use windows_core::HSTRING;
+
     if let Err(e) = core.CallDevToolsProtocolMethod(
         &HSTRING::from("Emulation.setUserAgentOverride"),
-        &HSTRING::from(params.to_string()),
+        &HSTRING::from(params),
         &webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
     ) {
         eprintln!("chrome-identity: setUserAgentOverride: {e}");
+    }
+}
+
+/// Init-скрипт Chrome-идентичности навигатора (duopulse-325) — тот же файл,
+/// что content/chrome-identity.js (юнит-тесты — content/chrome-identity.test.ts).
+pub(crate) const CONTENT_INIT_SCRIPT_CHROME_IDENTITY: &str =
+    include_str!("../../content/chrome-identity.js");
+
+/// Скрипт для content_machinery! (вкладки, popup-окна, app-окна). Пустая
+/// строка — подмена выключена (DUOPULSE_CHROME_IDENTITY=0): заголовки Core в
+/// этом режиме тоже не подменяет.
+pub(crate) fn chrome_identity_script() -> &'static str {
+    if chrome_identity_enabled() {
+        CONTENT_INIT_SCRIPT_CHROME_IDENTITY
+    } else {
+        ""
     }
 }
 
@@ -1958,8 +2132,8 @@ pub(crate) unsafe fn install_content_handlers(
     let controller = wv.controller();
     let core: ICoreWebView2 = controller.CoreWebView2().expect("CoreWebView2 вкладки");
     let env: ICoreWebView2Environment = wv.environment();
-    apply_chrome_identity(&core);
-    install_request_blocker(&core, &env, app, tab_id);
+    let identity = apply_chrome_identity(&core);
+    install_request_blocker(&core, &env, app, tab_id, identity);
     install_frame_scriptlets(&core, app);
     install_content_messaging(&core, app, tab_id);
     translate_menu::install_translate_menu(&core, &env, app);
@@ -2565,9 +2739,10 @@ pub(crate) unsafe fn install_content_handlers(
 
 fn main() {
     startup_mark("main");
-    // Данные инкогнито-среды прошлого запуска (карточка duopulse-096):
-    // папка во %TEMP% могла остаться после креша/убийства процесса — чистим
-    // до создания любых webview (среда реюзает папку по имени).
+    // Остаток данных инкогнито-среды прежних версий (до duopulse-324 —
+    // отдельная папка во %TEMP%, карточка duopulse-096): могла остаться после
+    // креша/убийства процесса; инкогнито (InPrivate) на диск больше не
+    // пишет — чистим до создания любых webview.
     tabs::clean_incognito_data();
     // IPC-контракт bridge (задача 1.1): все команды/события — src/bridge.rs.
     // Менеджер вкладок (задача 1.2) — состояние Core для tabs.* и nav.*.
@@ -2927,11 +3102,8 @@ fn main() {
                         eprintln!("[settings] очистка истории при выходе: {e}");
                     }
                 }
-                // Инкогнито (карточка duopulse-096): данные изолированной
-                // среды WebView2 (куки/кэш приватных вкладок) не должны
-                // пережить выход — добиваем best effort (занятые файлы
-                // дочистит следующий старт, чистка в main()).
-                tabs::clean_incognito_data();
+                // Инкогнито (duopulse-324): профиль InPrivate живёт в памяти —
+                // с выходом приложения данных не остаётся, чистить нечего.
             }
             if let tauri::RunEvent::Ready = event {
                 startup_mark("ready");
@@ -3065,8 +3237,8 @@ fn window_title(version: &str, build_unix: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_unix_stamp, cd_filename, chrome_identity_from_ua, shell_arg_candidate,
-        shell_arg_url, window_title, INSTALLER_HOOKS_NSH,
+        build_unix_stamp, cd_filename, chrome_identity_from_ua, chrome_identity_metadata,
+        shell_arg_candidate, shell_arg_url, window_title, INSTALLER_HOOKS_NSH,
     };
     use chrono::TimeZone;
 
@@ -3276,6 +3448,65 @@ mod tests {
         assert_eq!(major, "131");
         // без маркера Chrome — подменять нечего
         assert!(chrome_identity_from_ua("curl/8.9.1").is_none());
+    }
+
+    // duopulse-325: константы JS-скрипта навигатора — те же бренды/GREASE, что
+    // в метаданных Emulation (единственный источник — CHROME_IDENTITY_*)
+    #[test]
+    fn chrome_identity_js_constants() {
+        let script = include_str!("../../content/chrome-identity.js");
+        let (_, rest) = script
+            .split_once("/* CHROME-IDENTITY-META */")
+            .expect("мета-блок скрипта");
+        let (meta, _) = rest
+            .split_once("/* CHROME-IDENTITY-META-END */")
+            .expect("конец мета-блока");
+        let meta: serde_json::Value = serde_json::from_str(meta.trim()).expect("мета-блок — JSON");
+        let md = chrome_identity_metadata("159", "159.0.0.0");
+        let brand = |key: &str, i: usize| {
+            md[key][i]["brand"]
+                .as_str()
+                .expect("brand")
+                .to_string()
+        };
+        let version = |key: &str, i: usize| {
+            md[key][i]["version"]
+                .as_str()
+                .expect("version")
+                .to_string()
+        };
+        assert_eq!(
+            meta["brands"],
+            serde_json::json!([brand("brands", 0), brand("brands", 1)])
+        );
+        assert_eq!(
+            meta["grease"],
+            serde_json::json!([brand("brands", 2), version("brands", 2)])
+        );
+        assert_eq!(
+            meta["greaseFull"],
+            serde_json::json!(version("fullVersionList", 2))
+        );
+        // список брендов Emulation — ровно три: два бренда + GREASE
+        assert_eq!(md["brands"].as_array().map(Vec::len), Some(3));
+        assert_eq!(md["fullVersionList"].as_array().map(Vec::len), Some(3));
+    }
+
+    // duopulse-325: формат заголовков перезаписи подресурсов — как у sec-ch-ua
+    // запроса документа
+    #[cfg(windows)]
+    #[test]
+    fn chrome_identity_headers_format() {
+        let md = chrome_identity_metadata("159", "159.0.0.0");
+        let h = super::ChromeIdentityHeaders::from_metadata(&md);
+        assert_eq!(
+            h.sec_ch_ua,
+            "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not.A/Brand\";v=\"24\""
+        );
+        assert_eq!(
+            h.sec_ch_ua_full_version_list,
+            "\"Chromium\";v=\"159.0.0.0\", \"Google Chrome\";v=\"159.0.0.0\", \"Not.A/Brand\";v=\"24.0.0.0\""
+        );
     }
 
     // duopulse-287: имя из Content-Disposition — источник имени записи

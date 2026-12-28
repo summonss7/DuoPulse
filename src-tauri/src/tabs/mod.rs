@@ -35,14 +35,16 @@
 //!
 //! Инкогнито-вкладки (карточка duopulse-096): помечаются при создании
 //! (tabs.open {incognito} / «Открыть копию в инкогнито» / ссылки из
-//! инкогнито-вкладок). Среда WebView2 — отдельная (data_directory во
-//! временную папку): куки/кэш/хранилища сайтов не касаются профиля и
-//! удаляются при закрытии последней инкогнито-вкладки. Визиты истории не
+//! инкогнито-вкладок). Webview создаётся в режиме InPrivate WebView2
+//! (duopulse-324: IsInPrivateModeEnabled при создании контроллера — среда и
+//! браузерный процесс те же, что у обычных вкладок, но профиль InPrivate
+//! живёт в памяти): куки/кэш/хранилища сайтов не касаются общего профиля и
+//! наоборот, все инкогнито-webview делят один профиль, данные удаляются
+//! средой при закрытии последнего (вкладка или её popup). Визиты истории не
 //! пишутся (и note_title), в session.json вкладка не попадает; закладки
 //! разрешены (как в браузерах). Стартовая страница — duopulse://incognito
 //! («Вы перешли в режим инкогнито»); уход по адресу превращает вкладку в
-//! обычную контентную (среда остаётся изолированной — она назначена
-//! webview при создании).
+//! обычную контентную (режим назначен webview при создании и остаётся).
 
 mod session;
 mod sleep;
@@ -70,21 +72,52 @@ pub(crate) const CHROME_HEIGHT: f64 = 84.0;
 /// Глубина стека закрытых вкладок для tabs.reopen (Ctrl+Shift+T).
 const CLOSED_STACK_CAP: usize = 25;
 
-/// Папка данных изолированной среды WebView2 инкогнито-вкладок (карточка
-/// duopulse-096): отдельная user data folder во %TEMP% — куки/кэш/хранилища
-/// сайтов инкогнито не касаются профиля. Имя фиксированное (не по pid):
-/// папка, оставшаяся после креша/убийства процесса, чистится следующим
-/// стартом; при закрытии последней инкогнито-вкладки — тоже best effort,
-/// файлы, ещё занятые средой, добьёт следующий старт.
+/// Папка данных инкогнито-среды прежних версий: до duopulse-324
+/// инкогнито-вкладки жили в отдельной user data folder во %TEMP% (карточка
+/// duopulse-096). Инкогнито больше ничего не пишет на диск (InPrivate) —
+/// папка нужна только для чистки остатка прошлых запусков (куки/кэш
+/// инкогнито-сессий старых версий) на старте, best effort.
 pub(crate) fn incognito_data_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("duopulse-incognito")
 }
 
-/// Удалить данные инкогнито-среды (ошибки занятых файлов молчаливы — см.
-/// incognito_data_dir).
+/// Удалить остаток данных инкогнито-среды прежних версий (нет папки — no-op;
+/// ошибки занятых файлов молчаливы).
 pub(crate) fn clean_incognito_data() {
     let _ = std::fs::remove_dir_all(incognito_data_dir());
 }
+
+/// Контроль изоляции инкогнито-webview (duopulse-324): созданный контроллер
+/// обязан быть в InPrivate. Runtime без ControllerOptions2 (старее
+/// 101.0.1210.39, апрель 2022; в продукцию не попадает — Evergreen) создал
+/// бы webview обычным, и данные инкогнито молча ходили бы в общий профиль —
+/// о такой потере изоляции нельзя молчать: строка в stderr. Вызывается на
+/// главном потоке (with_webview) после установки обработчиков.
+pub(crate) unsafe fn note_inprivate(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    id: &str,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+    use windows_core::Interface;
+
+    let profile = controller
+        .CoreWebView2()
+        .ok()
+        .and_then(|core| core.cast::<ICoreWebView2_13>().ok())
+        .and_then(|core13| unsafe { core13.Profile().ok() });
+    let in_private = profile.is_some_and(|profile| unsafe {
+        let mut value = windows_core::BOOL::default();
+        profile
+            .IsInPrivateModeEnabled(&mut value)
+            .map(|_| value.as_bool())
+            .unwrap_or(false)
+    });
+        if !in_private {
+            eprintln!(
+                "tabs: инкогнито-webview {id} создан БЕЗ InPrivate (устаревший WebView2 Runtime) — изоляция от общего профиля не действует"
+            );
+        }
+    }
 
 /// Навигация контроллера WebView2 на адрес отложенного старта (duopulse-337):
 /// core.Navigate ПОСЛЕ установленных обработчиков вкладки, на главном потоке
@@ -745,10 +778,10 @@ impl TabManager {
 
     /// tabs.close: закрыть вкладку по id; активной становится соседняя
     /// (правая, иначе левая). Закрытие последней — пустой экран, таб-бар жив.
-    /// Закрытие последней инкогнито-вкладки чистит данные изолированной
-    /// среды (карточка duopulse-096; best effort — см. incognito_data_dir).
+    /// Данные инкогнито среда удаляет сама — с закрытием последнего
+    /// инкогнито-webview (duopulse-324; popup закрывается вместе с вкладкой).
     pub fn close(&self, app: &AppHandle, id: &str) -> Result<TabsListResult, String> {
-        let (was_last_incognito, standby) = {
+        let standby = {
             let mut st = self.state.lock().expect("tabs: лок не отравлен");
             let index = st
                 .tabs
@@ -774,7 +807,7 @@ impl TabManager {
                 .active
                 .and_then(|i| st.tabs.get(i))
                 .map(|t| (t.id.clone(), t.lazy, t.sleeping));
-            (entry.incognito && !st.tabs.iter().any(|t| t.incognito), standby)
+            standby
         };
         // Закрыта вкладка-владелец HTML-fullscreen (карточка 062) — выходим
         // из fullscreen: вебview уничтожается и события выхода можно не ждать.
@@ -788,24 +821,6 @@ impl TabManager {
         crate::popup::close_of(app, id);
         if let Some(wv) = app.get_webview(id) {
             wv.close().map_err(|e| format!("close webview: {e}"))?;
-        }
-        if was_last_incognito {
-            // после close webview файлы среды освобождаются не мгновенно;
-            // пауза в фоне + проверка, что новые инкогнито-вкладки не успели
-            // открыться (не снести свежую среду)
-            let app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(800));
-                let st = app.state::<TabManager>();
-                if !st
-                    .state
-                    .lock()
-                    .map(|s| s.tabs.iter().any(|t| t.incognito))
-                    .unwrap_or(true)
-                {
-                    clean_incognito_data();
-                }
-            });
         }
         self.apply_visibility(app);
         // Новый активный обязан быть готов к показу (duopulse-275): ленивый
@@ -1250,10 +1265,10 @@ impl TabManager {
     /// Создание webview по назначенному id вкладки (общая часть spawn_tab и
     /// materialize). Вызывать только вне потока цикла событий: add_child —
     /// блокирующий round-trip на главный поток (см. open). Инкогнито-вкладка
-    /// (карточка duopulse-096) — отдельная среда WebView2 (data_directory во
-    /// временную папку) и старт с UI-бандла: набор content-скриптов тот же,
+    /// (карточка duopulse-096) — webview в режиме InPrivate WebView2
+    /// (duopulse-324) и старт с UI-бандла: набор content-скриптов тот же,
     /// что у контентных вкладок — уход со страницы инкогнито на сайт работает
-    /// полноценно (блокировщик, субтитры), среда остаётся изолированной.
+    /// полноценно (блокировщик, субтитры), режим InPrivate остаётся у webview.
     fn spawn_webview(
         &self,
         app: &AppHandle,
@@ -1298,8 +1313,17 @@ impl TabManager {
                 false,
             )
                 // маркер для e2e/страницы инкогнито (роутер — по метке webview);
-                // сам маркер — первым скриптом внутри build_tab_webview
-                .data_directory(incognito_data_dir())
+                // сам маркер — первым скриптом внутри build_tab_webview.
+                // InPrivate (карточка duopulse-324): контроллер создаётся с
+                // IsInPrivateModeEnabled — тот же браузерный процесс, что у
+                // обычных вкладок, но профиль InPrivate в памяти: не видит
+                // общий профиль и наоборот, общий для всех инкогнито-webview,
+                // удаляется средой с закрытием последнего. Прежняя схема
+                // (data_directory во %TEMP%) держала второй браузерный
+                // процесс, а в e2e её схлопывала в общий профиль переменная
+                // окружения WEBVIEW2_USER_DATA_FOLDER стендов — замер 322
+                // видел общее хранилище.
+                .incognito(true)
         } else if internal {
             build_page_webview(id)
         } else {
@@ -1348,9 +1372,12 @@ impl TabManager {
         webview
             .with_webview(move |wv| unsafe {
                 // Контроллер достаём до передачи wv дальше (install берёт его
-                // по значению).
+                // по значению) — контроль InPrivate вешается на него же.
                 let controller = wv.controller();
                 crate::install_content_handlers(wv, &app_for_handlers, &id_for_handlers);
+                if incognito {
+                    note_inprivate(&controller, &id_for_handlers);
+                }
                 if let Some(start) = start_url.as_deref() {
                     navigate_core(&controller, start);
                 }
@@ -1524,6 +1551,7 @@ impl TabManager {
             // не подменяет вкладку страницей ошибки — так ведут себя
             // браузеры. До ContentLoading (DNS/отказ/таймаут) документа нет.
             entry.has_document = true;
+            entry.nav_committed = true;
         }
         let (visit_url, visit_title) = if record_visit {
             (url.to_string(), entry.title.clone().unwrap_or_default())
@@ -1970,7 +1998,6 @@ fn should_show_error_page(internal: bool, document_kept: bool, url: Option<&Url>
     matches!(url.map(|u| u.scheme()), Some("http" | "https"))
 }
 
-
 /// Внутренние страницы duopulse:// (задача 1.4): адрес → имя страницы.
 /// Новые страницы добавляются сюда + в роутер src/main.ts.
 fn internal_page_name(url: &Url) -> Option<&'static str> {
@@ -2026,6 +2053,13 @@ macro_rules! content_machinery {
         let b = $b;
         let app_for_dl = $app.clone();
         b
+        // Chrome-идентичность JS-навигатора (duopulse-325): navigator.userAgentData
+        // без «WebView2», тем же брендам, что sec-ch-ua запросов. Заголовки
+        // подменяет Core (apply_chrome_identity), но до навигатора нового
+        // документа override доходит не всегда (popup-окно, вкладка после
+        // смены процесса). Пустая строка — подмена выключена
+        // (DUOPULSE_CHROME_IDENTITY=0).
+        .initialization_script(crate::chrome_identity_script())
         // HTML5 drag&drop на страницах (duopulse-155): без этого wry ставит
         // свой OLE IDropTarget на HWND webview — перетаскивание мышью внутри
         // страницы (и файловый дроп на контент, content/adapters/file.ts)
@@ -2300,7 +2334,6 @@ mod tests {
             "после первого документа about:blank — обычная навигация"
         );
     }
-
 
     /// Проекция сессии (карточка duopulse-096): инкогнито-вкладки не
     /// сохраняются, активная инкогнито переносится на ближайшую обычную
