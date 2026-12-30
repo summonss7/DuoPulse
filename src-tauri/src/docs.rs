@@ -28,14 +28,16 @@ use url::Url;
 pub const CHUNK_LEN: u64 = 512 * 1024 - 2;
 
 /// Расширения документов, которые принимает просмотрщик: .docx (рендер
-/// docx-preview) и .doc (страница показывает подсказку «старый формат —
-/// пересохраните в .docx»; парсинга бинарного .doc нет).
+/// docx-preview), .xlsx/.xls (таблица, duopulse-359 — страница различает
+/// Word/Excel по содержимому zip, «*.xls» с xlsx-начинкой открывается
+/// таблицей) и .doc (страница показывает подсказку «старый формат —
+/// пересохраните»; парсинга бинарных OLE нет).
 fn is_doc_ext(path: &str) -> bool {
     let ext = std::path::Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    ext == "docx" || ext == "doc"
+    matches!(ext.as_str(), "docx" | "doc" | "xlsx" | "xls")
 }
 
 /// Канонический URL вкладки-просмотрщика: `duopulse://docs?src=<encoded>`.
@@ -103,8 +105,9 @@ pub fn read_chunk(path: &str, offset: u64) -> Result<(String, u64, u64), String>
     Ok((data, offset + got as u64, total))
 }
 
-/// Расширение документа Word? (проверка пути для docs.read_chunk — параметр
-/// приходит со страницы, чужие расширения не читаем).
+/// Расширение документа просмотрщика (Word/Excel)? (проверка пути для
+/// docs.context/docs.read_chunk — параметр приходит со страницы, чужие
+/// расширения не читаем).
 pub fn is_word_path(path: &str) -> bool {
     is_doc_ext(path)
 }
@@ -136,6 +139,14 @@ mod tests {
         // покажет подсказку о старом формате)
         let doc = docs_url("D:/old.Doc").expect(".Doc — URL");
         assert!(doc.starts_with("duopulse://docs?src="));
+        // таблицы Excel — та же страница-просмотрщик (duopulse-359; страница
+        // различает Word/Excel по содержимому zip: «Звірка *.xls» с xlsx-
+        // начинкой открывается таблицей)
+        for name in ["Звірка 2026_12_29.xls", "книга.XLSX", "table.Xls"] {
+            let sheet = docs_url(&format!("D:\\NovaGrid\\tests\\{name}"))
+                .unwrap_or_else(|| panic!("{name} — URL"));
+            assert!(sheet.starts_with("duopulse://docs?src="), "{name}");
+        }
         // чужие расширения не превращаются в docs-вкладку
         assert!(docs_url("C:\\Docs\\report.pdf").is_none());
         assert!(docs_url("C:\\Docs\\notes.txt").is_none());
@@ -152,7 +163,11 @@ mod tests {
     fn word_paths_accepted() {
         assert!(is_word_path("a.DOCX"));
         assert!(is_word_path("/data/x/y.docx"));
+        // таблицы Excel принимает тот же просмотрщик (duopulse-359)
+        assert!(is_word_path("звітка.XLS"));
+        assert!(is_word_path("/data/x/knyha.xlsx"));
         assert!(!is_word_path("a.pdf"));
+        assert!(!is_word_path("a.csv"));
         assert!(!is_word_path("без расширения"));
     }
 

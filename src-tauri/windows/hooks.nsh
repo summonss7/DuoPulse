@@ -20,6 +20,10 @@
 ;; текущего просмотрщика, «Всегда» пользователь выбирает сам.
 ;; Список расширений = SHELL_IMAGE_EXTENSIONS (src-tauri/src/main.rs) —
 ;; тест image_extensions_match_installer_hook сверяет оба списка.
+;;
+;; Таблицы Excel (duopulse-359) — тот же приём: ProgId «DuoPulse.Sheet» и
+;; кандидатура в .xls/.xlsx (дефолт у Excel остаётся). Список =
+;; SHELL_SHEET_EXTENSIONS — тест sheet_extensions_match_installer_hook.
 !include LogicLib.nsh
 !ifndef LOGICLIB
   !error "hooks.nsh: нужен LogicLib.nsh"
@@ -37,6 +41,16 @@
   DeleteRegValue SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "DuoPulse.Image"
 !macroend
 
+;; Кандидатура таблиц (duopulse-359): та же механика, свой ProgId.
+!macro DP_SHEET_OPENWITH EXT
+  WriteRegStr SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "DuoPulse.Sheet" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".${EXT}" ""
+!macroend
+
+!macro DP_SHEET_OPENWITH_REMOVE EXT
+  DeleteRegValue SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "DuoPulse.Sheet"
+!macroend
+
 ;; Обновление shell: списки «Открыть с помощью» кэшируются Проводником
 ;; (SHCNE_ASSOCCHANGED, SHCNF_FLUSH — тот же вызов, что UPDATEFILEASSOC
 ;; шаблона; здесь свой — FileAssociation.nsh подключает шаблон только при
@@ -52,6 +66,12 @@
   WriteRegStr SHCTX "Software\Classes\DuoPulse.Image\shell" "" "open"
   WriteRegStr SHCTX "Software\Classes\DuoPulse.Image\shell\open" "" "Open with DuoPulse"
   WriteRegStr SHCTX "Software\Classes\DuoPulse.Image\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  ; ProgId таблиц (duopulse-359): минимум для списка «Открыть с помощью»
+  WriteRegStr SHCTX "Software\Classes\DuoPulse.Sheet" "" "Таблица"
+  WriteRegStr SHCTX "Software\Classes\DuoPulse.Sheet\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr SHCTX "Software\Classes\DuoPulse.Sheet\shell" "" "open"
+  WriteRegStr SHCTX "Software\Classes\DuoPulse.Sheet\shell\open" "" "Open with DuoPulse"
+  WriteRegStr SHCTX "Software\Classes\DuoPulse.Sheet\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   ; Applications: имя в списке «Выбрать другое приложение» и команда
   WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "DuoPulse"
   WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
@@ -65,6 +85,8 @@
   !insertmacro DP_IMAGE_OPENWITH "svg"
   !insertmacro DP_IMAGE_OPENWITH "avif"
   !insertmacro DP_IMAGE_OPENWITH "ico"
+  !insertmacro DP_SHEET_OPENWITH "xls"
+  !insertmacro DP_SHEET_OPENWITH "xlsx"
   !insertmacro DP_IMAGE_SHELL_NOTIFY
 !macroend
 
@@ -83,8 +105,11 @@
     !insertmacro DP_IMAGE_OPENWITH_REMOVE "svg"
     !insertmacro DP_IMAGE_OPENWITH_REMOVE "avif"
     !insertmacro DP_IMAGE_OPENWITH_REMOVE "ico"
+    !insertmacro DP_SHEET_OPENWITH_REMOVE "xls"
+    !insertmacro DP_SHEET_OPENWITH_REMOVE "xlsx"
     DeleteRegKey SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe"
     DeleteRegKey SHCTX "Software\Classes\DuoPulse.Image"
+    DeleteRegKey SHCTX "Software\Classes\DuoPulse.Sheet"
     !insertmacro DP_IMAGE_SHELL_NOTIFY
   ${EndIf}
 !macroend

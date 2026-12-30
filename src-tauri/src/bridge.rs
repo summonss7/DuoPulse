@@ -3946,11 +3946,12 @@ fn docs_context(
 
 /// docs.read_chunk: кусок файла документа base64 (паттерн mobile_pdf_chunk)
 /// — фронтенд страницы duopulse://docs собирает байты для docx-preview
-/// последовательными вызовами до next == total. Только .docx/.doc.
+/// последовательными вызовами до next == total. Только .docx/.doc/.xlsx/.xls
+/// (Word/Excel — просмотрщик один, duopulse-359).
 #[tauri::command]
 fn docs_read_chunk(params: DocsReadChunkParams) -> Result<DocsChunkResult, String> {
     if !crate::docs::is_word_path(&params.path) {
-        return Err(format!("не документ Word: {}", params.path));
+        return Err(format!("не документ Word/Excel: {}", params.path));
     }
     crate::docs::read_chunk(&params.path, params.offset).map(|(data, next, total)| {
         DocsChunkResult {

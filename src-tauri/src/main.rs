@@ -3244,8 +3244,17 @@ const SHELL_IMAGE_EXTENSIONS: &[&str] = &[
 /// Расширения ассоциированных файлов (duopulse-119 — PDF; duopulse-176 —
 /// видео, играющее встроенным плеером WebView2: mp4/m4v/mkv/webm; avi
 /// движок не открывает — в ассоциации не даём). Изображения — отдельным
-/// списком SHELL_IMAGE_EXTENSIONS (duopulse-286).
+/// списком SHELL_IMAGE_EXTENSIONS (duopulse-286), таблицы Excel —
+/// SHELL_SHEET_EXTENSIONS (duopulse-359).
 const SHELL_OPEN_EXTENSIONS: &[&str] = &["pdf", "mp4", "m4v", "mkv", "webm", "docx", "doc"];
+
+/// Таблицы Excel (duopulse-359): .xls/.xlsx открываются страницей-просмотрщиком
+/// duopulse://docs (таблица по СОДЕРЖИМОМУ zip: «Звірка *.xls» с xlsx-начинкой
+/// — обычный случай экспортёров). В «Открыть с помощью» попадают NSIS-хуком
+/// (hooks.nsh, макрос DP_SHEET_OPENWITH) — дефолт расширений у Excel не
+/// отбираем (тот же приём, что у изображений duopulse-286); список — источник
+/// правды для теста sheet_extensions_match_installer_hook.
+const SHELL_SHEET_EXTENSIONS: &[&str] = &["xls", "xlsx"];
 
 /// NSIS-хук установщика — источник правды для списка «Открыть с помощью»:
 /// тест сверяет, что каждое расширение SHELL_IMAGE_EXTENSIONS зарегистрировано
@@ -3253,11 +3262,13 @@ const SHELL_OPEN_EXTENSIONS: &[&str] = &["pdf", "mp4", "m4v", "mkv", "webm", "do
 #[cfg(test)]
 const INSTALLER_HOOKS_NSH: &str = include_str!("../windows/hooks.nsh");
 
-/// Расширение — из ассоциаций (общий список + изображения), без учёта регистра.
+/// Расширение — из ассоциаций (общий список + изображения + таблицы), без
+/// учёта регистра.
 fn is_shell_open_ext(ext: &std::ffi::OsStr) -> bool {
     SHELL_OPEN_EXTENSIONS
         .iter()
         .chain(SHELL_IMAGE_EXTENSIONS)
+        .chain(SHELL_SHEET_EXTENSIONS)
         .any(|x| ext.eq_ignore_ascii_case(x))
 }
 
@@ -3280,11 +3291,12 @@ fn shell_arg_candidate<I: IntoIterator<Item = String>>(args: I) -> Option<std::p
 /// Кандидат из argv → адрес вкладки существующего файла (относительный путь
 /// достраивается от cwd — argv второго экземпляра приходит с cwd плагина).
 /// PDF/видео — file://-URL (WebView2 рендерит сам); документы Word
-/// (.docx/.doc, duopulse-264) — внутренняя страница-просмотрщик
-/// duopulse://docs?src=…: WebView2 docx не показывает, байты отдаёт Core
-/// кусками (docs.read_chunk), рендерит docx-preview; .doc страница честно
-/// отклоняет подсказкой «старый формат» (ассоциацию у Word не отбираем,
-/// сюда файл попадает только ручным «Открыть с помощью»).
+/// (.docx/.doc, duopulse-264) и таблицы Excel (.xls/.xlsx, duopulse-359) —
+/// внутренняя страница-просмотрщик duopulse://docs?src=…: WebView2 docx не
+/// показывает, байты отдаёт Core кусками (docs.read_chunk), рендерит
+/// docx-preview или таблицу (содержимое решает); .doc/.xls страница честно
+/// отклоняет подсказкой «старый формат» (ассоциации у Word/Excel не отбираем,
+/// сюда файлы попадают ручным «Открыть с помощью» или хуком установщика).
 fn shell_arg_url(args: &[String], cwd: &str) -> Option<tauri::Url> {
     let mut path = shell_arg_candidate(args.iter().cloned())?;
     if path.is_relative() && !cwd.is_empty() {
@@ -3326,6 +3338,7 @@ mod tests {
     use super::{
         build_unix_stamp, cd_filename, chrome_identity_from_ua, chrome_identity_metadata,
         shell_arg_candidate, shell_arg_url, window_title, INSTALLER_HOOKS_NSH,
+        SHELL_SHEET_EXTENSIONS,
     };
     use chrono::TimeZone;
 
@@ -3419,6 +3432,21 @@ mod tests {
         }
     }
 
+    /// Таблицы Excel (duopulse-359): список argv (SHELL_SHEET_EXTENSIONS) и
+    /// список NSIS-хука (hooks.nsh, DP_SHEET_OPENWITH) — одни и те же
+    /// расширения, см. image_extensions_match_installer_hook.
+    #[test]
+    fn sheet_extensions_match_installer_hook() {
+        let registered: std::collections::BTreeSet<String> = INSTALLER_HOOKS_NSH
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("!insertmacro DP_SHEET_OPENWITH "))
+            .map(|rest| rest.trim_matches('"').to_ascii_lowercase())
+            .collect();
+        let expected: std::collections::BTreeSet<String> =
+            SHELL_SHEET_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+        assert_eq!(registered, expected);
+    }
+
     #[test]
     fn shell_arg_url_only_existing_file() {
         let dir = std::env::temp_dir().join("duopulse-pdf-arg-test");
@@ -3446,8 +3474,9 @@ mod tests {
         assert_eq!(url.scheme(), "file");
         // документы Word — внутренняя страница-просмотрщик (duopulse-264),
         // не file:// (WebView2 docx не рендерит); .doc адресуется туда же —
-        // страница покажет подсказку о старом формате
-        for name in ["заява.docx", "old.doc", "Upper.DOCX"] {
+        // страница покажет подсказку о старом формате; таблицы Excel — туда
+        // же (duopulse-359, «Звірка *.xls» с xlsx-начинкой — таблицей)
+        for name in ["заява.docx", "old.doc", "Upper.DOCX", "Звірка 2026_12_29.xls", "книга.XLSX"] {
             let doc = dir.join(name);
             std::fs::write(&doc, b"PK").unwrap();
             let argv = vec!["duopulse.exe".to_string(), doc.to_string_lossy().into_owned()];

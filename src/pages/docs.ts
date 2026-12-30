@@ -1,26 +1,36 @@
 // DuoPulse — внутренняя страница «Документ» (duopulse://docs, этап 1
-// duopulse-264): просмотрщик файлов Word (.docx), открытых из проводника
-// ассоциацией DuoPulse («Открыть с помощью»/двойной клик — main.rs shell-open
-// открывает вкладку duopulse://docs?src=<путь>). Байты — командами docs.*
-// (Core читает .docx/.doc кусками base64), рендер — docx-preview (общее ядро
-// src/docs/viewer.ts с мобильным оверлеем; WebView2 сам docx не показывает).
-// Старый бинарный формат .doc — подсказка «пересохраните в .docx»
-// (ассоциацию .doc у Word не отбираем, сюда файл попадает только ручным
+// duopulse-264): просмотрщик файлов Word (.docx) и таблиц Excel (.xlsx,
+// duopulse-359), открытых из проводника («Открыть с помощью»/двойной клик —
+// main.rs shell-open открывает вкладку duopulse://docs?src=<путь>). Байты —
+// командами docs.* (Core читает .docx/.doc/.xlsx/.xls кусками base64),
+// рендер — docx-preview для Word (общее ядро src/docs/viewer.ts с мобильным
+// оверлеем; WebView2 сам docx не показывает) и таблицей из src/docs/xlsx.ts
+// для Excel. Word/Excel различаются ПО СОДЕРЖИМОМУ (zip-маркеры внутри),
+// не по расширению: «Звірка *.xls» — это xlsx-контейнер с чужим расширением.
+// Старые бинарные .doc/.xls (OLE) — подсказка «пересохраните» (ассоциации
+// .doc/.xls у Word/Excel не отбираем, сюда файлы попадают ручным
 // «Открыть с помощью»). Этап 2 (duopulse-265): «✎ Изменить» — режим правки
-// (docx → HTML mammoth → contentEditable, редактор УПРОЩАЕТ форматирование),
-// «💾 Сохранить» — HTML → .docx (src/docs/editor.ts) и docs.write_file в
-// исходный файл, страница перечитывает документ без перезапуска.
+// Word (docx → HTML mammoth → contentEditable, редактор УПРОЩАЕТ
+// форматирование), «💾 Сохранить» — HTML → .docx (src/docs/editor.ts) и
+// docs.write_file в исходный файл, страница перечитывает документ без
+// перезапуска.
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { bridge } from "../bridge";
 import { t } from "../i18n";
 import { fitDocWidth, isLegacyDoc, readDocBytes, renderDocx } from "../docs/viewer";
 import { docxToHtml, htmlToDocx } from "../docs/editor";
+import { isOleBytes, isZipBytes, renderXlsx, zipContentKind } from "../docs/xlsx";
 
 /** Снапшот для e2e-стендов (window.__duopulseDocs). */
 export interface DocsSnapshot {
   status: "no-file" | "legacy" | "loading" | "shown" | "error";
+  /** Разновидность документа: word — docx-preview, sheet — таблица xlsx. */
+  kind: "word" | "sheet";
   name: string | null;
   sections: number;
+  /** Книга Excel: имена листов (пусто у Word) и отрисованный лист. */
+  sheets: string[];
+  sheet: string | null;
   error: string | null;
   editing: boolean;
   edited: boolean;
@@ -37,7 +47,10 @@ function hintPage(root: HTMLElement, text: string, status: DocsSnapshot["status"
   p.textContent = text;
   box.append(icon, p);
   root.append(box);
-  return { status, name: null, sections: 0, error: null, editing: false, edited: false, blocks: 0 };
+  return {
+    status, kind: "word", name: null, sections: 0, sheets: [], sheet: null,
+    error: null, editing: false, edited: false, blocks: 0,
+  };
 }
 
 export async function initDocsPage(): Promise<void> {
@@ -56,6 +69,11 @@ export async function initDocsPage(): Promise<void> {
   // кнопки правки (этап 2): ✎ редактор / 💾 сохранить / ✕ отменить правку
   const toolsEl = document.createElement("div");
   toolsEl.className = "docs-tools";
+  // переключатель листов книги (duopulse-359): появляется только у .xlsx
+  const sheetsSel = document.createElement("select");
+  sheetsSel.className = "docs-sheets";
+  sheetsSel.hidden = true;
+  sheetsSel.setAttribute("aria-label", t("Лист"));
   const editBtn = document.createElement("button");
   editBtn.className = "docs-edit";
   editBtn.textContent = "✎";
@@ -74,7 +92,7 @@ export async function initDocsPage(): Promise<void> {
   cancelBtn.title = t("Отменить правку");
   cancelBtn.setAttribute("aria-label", t("Отменить правку"));
   cancelBtn.hidden = true;
-  toolsEl.append(editBtn, saveBtn, cancelBtn);
+  toolsEl.append(sheetsSel, editBtn, saveBtn, cancelBtn);
   head.append(nameEl, noteEl, toolsEl);
   const scroll = document.createElement("div");
   scroll.className = "docs-scroll";
@@ -90,7 +108,8 @@ export async function initDocsPage(): Promise<void> {
   document.body.append(root);
 
   let snap: DocsSnapshot = {
-    status: "no-file", name: null, sections: 0, error: null, editing: false, edited: false, blocks: 0,
+    status: "no-file", kind: "word", name: null, sections: 0, sheets: [], sheet: null,
+    error: null, editing: false, edited: false, blocks: 0,
   };
   (window as { __duopulseDocs?: () => DocsSnapshot }).__duopulseDocs = () => snap;
   const setSnap = (patch: Partial<DocsSnapshot>): void => {
@@ -112,14 +131,22 @@ export async function initDocsPage(): Promise<void> {
   nameEl.textContent = ctx.name;
   document.title = `${ctx.name} — DuoPulse`;
 
-  if (isLegacyDoc(ctx.path)) {
+  // Таблицы? (расширение — только для подсказки о старом формате: Word/Excel
+  // различаются по содержимому, duopulse-359)
+  const isSheetPath = /\.(xlsx|xlsm|xls)$/i.test(ctx.path);
+
+  /** Подсказка «старый формат» (OLE-снифф по байтам или .doc по расширению —
+   *  раньше чтения: двоичный .doc/.xls парсинга нет, ассоциации у Word/Excel
+   *  не отбираем). */
+  const showLegacyHint = (kind: "word" | "sheet"): void => {
     snap = hintPage(
       root,
-      t("«{name}» — в старом формате Word (.doc). DuoPulse показывает только .docx: откройте документ в Word или Google Docs и пересохраните как .docx.", { name: ctx.name }),
+      kind === "sheet"
+        ? t("«{name}» — в старом формате Excel (.xls 97-2003). DuoPulse показывает таблицы .xlsx: откройте файл в Excel или Google Sheets и пересохраните как .xlsx.", { name: ctx.name })
+        : t("«{name}» — в старом формате Word (.doc). DuoPulse показывает только .docx: откройте документ в Word или Google Docs и пересохраните как .docx.", { name: ctx.name }),
       "legacy",
     );
-    return;
-  }
+  };
 
   const fit = () => fitDocWidth(editor.hidden ? body : editor, scroll.clientWidth);
   const showDoc = (): void => {
@@ -132,24 +159,83 @@ export async function initDocsPage(): Promise<void> {
     editor.hidden = false;
   };
 
-  /** Показать документ (байты уже прочитаны/перечитаны). */
+  /** Показать документ Word (байты уже прочитаны/перечитаны). */
   const renderDoc = async (bytes: Uint8Array): Promise<void> => {
     body.textContent = "";
     const rendered = await renderDocx(bytes, body);
-    setSnap({ status: "shown", sections: rendered.sections, error: null });
+    sheetsSel.hidden = true;
+    sheetsSel.textContent = "";
+    sheetsSel.dataset.book = "";
+    setSnap({ status: "shown", kind: "word", sheets: [], sheet: null, sections: rendered.sections, error: null });
     noteEl.textContent = t("страниц: {n}", { n: rendered.sections });
     editBtn.hidden = false;
     showDoc();
   };
 
+  /** Показать таблицу Excel (duopulse-359): рендер листа + переключатель
+   *  листов в шапке. Правки (✎/💾) у таблиц нет — редактор упрощает
+   *  форматирование Word, таблицы он портит. */
+  const renderSheet = async (bytes: Uint8Array, sheetName?: string): Promise<void> => {
+    body.textContent = "";
+    body.hidden = false;
+    editor.hidden = true;
+    const rendered = await renderXlsx(bytes, body, sheetName);
+    sheetsSel.hidden = rendered.sheets.length <= 1;
+    if (sheetsSel.dataset.book !== ctx.path || sheetsSel.options.length !== rendered.sheets.length) {
+      sheetsSel.textContent = "";
+      for (const name of rendered.sheets) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        sheetsSel.append(opt);
+      }
+      sheetsSel.dataset.book = ctx.path;
+    }
+    sheetsSel.value = rendered.sheet;
+    setSnap({
+      status: "shown", kind: "sheet", sheets: rendered.sheets, sheet: rendered.sheet,
+      sections: 0, error: null,
+    });
+    noteEl.textContent = rendered.truncated
+      ? t("лист «{sheet}»: показаны первые {n} строк (лист больше)", { sheet: rendered.sheet, n: rendered.rows })
+      : t("лист «{sheet}»: строк: {n}", { sheet: rendered.sheet, n: rendered.rows });
+    editBtn.hidden = true;
+  };
+
   /** Прочитать файл с диска и отрисовать (первая загрузка и перечитка после
-   *  сохранения — свои же байты, без перезапуска). */
+   *  сохранения — свои же байты, без перезапуска). Маршрут — ПО СОДЕРЖИМОМУ
+   *  (duopulse-359): ZIP-маркеры Word/Excel, OLE старых .doc/.xls; «Звірка
+   *  *.xls» с xlsx-начинкой открывается таблицей, чужое расширение не
+   *  помеха. */
   const reloadDoc = async (): Promise<void> => {
     noteEl.textContent = t("Загружаю документ…");
     const bytes = await readDocBytes((offset) =>
       bridge.docs.readChunk({ path: ctx.path, offset }),
     );
-    await renderDoc(bytes);
+    if (isOleBytes(bytes)) {
+      showLegacyHint(isSheetPath ? "sheet" : "word");
+      return;
+    }
+    // .doc по расширению — прежний путь (duopulse-264): OLE-снифф требует
+    // полные 8 байт сигнатуры, а повреждённый/кастрированный .doc не zip —
+    // всё равно подсказка, не попытка рендера
+    if (isLegacyDoc(ctx.path) && !isZipBytes(bytes)) {
+      showLegacyHint("word");
+      return;
+    }
+    if (isZipBytes(bytes)) {
+      const kind = await zipContentKind(bytes);
+      if (kind === "sheet") {
+        await renderSheet(bytes);
+        return;
+      }
+      if (kind === "word") {
+        await renderDoc(bytes);
+        return;
+      }
+      throw new Error(t("ZIP-контейнер без содержимого Word (.docx) или Excel (.xlsx)"));
+    }
+    await renderDoc(bytes); // не-zip — прежний путь: docx-preview ругнётся внятно
   };
 
   try {
@@ -166,6 +252,18 @@ export async function initDocsPage(): Promise<void> {
   const originalHtml = { value: "" };
   const bytesOfCurrent = async (): Promise<Uint8Array> =>
     readDocBytes((offset) => bridge.docs.readChunk({ path: ctx.path, offset }));
+
+  // переключение листа книги (duopulse-359): перечитываем файл — маленькие
+  // таблицы, повторное чтение дешевле держать состояние
+  sheetsSel.addEventListener("change", () => {
+    void (async () => {
+      try {
+        await renderSheet(await bytesOfCurrent(), sheetsSel.value);
+      } catch (e) {
+        noteEl.textContent = t("Лист не открылся: {error}", { error: String(e) });
+      }
+    })();
+  });
 
   editBtn.addEventListener("click", () => {
     void (async () => {

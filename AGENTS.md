@@ -367,28 +367,42 @@ todo | in_progress | review | done | blocked. В шапке может стоя�
   e2e/mobile/overlay-focus-smoke-last-run.json (gitignore).
 
 
-- `e2e/page/docs-smoke.mjs` — стенд ПРОСМОТРЩИКА ДОКУМЕНТОВ WORD десктопа
-  (этап 1 duopulse-264): debug-exe + CDP (порт 9240) + настоящий .docx
-  (генерит библиотека docx из package.json; большой — несжимаемый hex
-  ~700 КБ, провокация нескольких base64-кусков duopulse-260). 9 проверок:
-  вкладка docs поднялась по argv (duopulse.exe "<файл>" — путь ассоциации
-  Windows); docs.context отдаёт путь/имя по каноническому URL вкладки
-  (duopulse://docs?src=… переживает рестарт сессии; инvoke через
-  __TAURI_INTERNALS__); рендер docx-preview (заголовок в section.docx,
-  снапшот __duopulseDocs); большой документ; .doc — legacy-подсказка
-  «пересохраните в .docx» (ассоциацию .doc у Word не отбираем);
-  single-instance форвард argv при живом окне — вторая docs-вкладка (SKIP
-  по чужому мьютексу duopulse-163); этап 2 (duopulse-265, +5): «✎» —
-  editing=true с HTML mammoth в contentEditable; правка заголовка;
-  «💾» — сохранение в исходный файл (байты на диске изменились, снапшот
-  edited), страница перечитала (правка видна), cold-start повторно
-  открывает сохранённый текст. Ловушки: CDP-порт — DUOPULSE_CDP_PORT
-  (Core прокидывает аргументом через API, WEBVIEW2_* env не работает);
-  страницы docs имеют ДВЕ CDP-цели (хром main + page-docs-N) — цель ищем
-  хуком __duopulseDocs, не порядком; waitFor exitCode===0 фальшив в
-  булевом контексте — второй экземпляр ждём событием exit; docx.Packer
+- `e2e/page/docs-smoke.mjs` — стенд ПРОСМОТРЩИКА ДОКУМЕНТОВ WORD И ТАБЛИЦ
+  EXCEL десктопа (этап 1 duopulse-264; таблицы — duopulse-359): debug-exe +
+  CDP (порт 9240) + настоящий .docx (генерит библиотека docx из package.json;
+  большой — несжимаемый hex ~700 КБ, провокация нескольких base64-кусков
+  duopulse-260). 22 проверки: вкладка docs поднялась по argv (duopulse.exe
+  "<файл>" — путь ассоциации Windows); docs.context отдаёт путь/имя по
+  каноническому URL вкладки (duopulse://docs?src=… переживает рестарт
+  сессии; инvoke через __TAURI_INTERNALS__); рендер docx-preview (заголовок
+  в section.docx, снапшот __duopulseDocs); большой документ; .doc —
+  legacy-подсказка «пересохраните в .docx» (ассоциацию .doc у Word не
+  отбираем); таблицы Excel (duopulse-359, +7): «звірка.xls» с xlsx-начинкой
+  (генерит makeXlsx на JSZip — общая зависимость с docx-preview) открылась
+  ТАБЛИЦЕЙ по argv (Word/Excel различаются СОДЕРЖИМЫМ zip: word/document.xml
+  vs xl/workbook.xml, не расширением), ячейки/общие строки/числа, дата
+  серила по стилю книги → «30.12.2026», переключатель листов шапки,
+  перерисовка при переключении, ✎ у таблиц скрыта, настоящий OLE .xls —
+  подсказка «пересохраните в .xlsx»; single-instance форвард argv при живом
+  окне — вторая docs-вкладка (SKIP по чужому мьютексу duopulse-163); этап 2
+  (duopulse-265, +5): «✎» — editing=true с HTML mammoth в contentEditable;
+  правка заголовка; «💾» — сохранение в исходный файл (байты на диске
+  изменились, снапшот edited), страница перечитала (правка видна), cold-start
+  повторно открывает сохранённый текст. Ловушки: CDP-порт —
+  DUOPULSE_CDP_PORT (Core прокидывает аргументом через API, WEBVIEW2_* env
+  не работает); страницы docs имеют ДВЕ CDP-цели (хром main + page-docs-N) —
+  цель ищем хуком __duopulseDocs, не порядком; waitFor exitCode===0 фальшив
+  в булевом контексте — второй экземпляр ждём событием exit; docx.Packer
   в WebView — toBlob, НЕ toBuffer (Node-only, «nodebuffer is not
-  supported» — поймано смоуком 265). Результат —
+  supported» — поймано смоуком 265). Парсер настоящих книг (duopulse-359,
+  тесты src/docs/xlsx.test.ts): zip-имена БЕЗ УЧЁТА РЕГИСТРА
+  («xl/SharedStrings.xml» генератора TDSheet — с заглавных); t="e" БЕЗ <v> —
+  пустая ячейка, не «#ОШИБКА» (генераторы ставят error-плейсхолдеры на все
+  пустые ячейки); кастомный numFmt ПЕРЕБИВАЕТ builtin того же номера
+  (TDSheet переопределяет 51 числом «0.00;[Red]-0.00», builtin 51 — дата —
+  без этого правила суммы «Звірки» показывались «20.06.1900»); стиль ячейки
+  s — ИНДЕКС cellXfs, а не numFmtId; потолок строк таблицы в тестах урезают
+  параметром (10k строк в happy-dom — минуты). Результат —
   e2e/page/docs-last-run.json (gitignore, рантайм-артефакт). Чистка —
   деревом (taskkill /T, грабли 239).
 

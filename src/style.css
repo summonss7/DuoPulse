@@ -4756,3 +4756,40 @@ html[data-panel="auth"] .auth-dialog {
 .docs-editor[hidden] {
   display: none;
 }
+
+/* --- Таблицы Excel (duopulse-359): переключатель листов + сетка ячеек ----- */
+.docs-sheets {
+  height: 30px;
+  max-width: 200px;
+  padding: 0 8px;
+  border: 1px solid var(--border-soft, #555);
+  border-radius: 8px;
+  background: var(--bg-elevated, var(--bg-base));
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.docs-sheets[hidden] {
+  display: none;
+}
+.docs-body .xlsx-table {
+  border-collapse: collapse;
+  margin: 16px auto;
+  font-size: 13px;
+  background: var(--bg-elevated, var(--bg-base));
+  color: var(--text-primary);
+}
+.docs-body .xlsx-table th,
+.docs-body .xlsx-table td {
+  border: 1px solid var(--border-soft, #555);
+  padding: 3px 9px;
+  white-space: pre;
+  min-width: 34px;
+}
+.docs-body .xlsx-table th {
+  background: color-mix(in srgb, var(--accent-neon) 12%, var(--bg-elevated, var(--bg-base)));
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-align: center;
+  position: sticky;
+  top: 0;
+}

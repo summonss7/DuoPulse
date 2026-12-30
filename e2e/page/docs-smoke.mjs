@@ -9,7 +9,12 @@
 // (до запуска: npm run build не нужен — UI-бандл debug-exe живёт на vite
 // 5173; cargo build обязателен — маршрут duopulse://docs в Core).
 //
-// Проверки (14): этап 1 (9) + этап 2 duopulse-265 (5 — ✎ editing, contentEditable HTML, 💾 сохранение в исходный файл, перечитка страницы, cold-start повтор с правкой);
+// Проверки (21): этап 1 (9) + этап 2 duopulse-265 (5 — ✎ editing, contentEditable HTML, 💾 сохранение в исходный файл, перечитка страницы, cold-start повтор с правкой) + duopulse-359 (7 —
+// «звірка.xls» с xlsx-начинкой открывается ТАБЛИЦЕЙ по argv (содержимое
+// решает, не расширение), ячейки/общие строки/числа в таблице, дата серила
+// по стилю книги → «30.12.2026», переключатель листов, перерисовка при
+// переключении, ✎ у таблиц скрыта, настоящий OLE .xls — подсказка
+// «пересохраните в .xlsx»);
 // канонический адрес вкладки — duopulse://docs?src=… (docs.context по метке
 // webview); имя файла в шапке страницы; текст документа отрендерен
 // docx-preview (заголовок и абзац читаются, страниц ≥ 1); большой документ
@@ -117,6 +122,75 @@ async function makeDocx(file, { big = false } = {}) {
   return buf.length;
 }
 
+/** Настоящая .xlsx-книга минимальной OOXML-структуры (duopulse-359): JSZip из
+ *  node_modules проекта (общая зависимость с docx-preview). Ячейки — строка
+ *  (inline), объект {num, style} (число со стилем cellXfs), общий текст.
+ *  Стили книги: s=1 — встроенная дата (numFmtId 14), s=2 — кастомный формат
+ *  с временем — проверка конвертации серила Excel в дату. */
+async function makeXlsx(sheets) {
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  const colLetters = (i) => {
+    let s = "";
+    for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+      s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+    }
+    return s;
+  };
+  const shared = [];
+  for (const s of sheets)
+    for (const row of s.rows)
+      for (const c of row)
+        if (c && typeof c === "object" && c.text !== undefined && !shared.includes(c.text))
+          shared.push(c.text);
+  const textCell = (c, col, r) => {
+    const addr = `${colLetters(col)}${r}`;
+    if (c === null || c === undefined || c === "") return "";
+    if (typeof c === "string") return `<c r="${addr}" t="inlineStr"><is><t>${c}</t></is></c>`;
+    if (c.text !== undefined) {
+      const i = shared.indexOf(c.text);
+      return `<c r="${addr}" t="s"><v>${i}</v></c>`;
+    }
+    const st = c.style ? ` s="${c.style}"` : "";
+    return `<c r="${addr}"${st}><v>${c.num}</v></c>`;
+  };
+  zip.file(
+    "xl/workbook.xml",
+    `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets
+      .map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`)
+      .join("")}</sheets></workbook>`,
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets
+      .map(
+        (_, i) =>
+          `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`,
+      )
+      .join("")}</Relationships>`,
+  );
+  zip.file(
+    "xl/styles.xml",
+    `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd.mm.yyyy\\ hh:mm"/></numFmts><cellXfs count="3"><xf numFmtId="0" xfId="0"/><xf numFmtId="14" xfId="0"/><xf numFmtId="164" xfId="0"/></cellXfs></styleSheet>`,
+  );
+  if (shared.length)
+    zip.file(
+      "xl/sharedStrings.xml",
+      `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${shared.length}" uniqueCount="${shared.length}">${shared
+        .map((t) => `<si><t>${t}</t></si>`)
+        .join("")}</sst>`,
+    );
+  sheets.forEach((s, i) => {
+    zip.file(
+      `xl/worksheets/sheet${i + 1}.xml`,
+      `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${s.rows
+        .map((row, r) => `<row r="${r + 1}">${row.map((c, col) => textCell(c, col, r + 1)).join("")}</row>`)
+        .join("")}</sheetData></worksheet>`,
+    );
+  });
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
 // чистка прошлых прогонов: только НАШ exe (Артём может держать свой DuoPulse)
 const EXE_PS = EXE.replace(/\\/g, "\\");
 try {
@@ -154,7 +228,9 @@ const bigPath = path.join(tmp, "великий документ.docx");
 const legacyPath = path.join(tmp, "старий формат.doc");
 const smallBytes = await makeDocx(docxPath);
 const bigBytes = await makeDocx(bigPath, { big: true });
-fs.writeFileSync(legacyPath, Buffer.from([0xd0, 0xcf, 0x11, 0xe0])); // OLE2-магия .doc
+// полная OLE2-сигнатура .doc (как у настоящих файлов; duopulse-359 —
+// старый формат узнаётся и сниффом байт, и расширением)
+fs.writeFileSync(legacyPath, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
 
 const appEnv = {
   ...process.env,
@@ -310,6 +386,113 @@ try {
   }
   if (!app3.killed) await run("taskkill", ["/PID", String(app3.pid), "/T", "/F"]).catch(() => {});
   await waitFor(async () => (app3.exitCode !== null ? app3.exitCode : null), 30000, 300);
+
+  // --- 5b. ТАБЛИЦЫ EXCEL (duopulse-359) ---------------------------------------
+  // «Звірка 2026_12_29.xls» — xlsx-контейнер с чужим расширением (так
+  // экспортируют генераторы): открывается ТАБЛИЦЕЙ по argv; маршрут решает
+  // СОДЕРЖИМОЕ zip, не расширение. Настоящий OLE .xls — подсказка
+  // «пересохраните в .xlsx» (как .doc у Word).
+  {
+    const xlsPath = path.join(tmp, "звірка 2026_12_29.xls"); // кириллица+пробелы — как из shell
+    const oleXlsPath = path.join(tmp, "справжній старий.xls");
+    // серил 2026-12-30 (дни от 1899-12-30) — дата «30.12.2026» в таблице
+    const serial = (Date.parse("2026-12-30") - Date.parse("1899-12-30")) / 86400000;
+    fs.writeFileSync(
+      xlsPath,
+      await makeXlsx([
+        {
+          name: "Звірка",
+          rows: [
+            ["Товар", "Кількість", "Дата"],
+            ["Дріт", { num: "12.5" }, { num: String(serial), style: 1 }],
+            ["Кабель", { num: "3" }, { num: `${serial}.6326388889`, style: 2 }],
+          ],
+        },
+        { name: "Другий лист", rows: [["рядок другого листа"]] },
+      ]),
+    );
+    fs.writeFileSync(oleXlsPath, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+
+    const env7 = { ...appEnv, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-7") };
+    const app7 = spawn(EXE, [xlsPath], { stdio: "ignore", env: env7 });
+    const docs7 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+    const w7 = docs7?.[0]?.ws ?? null;
+    if (w7) {
+      await w7.send("Runtime.enable").catch(() => {});
+      const table = await waitFor(
+        () =>
+          w7.evalIn(
+            `(() => { const s = window.__duopulseDocs?.(); if (!s || s.status !== "shown" || s.kind !== "sheet") return null; const t = document.querySelector(".xlsx-table"); return t ? { snap: s, text: t.textContent.slice(0, 2000), rows: t.querySelectorAll("tbody tr").length } : null; })()`,
+          ),
+        30000,
+      );
+      const tb = typeof table === "object" && table !== null ? table : {};
+      check(
+        "«звірка.xls» (xlsx-начинка) открылась ТАБЛИЦЕЙ по argv",
+        tb.snap?.kind === "sheet" && tb.rows >= 3,
+        JSON.stringify(tb.snap ?? {}).slice(0, 160),
+      );
+      check(
+        "ячейки книги в таблице (общие строки и числа, не индексы)",
+        String(tb.text).includes("Товар") && String(tb.text).includes("Дріт") && String(tb.text).includes("12.5"),
+        String(tb.text).slice(0, 100),
+      );
+      const text2 = await w7.evalIn(`document.querySelector(".xlsx-table")?.textContent ?? ""`);
+      check(
+        "дата по стилю книги: серил → «30.12.2026», сырого серила нет",
+        String(text2).includes("30.12.2026") && !/\d{5}\.\d/.test(String(text2)),
+        String(text2).slice(0, 100),
+      );
+      check(
+        "переключатель листов в шапке (2 листа)",
+        (await w7.evalIn(
+          `(() => { const s = document.querySelector(".docs-sheets"); return s && !s.hidden && s.options.length === 2 && s.options[0].textContent === "Звірка" ? 1 : 0; })()`,
+        )) === 1,
+      );
+      await w7.evalIn(
+        `(() => { const s = document.querySelector(".docs-sheets"); s.value = "Другий лист"; s.dispatchEvent(new Event("change")); return 1; })()`,
+        false,
+      );
+      const switched = await waitFor(
+        () =>
+          w7.evalIn(
+            `(() => { const s = window.__duopulseDocs?.(); const b = document.querySelector(".xlsx-table")?.textContent ?? ""; return s?.sheet === "Другий лист" && b.includes("рядок другого листа") && !b.includes("Товар") ? 1 : 0; })()`,
+          ),
+        30000,
+      );
+      check("переключение листа перерисовывает таблицу", switched === 1);
+      check(
+        "правка таблицы недоступна (✎ скрыта)",
+        (await w7.evalIn(`document.querySelector(".docs-edit")?.hidden === true ? 1 : 0`)) === 1,
+      );
+      w7.ws.close();
+    } else {
+      check("«звірка.xls»: цель не поднялась", false, "не дождались");
+    }
+    if (!app7.killed) await run("taskkill", ["/PID", String(app7.pid), "/T", "/F"]).catch(() => {});
+    await waitFor(async () => (app7.exitCode !== null ? app7.exitCode : null), 30000, 300);
+
+    const env8 = { ...appEnv, WEBVIEW2_USER_DATA_FOLDER: path.join(tmp, "webview2-data-8") };
+    const app8 = spawn(EXE, [oleXlsPath], { stdio: "ignore", env: env8 });
+    const docs8 = await waitFor(() => findDocsTargets().then((a) => (a.length ? a : null)), 90000);
+    const w8 = docs8?.[0]?.ws ?? null;
+    if (w8) {
+      await w8.send("Runtime.enable").catch(() => {});
+      const legacyXls = await waitFor(() => w8.evalIn(`window.__duopulseDocs?.()`), 30000);
+      const lx = typeof legacyXls === "object" && legacyXls !== null ? legacyXls : {};
+      const legacyText = await w8.evalIn(`document.querySelector(".docs-hint")?.textContent ?? ""`);
+      check(
+        "настоящий OLE .xls — подсказка «пересохраните в .xlsx»",
+        lx.status === "legacy" && String(legacyText).includes(".xlsx"),
+        `${lx.status ?? "?"}: ${String(legacyText).slice(0, 90)}`,
+      );
+      w8.ws.close();
+    } else {
+      check("OLE .xls: цель не поднялась", false, "не дождались");
+    }
+    if (!app8.killed) await run("taskkill", ["/PID", String(app8.pid), "/T", "/F"]).catch(() => {});
+    await waitFor(async () => (app8.exitCode !== null ? app8.exitCode : null), 30000, 300);
+  }
 
   // --- 6. ПРАВКА И СОХРАНЕНИЕ (этап 2 duopulse-265) -------------------------
   // открыть документ → ✎ (editing=true, HTML в contentEditable) → правка
